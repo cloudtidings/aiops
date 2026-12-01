@@ -1,8 +1,10 @@
-# AKS variant of collector/cloud.yaml. Only three things differ:
+# AKS variant of collector/cloud.yaml. Only these things differ:
 #   1. Authentication uses Entra workload identity (use_azure_auth) instead of
 #      the Container Apps managed identity endpoint.
 #   2. resource/k8s stamps every record with the cluster name.
-#   3. transform/demo also keeps the Kubernetes keys apps set via the downward API.
+#   3. transform/demo also keeps the Kubernetes keys apps set via the downward API,
+#      plus the synthetic log bodies and log keys (event.name, error.type, http.*)
+#      from shop.py's fixed catalog.
 # The filter/synthetic selector must stay identical to cloud.yaml.
 extensions:
   health_check:
@@ -54,8 +56,9 @@ processors:
       - context: log
         statements:
           - keep_keys(resource.attributes, ["service.name", "service.version", "deployment.environment.name", "demo.synthetic", "k8s.cluster.name", "k8s.namespace.name", "k8s.deployment.name", "k8s.pod.name", "k8s.node.name"])
-          - keep_keys(attributes, ["demo.scenario", "outcome", "demo.run_id"])
-          - set(body, "Synthetic request completed")
+          - keep_keys(attributes, ["demo.scenario", "outcome", "demo.run_id", "event.name", "error.type", "http.request.method", "http.route", "http.response.status_code"])
+          # Bodies come from shop.py's fixed synthetic catalog, so they are kept
+          # here. Never keep bodies like this for real producers without review.
     metric_statements:
       - context: datapoint
         statements:

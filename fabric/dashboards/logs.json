@@ -402,6 +402,29 @@
                 ]
               }
             ]
+          },
+          {
+            "id": "c70c5173-eab5-5bb0-8123-6f27834d0ab6",
+            "ruleName": "warn",
+            "applyTo": "rows",
+            "visualType": "table",
+            "ruleType": "colorByCondition",
+            "chainingOperator": "and",
+            "colorStyle": "light",
+            "applyToColumn": null,
+            "hideText": false,
+            "tag": "",
+            "icon": null,
+            "color": "yellow",
+            "conditions": [
+              {
+                "column": "Level",
+                "operator": "==",
+                "values": [
+                  "WARN"
+                ]
+              }
+            ]
           }
         ],
         "colorStyle": "light",
@@ -539,6 +562,75 @@
         ],
         "drillthroughDisabled": true,
         "drillthrough": []
+      },
+      "description": "Distinct log events per service: event.name, severity, volume and an example line."
+    },
+    {
+      "id": "db2ff47c-f163-5bc4-8980-751bcb01e05a",
+      "title": "Errors by type",
+      "pageId": "eed01a38-2c84-53b9-ad90-f6e2893cd034",
+      "layout": {
+        "x": 0,
+        "y": 42,
+        "width": 12,
+        "height": 9
+      },
+      "visualType": "bar",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "2ba3bcbf-8fb2-5667-8587-591c9f1fde99"
+      },
+      "visualOptions": {
+        "xColumn": "ErrorType",
+        "yColumns": [
+          "Lines"
+        ],
+        "seriesColumns": null,
+        "hideLegend": false,
+        "legendLocation": "bottom",
+        "xColumnTitle": "",
+        "yColumnTitle": "",
+        "crossFilterDisabled": false,
+        "drillthroughDisabled": false,
+        "crossFilter": [],
+        "drillthrough": [],
+        "seriesColors": {
+          "Lines": "rgba(209,52,56,1)"
+        }
+      }
+    },
+    {
+      "id": "6e41e874-4f88-501e-95a8-a4968bafe435",
+      "title": "Warnings by event",
+      "pageId": "eed01a38-2c84-53b9-ad90-f6e2893cd034",
+      "layout": {
+        "x": 12,
+        "y": 42,
+        "width": 12,
+        "height": 9
+      },
+      "visualType": "bar",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "110123c2-9cd7-52b8-8ff7-8a0cd91ba32d"
+      },
+      "visualOptions": {
+        "xColumn": "Event",
+        "yColumns": [
+          "Lines"
+        ],
+        "seriesColumns": null,
+        "hideLegend": false,
+        "legendLocation": "bottom",
+        "xColumnTitle": "",
+        "yColumnTitle": "",
+        "crossFilterDisabled": false,
+        "drillthroughDisabled": false,
+        "crossFilter": [],
+        "drillthrough": [],
+        "seriesColors": {
+          "Lines": "rgba(255,185,0,1)"
+        }
       }
     }
   ],
@@ -652,8 +744,16 @@
             "displayText": "Error"
           },
           {
+            "value": "WARN",
+            "displayText": "Warning"
+          },
+          {
             "value": "INFO",
             "displayText": "Info"
+          },
+          {
+            "value": "DEBUG",
+            "displayText": "Debug"
           }
         ]
       },
@@ -809,7 +909,7 @@
         "kind": "inline",
         "dataSourceId": "4a400d92-1a3d-56cd-b113-9a7b41dea4f1"
       },
-      "text": "OTELLogs\n| where Timestamp between (_startTime .. _endTime)\n| where ResourceAttributes[\"demo.synthetic\"] == true\n| extend Service=tostring(ResourceAttributes[\"service.name\"]), Environment=tostring(ResourceAttributes[\"deployment.environment.name\"])\n| where (isempty(_environment) or Environment in (_environment))\n| where (isempty(_service) or Service in (_service))\n| extend Scenario=tostring(LogsAttributes[\"demo.scenario\"]), Outcome=tostring(LogsAttributes[\"outcome\"])\n| where isempty(_severity) or SeverityText in (_severity)\n| extend Message=strcat(\"[\", Service, \"] \", Body, \" (\", Scenario, \", \", Outcome, \")\")\n| where isempty(_search) or Message contains _search or TraceID == _search\n| order by Timestamp desc\n| take 200\n| project Timestamp, Level=SeverityText, Service, Message, Scenario, Outcome, TraceID, SpanID,\n    Pod=tostring(ResourceAttributes[\"k8s.pod.name\"]), Environment",
+      "text": "OTELLogs\n| where Timestamp between (_startTime .. _endTime)\n| where ResourceAttributes[\"demo.synthetic\"] == true\n| extend Service=tostring(ResourceAttributes[\"service.name\"]), Environment=tostring(ResourceAttributes[\"deployment.environment.name\"])\n| where (isempty(_environment) or Environment in (_environment))\n| where (isempty(_service) or Service in (_service))\n| extend Scenario=tostring(LogsAttributes[\"demo.scenario\"]), Outcome=tostring(LogsAttributes[\"outcome\"])\n| where isempty(_severity) or SeverityText in (_severity)\n| extend Message=strcat(\"[\", Service, \"] \", Body, \" (\", Scenario, \", \", Outcome, \")\")\n| where isempty(_search) or Message contains _search or TraceID == _search\n| order by Timestamp desc\n| take 200\n| project Timestamp, Level=SeverityText, Service, Message, Event=tostring(LogsAttributes[\"event.name\"]), Scenario, Outcome, TraceID, SpanID,\n    Pod=tostring(ResourceAttributes[\"k8s.pod.name\"]), Environment",
       "usedVariables": [
         "_startTime",
         "_endTime",
@@ -839,7 +939,7 @@
         "kind": "inline",
         "dataSourceId": "4a400d92-1a3d-56cd-b113-9a7b41dea4f1"
       },
-      "text": "OTELLogs\n| where Timestamp between (_startTime .. _endTime)\n| where ResourceAttributes[\"demo.synthetic\"] == true\n| extend Service=tostring(ResourceAttributes[\"service.name\"]), Environment=tostring(ResourceAttributes[\"deployment.environment.name\"])\n| where (isempty(_environment) or Environment in (_environment))\n| where (isempty(_service) or Service in (_service))\n| extend Scenario=tostring(LogsAttributes[\"demo.scenario\"]), Outcome=tostring(LogsAttributes[\"outcome\"])\n| where SeverityNumber >= 17\n| extend Message=strcat(\"[\", Service, \"] \", Body, \" (\", Scenario, \", \", Outcome, \")\")\n| where isempty(_search) or Message contains _search or TraceID == _search\n| order by Timestamp desc\n| take 50\n| project Timestamp, Service, Scenario, Outcome, TraceID",
+      "text": "OTELLogs\n| where Timestamp between (_startTime .. _endTime)\n| where ResourceAttributes[\"demo.synthetic\"] == true\n| extend Service=tostring(ResourceAttributes[\"service.name\"]), Environment=tostring(ResourceAttributes[\"deployment.environment.name\"])\n| where (isempty(_environment) or Environment in (_environment))\n| where (isempty(_service) or Service in (_service))\n| extend Scenario=tostring(LogsAttributes[\"demo.scenario\"]), Outcome=tostring(LogsAttributes[\"outcome\"])\n| where SeverityNumber >= 17\n| extend Message=strcat(\"[\", Service, \"] \", Body, \" (\", Scenario, \", \", Outcome, \")\")\n| where isempty(_search) or Message contains _search or TraceID == _search\n| order by Timestamp desc\n| take 50\n| project Timestamp, Service, ErrorType=tostring(LogsAttributes[\"error.type\"]), Body, Scenario, TraceID",
       "usedVariables": [
         "_startTime",
         "_endTime",
@@ -854,7 +954,7 @@
         "kind": "inline",
         "dataSourceId": "4a400d92-1a3d-56cd-b113-9a7b41dea4f1"
       },
-      "text": "OTELLogs\n| where Timestamp between (_startTime .. _endTime)\n| where ResourceAttributes[\"demo.synthetic\"] == true\n| extend Service=tostring(ResourceAttributes[\"service.name\"]), Environment=tostring(ResourceAttributes[\"deployment.environment.name\"])\n| where (isempty(_environment) or Environment in (_environment))\n| where (isempty(_service) or Service in (_service))\n| extend Scenario=tostring(LogsAttributes[\"demo.scenario\"]), Outcome=tostring(LogsAttributes[\"outcome\"])\n| where isempty(_severity) or SeverityText in (_severity)\n| extend Message=strcat(\"[\", Service, \"] \", Body, \" (\", Scenario, \", \", Outcome, \")\")\n| where isempty(_search) or Message contains _search or TraceID == _search\n| summarize Lines=count(), LastSeen=max(Timestamp) by Service, Scenario, Outcome, Severity=SeverityText\n| extend Hop=array_index_of(dynamic([\"gateway\", \"checkout\", \"inventory\", \"payment\", \"shipping\", \"notifications\", \"postgres\"]), Service)\n| order by Hop asc, Lines desc\n| project Service, Scenario, Outcome, Severity, Lines, LastSeen\n| take 100",
+      "text": "OTELLogs\n| where Timestamp between (_startTime .. _endTime)\n| where ResourceAttributes[\"demo.synthetic\"] == true\n| extend Service=tostring(ResourceAttributes[\"service.name\"]), Environment=tostring(ResourceAttributes[\"deployment.environment.name\"])\n| where (isempty(_environment) or Environment in (_environment))\n| where (isempty(_service) or Service in (_service))\n| extend Scenario=tostring(LogsAttributes[\"demo.scenario\"]), Outcome=tostring(LogsAttributes[\"outcome\"])\n| where isempty(_severity) or SeverityText in (_severity)\n| extend Message=strcat(\"[\", Service, \"] \", Body, \" (\", Scenario, \", \", Outcome, \")\")\n| where isempty(_search) or Message contains _search or TraceID == _search\n| summarize Lines=count(), LastSeen=max(Timestamp), Example=take_any(Body) by Service, Event=tostring(LogsAttributes[\"event.name\"]), Severity=SeverityText\n| extend Hop=array_index_of(dynamic([\"gateway\", \"checkout\", \"inventory\", \"payment\", \"shipping\", \"notifications\", \"postgres\"]), Service)\n| order by Hop asc, Lines desc\n| project Service, Event, Severity, Lines, Example, LastSeen\n| take 200",
       "usedVariables": [
         "_startTime",
         "_endTime",
@@ -862,6 +962,34 @@
         "_service",
         "_severity",
         "_search"
+      ]
+    },
+    {
+      "id": "2ba3bcbf-8fb2-5667-8587-591c9f1fde99",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "4a400d92-1a3d-56cd-b113-9a7b41dea4f1"
+      },
+      "text": "OTELLogs\n| where Timestamp between (_startTime .. _endTime)\n| where ResourceAttributes[\"demo.synthetic\"] == true\n| extend Service=tostring(ResourceAttributes[\"service.name\"]), Environment=tostring(ResourceAttributes[\"deployment.environment.name\"])\n| where (isempty(_environment) or Environment in (_environment))\n| where (isempty(_service) or Service in (_service))\n| extend Scenario=tostring(LogsAttributes[\"demo.scenario\"]), Outcome=tostring(LogsAttributes[\"outcome\"])\n| where SeverityNumber >= 17\n| extend ErrorType=tostring(LogsAttributes[\"error.type\"])\n| where isnotempty(ErrorType)\n| summarize Lines=count() by ErrorType\n| order by Lines desc\n| take 20",
+      "usedVariables": [
+        "_startTime",
+        "_endTime",
+        "_environment",
+        "_service"
+      ]
+    },
+    {
+      "id": "110123c2-9cd7-52b8-8ff7-8a0cd91ba32d",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "4a400d92-1a3d-56cd-b113-9a7b41dea4f1"
+      },
+      "text": "OTELLogs\n| where Timestamp between (_startTime .. _endTime)\n| where ResourceAttributes[\"demo.synthetic\"] == true\n| extend Service=tostring(ResourceAttributes[\"service.name\"]), Environment=tostring(ResourceAttributes[\"deployment.environment.name\"])\n| where (isempty(_environment) or Environment in (_environment))\n| where (isempty(_service) or Service in (_service))\n| extend Scenario=tostring(LogsAttributes[\"demo.scenario\"]), Outcome=tostring(LogsAttributes[\"outcome\"])\n| where SeverityNumber between (13 .. 16)\n| summarize Lines=count() by Event=tostring(LogsAttributes[\"event.name\"])\n| order by Lines desc\n| take 20",
+      "usedVariables": [
+        "_startTime",
+        "_endTime",
+        "_environment",
+        "_service"
       ]
     }
   ],

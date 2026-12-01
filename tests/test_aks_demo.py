@@ -1,6 +1,8 @@
 """Offline tests for the AKS OpenTelemetry demo chart, apps, and contracts."""
 
 import importlib.util
+import json
+import random
 from pathlib import Path
 import re
 import threading
@@ -24,6 +26,7 @@ def load(name, path):
 
 shop = load("aks_shop", CHART / "files/shop.py")
 loadgen = load("aks_loadgen", CHART / "files/loadgen.py")
+rum = load("aks_rum", CHART / "files/rum_server.py")
 
 
 def processor_block(config, name):
@@ -50,7 +53,7 @@ class ShopTests(unittest.TestCase):
         with patch.object(shop, "local_work", return_value=(0, False)), \
                 patch.object(shop.urllib.request, "urlopen") as send:
             send.return_value.__enter__.return_value.status = 200
-            self.assertFalse(payment._work("checkout", {}))
+            self.assertEqual(payment._work("checkout", {}), (False, "downstream"))
             request = send.call_args.args[0]
             self.assertEqual(request.full_url, "http://shipping:8080/checkout")
             self.assertEqual(request.get_header("Traceparent"), "test-parent")
@@ -60,11 +63,11 @@ class ShopTests(unittest.TestCase):
         payment = self.payment()
         with patch.object(shop, "local_work", return_value=(0, True)), \
                 patch.object(shop.urllib.request, "urlopen") as send:
-            self.assertTrue(payment._work("checkout", {}))
+            self.assertEqual(payment._work("checkout", {}), (True, "local"))
             send.assert_not_called()
         with patch.object(shop, "local_work", return_value=(0, False)), \
                 patch.object(shop.urllib.request, "urlopen", side_effect=ConnectionError):
-            self.assertTrue(payment._work("checkout", {}))
+            self.assertEqual(payment._work("checkout", {}), (True, "downstream"))
 
     def test_run_id_is_canonical_uuid_or_ignored(self):
         self.assertEqual(shop.parse_run_id("8E6299B9-0B6A-44B7-BE90-2CBB9B002F0F"),
@@ -99,6 +102,34 @@ class ShopTests(unittest.TestCase):
         self.assertGreaterEqual(logger.record["timestamp"], before)
         self.assertEqual(logger.record["severity_text"], "ERROR")
         self.assertEqual(logger.record["attributes"], {"outcome": "error"})
+
+    def test_request_logs_vary_and_explain_failures(self):
+        rng = random.Random(7)
+        bodies, events = set(), set()
+        for role in shop.ROLES:
+            for _ in range(30):
+                logs = shop.plan_request_logs(role, "checkout", "success", "local", 50, rng)
+                self.assertEqual(logs[-1][2]["http.response.status_code"], 200)
+                bodies.update(body for _, body, _ in logs)
+                events.update(extra["event.name"] for *_, extra in logs)
+        self.assertGreater(len(bodies), 150)
+        self.assertGreater(len(events), 20)
+        slow = shop.plan_request_logs("payment", "checkout", "success", "local", 900, rng)
+        self.assertIn("WARN", [level for level, *_ in slow])
+        local = shop.plan_request_logs("payment", "checkout", "error", "local", 50, rng)
+        failure = [extra for level, _, extra in local if "error.type" in extra]
+        self.assertIn(failure[0]["error.type"], {name for name, _ in shop.ERRORS["payment"]})
+        downstream = shop.plan_request_logs("gateway", "checkout", "error", "downstream", 50, rng)
+        self.assertIn("UpstreamError", [extra.get("error.type") for *_, extra in downstream])
+        self.assertEqual(downstream[-1][:1], ("ERROR",))
+        allowed = set(re.search(r'log_statements:.*?keep_keys\(attributes, (\[.*?\])', (CHART / "files/collector.yaml").read_text(), re.S).group(1)[1:-1].replace('"', "").split(", "))
+        self.assertLessEqual({key for *_, extra in local + downstream for key in extra}, allowed)
+
+    def test_background_logs_are_scoped_to_the_service(self):
+        level, event, body = shop.plan_background_log("inventory", random.Random(1))
+        self.assertIn(level, {"DEBUG", "INFO", "WARN"})
+        self.assertTrue(event.startswith("inventory."))
+        self.assertNotIn("{", body)
 
     def test_handler_passes_lowercase_headers_so_trace_context_propagates(self):
         class FakeShop:
@@ -152,6 +183,40 @@ class LoadgenTests(unittest.TestCase):
                 loadgen.read_settings(environ)
 
 
+class RumServerTests(unittest.TestCase):
+    def test_proxy_preserves_valid_browser_trace_context_and_gateway_failure(self):
+        trace_id = "0af7651916cd43dd8448eb211c80319c"
+        parent = f"00-{trace_id}-b7ad6b7169203331-01"
+        server = ThreadingHTTPServer(("127.0.0.1", 0), rum.make_handler("http://gateway:8080", "", CHART / "files"))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with patch.object(rum.urllib.request, "urlopen", side_effect=urllib.error.HTTPError(
+                    "http://gateway:8080/checkout", 500, "Synthetic failure", {}, None)) as upstream:
+                request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/api/demo?scenario=checkout",
+                                                 headers={"traceparent": parent})
+                with self.assertRaises(urllib.error.HTTPError) as response:
+                    # A separate opener avoids patching the test client's urlopen.
+                    urllib.request.build_opener().open(request, timeout=5)
+                self.assertEqual(response.exception.code, 500)
+                payload = json.load(response.exception)
+                self.assertEqual(payload["traceId"], trace_id)
+                self.assertTrue(payload["synthetic"])
+                self.assertEqual(upstream.call_args.args[0].get_header("Traceparent"), parent)
+                response.exception.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_bad_trace_context_and_external_proxy_target_are_rejected(self):
+        for value in ("invalid", "00-" + "0" * 32 + "-b7ad6b7169203331-01"):
+            with self.assertRaises(ValueError):
+                rum.request_context({"traceparent": value})
+        with self.assertRaises(ValueError):
+            rum.request_context({"baggage": "demo.run_id=not-a-uuid"})
+        with self.assertRaises(ValueError):
+            rum.make_handler("http://user:password@gateway:8080", "", CHART / "files")
+
+
 class ContractTests(unittest.TestCase):
     def test_every_service_hop_is_deployed_permitted_and_exported(self):
         def template_map(filename):
@@ -175,6 +240,18 @@ class ContractTests(unittest.TestCase):
         self.assertIn("use_azure_auth: true", aks)
         self.assertNotIn("managed_identity_id", aks)
         self.assertEqual(aks.count("processors: [memory_limiter, filter/synthetic, resource/k8s, transform/demo, batch]"), 3)
+
+    def test_rum_bridge_reads_event_hubs_with_workload_identity_not_sas(self):
+        bridge = (CHART / "files/rum-bridge.yaml").read_text()
+        template = (CHART / "templates/rum.yaml").read_text()
+        self.assertIn("auth: azure_auth", bridge)
+        self.assertIn("workload_identity:", bridge)
+        self.assertIn("use_azure_auth: true", bridge)
+        self.assertIn("logs_table_name: RUMBridgeLogs", bridge)
+        self.assertNotRegex(bridge, r"(?i)connection:|SharedAccessKey|client_secret")
+        self.assertIn("{{- if .Values.rum.bridge.enabled }}", template)
+        self.assertIn('azure.workload.identity/use: "true"', template.split("name: rum-bridge\n", 1)[1])
+        self.assertIn("RUMBridgeLogs", (ROOT / "fabric/rum.kql").read_text())
 
     def test_chart_identity_matches_terraform_federated_credential_subject(self):
         module = (ROOT / "infra/terraform/modules/aks/main.tf").read_text()
