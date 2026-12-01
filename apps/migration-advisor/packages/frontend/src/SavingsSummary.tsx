@@ -45,14 +45,11 @@ export function BreakdownBar({ lines, money, label, fabric = false }: { lines: L
 type Tone = 'saving' | 'cost' | 'pending';
 
 export function savingsMessage(vendor: string, source: Stack, target: Stack, money: Money): { tone: Tone; eyebrow: string; headline: string; detail: string } {
-  if (!target.complete) return { tone: 'pending', eyebrow: 'Savings pending', headline: 'Pilot sizing required', detail: target.lines.some(line => line.id === 'rum-eventhubs' && line.amount === null) ? 'The Event Hubs design requires separate sizing and pricing, so no savings figure is calculated.' : 'This workload is outside the supported Fabric reference range, so no savings figure is calculated.' };
+  if (!target.complete) return { tone: 'pending', eyebrow: 'Savings pending', headline: 'Estimate incomplete', detail: 'Resolve missing regional pricing, the processing window or pilot sizing in the ledger below. No savings figure is calculated.' };
   const difference = source.total - target.total;
   if (!source.complete) {
     const eyebrow = `Savings pending · ${source.missing} ${vendor} ${source.missing === 1 ? 'rate' : 'rates'} missing`;
-    // Unknown source meters are non-negative, so a positive known gap is a floor on savings.
-    return difference > 0
-      ? { tone: 'saving', eyebrow, headline: `At least ${money(difference)}`, detail: `Your known ${vendor} subtotal already exceeds the Fabric reference. Missing rates can only increase this saving.` }
-      : { tone: 'pending', eyebrow, headline: 'Add missing rates', detail: `Enter the missing ${vendor} rates to compare full monthly totals.` };
+    return { tone: 'pending', eyebrow, headline: 'Matching quote needed', detail: `Confirm the missing ${vendor} rates and retention coverage before comparing full monthly totals.` };
   }
   if (difference <= 0) return { tone: 'cost', eyebrow: 'No savings in this estimate', headline: `+${money(-difference)}`, detail: `The Fabric reference is ${money(-difference)} per month higher than your current ${vendor} estimate for these inputs.` };
   const percent = source.total > 0 ? Math.round(difference / source.total * 100) : 0;
@@ -71,7 +68,7 @@ function ComparisonBars({ vendor, source, target, money }: { vendor: string; sou
       <dt>With Fabric RTI</dt>
       <dd>{target.complete
         ? <><span className="bar-track"><span className="bar-fill fabric" style={{ inlineSize: `${target.total / max * 100}%` }}>{fabricParts.map(part => <span key={part.id} data-series={part.series} style={{ flexGrow: part.share }} />)}</span></span><strong>{money(target.total)}</strong></>
-        : <strong>Pilot sizing required</strong>}</dd>
+        : <strong>Estimate incomplete</strong>}</dd>
     </div>
   </dl>;
 }

@@ -1,4 +1,31 @@
 /* Native RTI shell: the incumbent compact rail/topbar grammar, without vendor branding. */
+.migration-entry{margin:20px 0;padding:20px;background:var(--surface);border:1px solid var(--rule);min-width:0}
+.migration-entry>header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.migration-entry h2{font-size:16px;margin:0 0 6px}
+.migration-entry p{margin:8px 0 14px;max-width:78ch}
+.migration-entry>header p{color:var(--muted);font-size:14px;margin:0}
+.migration-workflow{max-width:900px;margin-top:24px;overflow-wrap:anywhere}
+.migration-workflow section,.migration-workflow form{margin-top:24px}
+.migration-workflow h3,.migration-workflow legend{font-size:16px;font-weight:600;margin:0 0 12px}
+.migration-workflow fieldset{border:0;border-top:1px solid var(--rule);padding:16px 0 0;min-width:0;margin:0}
+.migration-workflow legend{padding-inline-end:12px}
+.migration-workflow .field{max-width:620px}
+.migration-workflow .check{display:flex;align-items:flex-start;gap:10px;margin:14px 0;max-width:78ch}
+.migration-workflow .check input{flex:none;margin-top:4px}
+.migration-workflow .check span{min-width:0}
+.migration-workflow small{display:block;color:var(--muted);font-size:14px}
+.migration-workflow input,.migration-workflow select{min-width:0;max-width:100%}
+.migration-workflow button{min-height:44px}
+.migration-actions{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}
+.migration-inventory{max-height:340px;overflow:auto;overscroll-behavior:contain;border-block:1px solid var(--rule);padding:0 10px}
+.migration-inventory label{padding:10px 0;border-bottom:1px solid var(--rule)}
+.migration-mapping{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:12px;align-items:end;margin:16px 0}
+.migration-mapping .field{margin:0}
+.migration-mapping button{margin-bottom:0}
+.migration-review-item{border-top:1px solid var(--rule);padding:16px 0;margin-top:20px}
+.migration-review-item h4{font-size:15px;margin:0}
+.migration-review-item pre{max-width:100%;overflow:auto;background:var(--raised);padding:16px;font-size:13px}
+@media(max-width:700px){.migration-entry{padding:16px}.migration-mapping{grid-template-columns:minmax(0,1fr)}.migration-mapping button{justify-self:start}.migration-workflow input,.migration-workflow select{font-size:16px}.migration-workflow .check input{width:18px;height:18px}.migration-actions button{white-space:normal}}
 :root {
   color-scheme: light;
   --paper: #f7f8fa;
@@ -119,6 +146,8 @@ input[aria-invalid=true] { background: var(--warning-bg); border-color: #b02d2d;
 .automatic-details ul { padding-left: 20px; }
 .automatic-details li { margin: 8px 0; }
 .automatic-details .cost-stack { margin-top: 24px; }
+.workbook-verification { max-width: 82ch; margin: 8px 0 20px; padding-inline-start: 22px; font-size: 12px; line-height: 1.55; }
+.workbook-verification li { margin: 6px 0; }
 .app-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 14px 0 20px; border-top: 1px solid var(--rule); color: var(--muted); font-size: 11px; }
 .source-number { display: none; }
 .flow-page { container-type: inline-size; }
@@ -263,4 +292,33 @@ input[aria-invalid=true] { background: var(--warning-bg); border-color: #b02d2d;
   .app { display: block; }
   .topbar,.nav-backdrop { display: none !important; }
   main { padding: 0; }
+}
+
+/* Calculator additions inherit the incumbent compact Operate surface. */
+.live-cost-preview {
+  display: flex; flex-wrap: wrap; gap: 12px 24px; padding: 14px 0;
+  margin-bottom: 12px; border-block: 1px solid var(--rule);
+  color: var(--muted); font-size: 12px; background: var(--surface);
+}
+.live-cost-preview>span { flex: 1 1 150px; min-width: 0; }
+.live-cost-preview strong { display: block; color: var(--ink); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 4px; }
+.calculator-controls { min-width: 0; }
+.calculator-controls select { max-width: 100%; }
+.calculator-controls .check { align-items: flex-start; padding-block: 8px; }
+.calculator-controls .check input { margin-top: 2px; }
+.one-time-summary { border-block: 1px solid var(--rule); padding-block: 20px; margin-block: 20px; min-width: 0; }
+.one-time-summary h3 { margin-bottom: 16px; }
+.one-time-summary details { font-size: 12px; line-height: 1.65; }
+.one-time-summary li { margin-block: 8px; overflow-wrap: anywhere; }
+.one-time-summary dd { font-variant-numeric: tabular-nums; }
+@media (min-width: 701px) {
+  .live-cost-preview { position: sticky; top: 8px; z-index: 5; }
+}
+@media (max-width: 700px) {
+  .live-cost-preview { gap: 10px 16px; }
+  .one-time-summary .totals-summary dd { white-space: normal; overflow-wrap: anywhere; }
+}
+@media print {
+  .one-time-summary details { display: block; }
+  .one-time-summary details>ul { display: block; }
 }

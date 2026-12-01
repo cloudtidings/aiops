@@ -66,3 +66,37 @@ test('deployment inventory imports only allowlisted non-secret target values and
   assert.throws(() => parseTargets({ ...inventory, queryUri: 'https://example.com?secret=private' }), /resource/);
   assert.throws(() => parseTargets({ ...inventory, discoveredAt: 'not-a-date' }), /resource/);
 });
+test('Agent OTLP pilot is opt-in, local, selected-signal only and fans out via environment references', () => {
+  const settings = { ...defaultOtel(), source: 'datadog-agent', agentRoute: 'otlp', queryUri: ready().queryUri, metrics: false, logs: false };
+  assert.deepEqual(validateOtel(settings), {});
+  const result = generateOtel(settings);
+  assert.match(result.yaml, /endpoint: 127\.0\.0\.1:14317/);
+  assert.match(result.yaml, /endpoint: 127\.0\.0\.1:14318/);
+  assert.match(result.yaml, /site: \$\{env:DD_SITE\}/);
+  assert.match(result.yaml, /key: \$\{env:DD_API_KEY\}/);
+  assert.match(result.yaml, /exporters: \["datadog","azuredataexplorer\/fabric"\]/);
+  assert.doesNotMatch(result.yaml, /additional_endpoints|datadogreceiver|logs_table_name|metrics_table_name|0\.0\.0\.0/);
+  assert.match(result.environment, /OTEL_EXPORTER_OTLP_ENDPOINT=http:\/\/127\.0\.0\.1:14318/);
+  assert.match(result.environment, /OTEL_TRACES_EXPORTER=otlp/);
+  assert.match(result.environment, /OTEL_LOGS_EXPORTER=none/);
+  assert.match(result.environment, /OTEL_METRICS_EXPORTER=none/);
+  assert.match(result.requirements, /instrumentation/i);
+  assert.match(result.requirements, /existing.*traces|legacy.*traces/i);
+});
+test('native-only Agent offers a checklist, never impossible Collector YAML', () => {
+  const result = generateOtel({ ...defaultOtel(), source: 'datadog-agent', agentRoute: 'native' });
+  assert.equal(result.yaml, '');
+  assert.equal(result.environment, '');
+  assert.equal(result.verification, '');
+  assert.match(result.requirements, /NOT OTLP/);
+  assert.match(result.requirements, /experimental/i);
+  assert.match(result.requirements, /7\.84/);
+});
+test('only known new OTel fields default on old restore; unknown, omitted legacy, malformed fields fail', () => {
+  const old = { ...ready() }; delete old.source; delete old.agentRoute;
+  assert.deepEqual(restoreOtel(old), ready());
+  for (const changes of [{ source: 'other' }, { agentRoute: true }, { DD_API_KEY: 'secret' }])
+    assert.throws(() => restoreOtel({ ...old, ...changes }));
+  delete old.auth;
+  assert.throws(() => restoreOtel(old), /schema|value/);
+});

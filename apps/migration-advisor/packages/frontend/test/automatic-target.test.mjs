@@ -11,7 +11,7 @@ test('source signals automatically price capacity, storage, Grafana and collecto
   assert.equal(result.automatic.capacitySKU, 'F2');
   assert.equal(result.target.complete, true);
   assert.equal(result.target.missing, 0);
-  assert.ok(Math.abs(result.target.total - (259.2 + .897 + 49.248 + 30 + 38.88)) < 1e-9);
+  assert.ok(Math.abs(result.target.total - (2 * 938 / 12 + .897 + 49.248 + 30 + 38.88)) < 1e-9);
   assert.match(result.automatic.basis, /not a Microsoft sizing formula/);
 });
 
@@ -30,7 +30,7 @@ test('changing volume changes storage and scales the illustrative capacity and c
 test('legacy target rates, capacity settings and discounts do not alter automatic projections', () => {
   const scenario = defaultScenario();
   const before = calculateAutomatic(scenario);
-  Object.assign(scenario, { fabricRate: '999', grafanaRate: '999', userRate: '999', collector: '999', hours: '0', grafanaHours: '0', users: '100', targetDiscount: '100', allocation: '0', storageEnabled: true, storageGB: '9999', cacheEnabled: true, cacheGB: '9999', runtime: 'aks', aks: '999' });
+  Object.assign(scenario, { fabricRate: '999', grafanaRate: '999', userRate: '999', collector: '999', grafanaHours: '0', users: '100', targetDiscount: '100', allocation: '0', storageEnabled: true, storageGB: '9999', cacheEnabled: true, cacheGB: '9999', runtime: 'aks', aks: '999' });
   assert.deepEqual(calculateAutomatic(scenario).target, before.target);
   assert.deepEqual(calculateAutomatic(scenario).automatic, before.automatic);
 });
@@ -43,6 +43,7 @@ test('zero data retains explicit always-on baseline and shorter billing months s
   assert.equal(before.target.lines.find(line => line.id === 'storage').amount, 0);
   assert.ok(before.target.total > 0);
   scenario.days = '15';
+  scenario.hours = '360';
   assert.deepEqual(validateAutomaticScenario(scenario), {});
   const after = calculateAutomatic(scenario);
   assert.equal(after.automatic.hours, 360);
@@ -66,8 +67,11 @@ test('source quote omissions still suppress differences and oversized loads are 
 test('retention basis affects automatic storage and invalid source usage cannot be projected', () => {
   const scenario = defaultScenario();
   scenario.retention = '3';
+  assert.equal(calculateAutomatic(scenario).automatic.retentionDays, 15);
+  assert.equal(calculateAutomatic(scenario, 'Coralogix').automatic.retentionDays, 15);
+  scenario.fabricRetentionDays='3';
   assert.equal(calculateAutomatic(scenario).automatic.retentionDays, 3);
-  assert.equal(calculateAutomatic(scenario, 'Coralogix').automatic.retentionDays, 30);
+  assert.equal(calculateAutomatic(scenario, 'Coralogix').automatic.retentionDays, 3);
   scenario.logsGB = '-1';
   assert.throws(() => calculateAutomatic(scenario));
 });

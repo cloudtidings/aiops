@@ -8,7 +8,9 @@
   },
   "dependencies": {
     "@fontsource/ibm-plex-sans": "^5.2.8",
-    "@microsoft/applicationinsights-web": "^3.4.6"
+    "@microsoft/applicationinsights-web": "^3.4.6",
+    "@microsoft/rayfin-client": "1.36.2",
+    "@microsoft/rayfin-auth-provider-fabric": "1.36.2"
   },
   "scripts": {
     "dev": "vite --port 5185 --strictPort",

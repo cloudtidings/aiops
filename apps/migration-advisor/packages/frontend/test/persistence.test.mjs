@@ -36,3 +36,15 @@ test('restore rejects malformed OTel properties without accepting secret-shaped 
     assert.throws(() => restoreDocument(JSON.stringify({ ...document, otel })), /OTel/);
   }
 });
+test('pre-Agent exported drafts restore only the new source defaults and never admit credentials', () => {
+  const document = exportDocument('Datadog', initialPlan(), defaultScenario());
+  delete document.otel.source;
+  delete document.otel.agentRoute;
+  const restored = restoreDocument(JSON.stringify(document));
+  assert.equal(restored.otel.source, 'collector');
+  assert.equal(restored.otel.agentRoute, 'native');
+  assert.deepEqual(restored.scenario, restoreDocument(JSON.stringify(exportDocument('Datadog', initialPlan(), defaultScenario()))).scenario);
+  for (const extra of [{ apiKey: 'fixture-private' }, { applicationKey: 'fixture-private' }, { source: 'datadog-agent', agentRoute: 'impossible' }])
+    assert.throws(() => restoreDocument(JSON.stringify({ ...document, otel: { ...document.otel, ...extra } })), /OTel/);
+  assert.doesNotMatch(JSON.stringify(exportDocument('Datadog', initialPlan(), defaultScenario(), { ...defaultOtel(), source: 'datadog-agent', agentRoute: 'native' })), /apiKey|applicationKey|fixture-private/);
+});

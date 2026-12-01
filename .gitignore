@@ -11,6 +11,7 @@ output/
 __pycache__/
 *.pyc
 .DS_Store
+.gemini/settings.json
 .venv/
 node_modules/
 .terraform/

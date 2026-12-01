@@ -1,5 +1,7 @@
 export type Term = 'annual' | 'monthly' | 'demand';
 export const numericDefaults = {
+  retention:'15', fabricRetentionDays:'15', cxRetentionDays:'30', ddRetentionQuoteDays:'', cxQuoteRetentionDays:'',
+  oneTimeLoadGB:'0', oneTimeLoadHours:'24',
   days:'30', hours:'720', grafanaHours:'720', logsGB:'10', eventBytes:'1000', indexPercent:'20',
   traceGB:'2', spanMillion:'2', metricGB:'1', hosts:'10', apmHosts:'5', indexedMetrics:'1000', ingestedMetrics:'0',
   ingestRate:'.10', indexRate:'1.70', hostRate:'15', apmRate:'31', traceRate:'.10', spanRate:'1.70', indexedMetricRate:'5', ingestedMetricRate:'.10',
@@ -13,13 +15,14 @@ export const numericDefaults = {
 };
 export type NumberKey = keyof typeof numericDefaults;
 export type Scenario = Record<NumberKey,string> & {
-  term: Term; infraTier:'pro'|'enterprise'; apmTier:'standard'|'pro'|'enterprise'; retention:'3'|'7'|'15'|'30';
+  term: Term; infraTier:'pro'|'enterprise'; apmTier:'standard'|'pro'|'enterprise';
+  fabricReservation:boolean; dashboard:'grafana'|'fabric'; oneTimeLoadEnabled:boolean;
   apmAllowance:boolean; metricAllowance:boolean; oncall:boolean; rum:boolean; cxRum:boolean; rumSharedEventHub:boolean; synthetic:boolean; ddExtrasEnabled:boolean; cxExtrasEnabled:boolean;
   storageEnabled:boolean; cacheEnabled:boolean; diagnosticsEnabled:boolean; notificationsEnabled:boolean; targetExtrasEnabled:boolean;
   fabricMode:'allocated'|'incremental'; grafanaSize:'X1'|'X2'; runtime:'collector'|'aks'; cxExample:boolean;
   fabricSKU:'F2'|'F4'|'F8'|'F16'|'F32'|'F64'|'F128'|'F256'|'F512'|'F1024'|'custom'; region:string; azureExample:boolean;
 };
-export function defaultScenario(): Scenario { return { ...numericDefaults,term:'annual',infraTier:'pro',apmTier:'standard',retention:'15',apmAllowance:true,metricAllowance:true,oncall:false,rum:false,cxRum:false,rumSharedEventHub:false,synthetic:false,ddExtrasEnabled:false,cxExtrasEnabled:false,storageEnabled:false,cacheEnabled:false,diagnosticsEnabled:false,notificationsEnabled:false,targetExtrasEnabled:false,fabricMode:'allocated',grafanaSize:'X1',runtime:'collector',cxExample:false,fabricSKU:'custom',region:'Customer region (quote required)',azureExample:false }; }
+export function defaultScenario(): Scenario { return { ...numericDefaults,term:'annual',infraTier:'pro',apmTier:'standard',fabricReservation:true,dashboard:'grafana',oneTimeLoadEnabled:false,apmAllowance:true,metricAllowance:true,oncall:false,rum:false,cxRum:false,rumSharedEventHub:false,synthetic:false,ddExtrasEnabled:false,cxExtrasEnabled:false,storageEnabled:false,cacheEnabled:false,diagnosticsEnabled:false,notificationsEnabled:false,targetExtrasEnabled:false,fabricMode:'allocated',grafanaSize:'X1',runtime:'collector',cxExample:false,fabricSKU:'custom',region:'westus3',azureExample:false }; }
 export function parseNumber(value: string): number|null {
   if (typeof value !== 'string') throw new Error('Enter a numeric value.');
   if (!value.trim()) return null;
@@ -28,7 +31,7 @@ export function parseNumber(value: string): number|null {
   if (!Number.isFinite(n) || n < 0 || n > 1e12) throw new Error('Use a number between 0 and 1 trillion.');
   return n;
 }
-const optional = new Set<NumberKey>(['ingestRate','indexRate','hostRate','apmRate','traceRate','spanRate','indexedMetricRate','ingestedMetricRate','oncallRate','rumRate','rumMonthlyGB','rumKBPerSession','cxRumMonthlyGB','cxRumMonthlyCost','apiRate','browserRate','ddExtras','ddContract','cxLogHigh','cxLogMedium','cxLogLow','cxTraceHigh','cxTraceMedium','cxTraceLow','cxMetricRate','cxContract','cxExtras','fabricRate','storageRate','cacheRate','grafanaRate','userRate','collector','diagnostics','aks','notifications','targetExtras']);
+const optional = new Set<NumberKey>(['ddRetentionQuoteDays','cxQuoteRetentionDays','ingestRate','indexRate','hostRate','apmRate','traceRate','spanRate','indexedMetricRate','ingestedMetricRate','oncallRate','rumRate','rumMonthlyGB','rumKBPerSession','cxRumMonthlyGB','cxRumMonthlyCost','apiRate','browserRate','ddExtras','ddContract','cxLogHigh','cxLogMedium','cxLogLow','cxTraceHigh','cxTraceMedium','cxTraceLow','cxMetricRate','cxContract','cxExtras','fabricRate','storageRate','cacheRate','grafanaRate','userRate','collector','diagnostics','aks','notifications','targetExtras']);
 const percents: NumberKey[] = ['indexPercent','discount','cxDiscount','targetDiscount','allocation','aksShare','logHigh','logMedium','logLow','traceHigh','traceMedium','traceLow'];
 export function validateScenario(s: Scenario, vendor:'Datadog'|'Coralogix'='Datadog'): Partial<Record<NumberKey|'region',string>> {
   const errors: Partial<Record<NumberKey|'region',string>> = {};
@@ -41,6 +44,12 @@ export function validateScenario(s: Scenario, vendor:'Datadog'|'Coralogix'='Data
   if (!(Number(s.eventBytes)>0)) errors.eventBytes='Average event size must be greater than zero.';
   if (Number(s.hours)>Number(s.days)*24) errors.hours='Active hours cannot exceed billing days × 24.';
   if (Number(s.grafanaHours)>Number(s.days)*24) errors.grafanaHours='Grafana hosting hours cannot exceed billing days × 24.';
+  for(const key of ['retention','fabricRetentionDays','cxRetentionDays','ddRetentionQuoteDays','cxQuoteRetentionDays'] as const) {
+    if(optional.has(key)&&!s[key].trim()) continue;
+    if(!Number.isInteger(Number(s[key])) || Number(s[key])<1 || Number(s[key])>3650) errors[key]='Enter whole retention days between 1 and 3650.';
+  }
+  if(!(Number(s.oneTimeLoadHours)>0) || Number(s.oneTimeLoadHours)>Number(s.days)*24)
+    errors.oneTimeLoadHours='Processing window must be greater than 0 and no longer than the billing month.';
   for (const prefix of ['log','trace'] as const) {
     if (Math.abs(Number(s[`${prefix}High`])+Number(s[`${prefix}Medium`])+Number(s[`${prefix}Low`])-100)>1e-7) errors[`${prefix}High`]='Priority allocations must sum to 100%.';
   }
@@ -56,16 +65,16 @@ export function ddRates(term:Term,infra:Scenario['infraTier'],apm:Scenario['apmT
   return [
     ({pro:[15,18,18],enterprise:[23,27,27]}[infra])[t],
     ({standard:[31,36,36],pro:[35,42,42],enterprise:[40,48,48]}[apm])[t],
-    ({'3':[1.06,1.27,1.59],'7':[1.27,1.52,1.91],'15':[1.70,2.04,2.55],'30':[2.50,3,3.75]}[retention])[t],
+    ({'3':[1.06,1.27,1.59],'7':[1.27,1.52,1.91],'15':[1.70,2.04,2.55],'30':[2.50,3,3.75]} as Record<string,number[]>)[String(Number(retention))]?.[t] ?? null,
     [20,24,29][t],[.15,.18,.22][t],[5,6,7.2][t],[12,15,18][t],
   ];
 }
 export function applyDDList(s:Scenario):Scenario {
   const [host,apm,index,oncall,rum,api,browser]=ddRates(s.term,s.infraTier,s.apmTier,s.retention);
-  return {...s,hostRate:String(host),apmRate:String(apm),indexRate:String(index),oncallRate:String(oncall),rumRate:String(rum),apiRate:String(api),browserRate:String(browser),ingestRate:'.10',indexedMetricRate:'5',ingestedMetricRate:'.10'};
+  return {...s,hostRate:String(host),apmRate:String(apm),indexRate:index===null?'':String(index),ddRetentionQuoteDays:'',oncallRate:String(oncall),rumRate:String(rum),apiRate:String(api),browserRate:String(browser),ingestRate:'.10',indexedMetricRate:'5',ingestedMetricRate:'.10'};
 }
 export function applyCXExample(s:Scenario):Scenario {
-  return {...s,cxContract:'',cxExample:true,cxLogHigh:'1.125',cxLogMedium:'.48',cxLogLow:'.18',cxTraceHigh:'.75',cxTraceMedium:'.375',cxTraceLow:'.15',cxMetricRate:'.05'};
+  return {...s,cxContract:'',cxExample:true,cxQuoteRetentionDays:'',cxLogHigh:'1.125',cxLogMedium:'.48',cxLogLow:'.18',cxTraceHigh:'.75',cxTraceMedium:'.375',cxTraceLow:'.15',cxMetricRate:'.05'};
 }
 export function applyAzureExample(s:Scenario):Scenario {
   return {...s,azureExample:true,fabricSKU:'F2',region:'westus3',fabricRate:'.36',storageRate:'.023',cacheRate:'.266',userRate:'6',grafanaRate:'.0342'};
@@ -96,6 +105,11 @@ export function calculate(s:Scenario,vendor:'Datadog'|'Coralogix'='Datadog') {
     line('metrics-index','Indexed custom metrics over allowance',Math.max(0,n('indexedMetrics')-(s.metricAllowance?n('hosts')*(s.infraTier==='pro'?100:200):0))/100,'indexedMetricRate',`max(0, ${s.indexedMetrics} series − ${s.metricAllowance?`${s.hosts} × ${s.infraTier==='pro'?100:200}`:'0'}) / 100 × $${s.indexedMetricRate||'?'} · pro-rata estimate; confirm contract rounding`,'dd-metrics'),
     line('metrics-ingest','Ingested custom metrics (explicit billable)',n('ingestedMetrics')/100,'ingestedMetricRate',`${s.ingestedMetrics} explicitly billable average series / 100 × $${s.ingestedMetricRate||'?'} · pro-rata estimate; confirm contract rounding`,'dd-metrics'),
   ];
+  const indexed=dd.find(item=>item.id==='logs-index')!;
+  const quotedRetention=s.ddRetentionQuoteDays.trim()!==''&&Number(s.ddRetentionQuoteDays)===Number(s.retention);
+  indexed.rate=quotedRetention?rate('indexRate'):ddRates(s.term,s.infraTier,s.apmTier,s.retention)[2];
+  indexed.amount=indexed.quantity===0?0:indexed.rate===null?null:indexed.quantity*indexed.rate;
+  indexed.formula=`${indexed.quantity} million indexed events × ${indexed.rate===null?'matching customer quote required':`$${indexed.rate}/million`} · ${s.retention}d source retention · ${quotedRetention?'customer quote':'matching public tier, if available'}`;
   if(s.oncall) dd.push(line('oncall','On-Call seats',n('oncallSeats'),'oncallRate',`${s.oncallSeats} seats × $${s.oncallRate||'?'}`,'dd-pricing'));
   if(s.rum) dd.push(line('rum','RUM Measure only',n('rumSessions')/1000,'rumRate',`${s.rumSessions} sessions ÷ 1,000 × $${s.rumRate||'?'}`,'dd-pricing'));
   if(s.synthetic) dd.push(line('api','Synthetic API runs',n('apiRuns')/10000,'apiRate',`${s.apiRuns} runs ÷ 10,000 × $${s.apiRate||'?'}`,'dd-pricing'),line('browser','Synthetic browser runs',n('browserRuns')/1000,'browserRate',`${s.browserRuns} runs ÷ 1,000 × $${s.browserRate||'?'}`,'dd-pricing'));
@@ -114,6 +128,8 @@ export function calculate(s:Scenario,vendor:'Datadog'|'Coralogix'='Datadog') {
       cx.push(line('cx-rum','RUM · customer-provided monthly amount',quantity,'cxRumMonthlyCost','Incremental RUM quote, excluding any amount already in other source lines','cx-pricing'));
     }
     if(s.cxExtrasEnabled) cx.push(line('cx-extras','Archive / quota overage / source extras',1,'cxExtras','Explicit monthly quote; do not also include in all-in contract','cx-pricing'));
+    if(cx.some(item=>item.quantity>0) && (s.cxExample || !s.cxQuoteRetentionDays.trim() || Number(s.cxQuoteRetentionDays)!==Number(s.cxRetentionDays)))
+      cx.push({id:'cx-retention',label:'Coralogix retention · matching quote required',quantity:1,rate:null,amount:null,formula:`${s.cxRetentionDays} source retention days require matching quoted rates. No price-per-day multiplier is assumed; public illustrations are not customer quotes.` ,source:'cx-pricing'});
   }
   const target:Line[]=[
     line('fabric',`Fabric capacity · ${s.fabricSKU}`,n('hours')*(s.fabricMode==='allocated'?n('allocation')/100:1),'fabricRate',`${s.hours} active hours × hourly SKU rate${s.fabricMode==='allocated'?` × ${s.allocation}% shared allocation`: ' (100% incremental capacity)'} · ${s.region}`,'fabric-price'),
@@ -124,7 +140,7 @@ export function calculate(s:Scenario,vendor:'Datadog'|'Coralogix'='Datadog') {
   if(s.storageEnabled) target.push(line('storage','Chargeable OneLake standard storage',n('storageGB'),'storageRate',`${s.storageGB} average retained GB-month × $/GB-month (only separately chargeable storage)`,'fabric-price'));
   if(s.cacheEnabled) target.push(line('cache','Chargeable cache (additional)',n('cacheGB'),'cacheRate',`${s.cacheGB} chargeable GB-month × rate; exclude included cache`,'fabric-consumption'));
   for(const [flag,key,label] of [['diagnosticsEnabled','diagnostics','Diagnostics & network'],['notificationsEnabled','notifications','Paging / notifications / integration'],['targetExtrasEnabled','targetExtras','Specialist products, support & security']] as const) if(s[flag]) target.push(line(key,label,1,key,'Explicit monthly quote, not included in platform subtotal','collector-price'));
-  const datadog=stack(dd,n('discount')),coralogix=stack(cx,n('cxDiscount')),azure=stack(target,n('targetDiscount'));
+  const datadog=stack(dd,rate('ddContract')===null?n('discount'):0),coralogix=stack(cx,rate('cxContract')===null?n('cxDiscount'):0),azure=stack(target,n('targetDiscount'));
   const source=vendor==='Datadog'?datadog:coralogix;
   return {datadog,coralogix,target:azure,comparisonVendor:vendor,savings:source.complete&&azure.complete?source.total-azure.total:null};
 }

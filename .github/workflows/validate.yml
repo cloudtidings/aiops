@@ -110,6 +110,7 @@ jobs:
           cache-dependency-path: apps/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npm ci --ignore-scripts --prefix rti-oncall/packages/functions
+      - run: npm ci --ignore-scripts --prefix migration-advisor/packages/functions
       - name: Test telemetry, on-call, alerting, and migration cost models
         run: npm test
       - name: Typecheck and build the Rayfin apps

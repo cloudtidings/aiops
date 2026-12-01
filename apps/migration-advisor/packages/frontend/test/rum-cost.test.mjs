@@ -54,7 +54,7 @@ test('measured source volume takes precedence and sizing charges only the added 
   assert.equal(result.automatic.capacitySKU, 'F8');
   assert.equal(result.automatic.rum.requiredThroughputUnits, 4);
   close(amount(result.target, 'fabric'), amount(baseline.target, 'fabric'));
-  close(amount(result.target, 'rum-fabric'), (8 - 2) * .18 * 720);
+  close(amount(result.target, 'rum-fabric'), (8 - 2) * 938 / 12);
   close(amount(result.target, 'rum-appinsights'), 23000);
   close(amount(result.target, 'rum-eventhubs'), 4 * .03 * 730);
   close(amount(result.target, 'rum-storage'), 23);
@@ -66,7 +66,7 @@ test('measured source volume takes precedence and sizing charges only the added 
   assert.equal(shared.automatic.rum.incrementalThroughputUnits, 3);
   close(amount(shared.target, 'rum-eventhubs'), 3 * .03 * 730);
   close(result.target.total - shared.target.total, .03 * 730);
-  close(shared.automatic.lowerMonthly, shared.target.total - amount(shared.target, 'fabric') - amount(shared.target, 'rum-fabric') + 259.2);
+  close(shared.automatic.lowerMonthly, shared.target.total - amount(shared.target, 'fabric') - amount(shared.target, 'rum-fabric') + 2 * 938 / 12);
 });
 
 test('RUM assumptions disclose provisioned defaults and peak-sizing responsibilities', () => {
@@ -193,6 +193,7 @@ test('missing active RUM volume is not silently free', () => {
 test('RUM storage retention assumptions distinguish the calculator from the shipped KQL and survive export', () => {
   for (const [vendor, days, expectedStorage] of [['Datadog', 15, .069], ['Coralogix', 30, .138]]) {
     const scenario = defaultScenario();
+    scenario.fabricRetentionDays=String(days);
     Object.assign(scenario, vendor === 'Datadog'
       ? { rum: true, rumSessions: '1', rumMonthlyGB: '30', retention: '15' }
       : { cxRum: true, cxRumMonthlyGB: '30', cxRumMonthlyCost: '40' });
@@ -200,7 +201,7 @@ test('RUM storage retention assumptions distinguish the calculator from the ship
     const assumptions = result.automatic.assumptions.join('\n');
     assert.equal(result.automatic.retentionDays, days);
     close(amount(result.target, 'rum-storage'), expectedStorage);
-    assert.match(assumptions, new RegExp(`RUM storage.*${days} days.*${vendor}`, 'i'));
+    assert.match(assumptions, new RegExp(`RUM storage.*${days} independent Fabric retention days`, 'i'));
     assert.match(assumptions, /fabric\/rum\.kql.*7.day/i);
     assert.match(assumptions, /like.for.like retention/i);
     const exported = exportDocument(vendor, initialPlan(), scenario);
@@ -210,7 +211,7 @@ test('RUM storage retention assumptions distinguish the calculator from the ship
 
 test('Coralogix RUM uses entered volume and a quote, or an all-in contract, without invented prices', () => {
   const scenario = defaultScenario();
-  Object.assign(scenario, { logsGB: '0', traceGB: '0', metricGB: '0', cxRum: true, cxRumMonthlyGB: '30' });
+  Object.assign(scenario, { logsGB: '0', traceGB: '0', metricGB: '0', fabricRetentionDays:'30', cxRum: true, cxRumMonthlyGB: '30' });
   let result = calculateAutomatic(scenario, 'Coralogix');
   assert.equal(result.automatic.rum.monthlyGB, 30);
   assert.equal(amount(result.coralogix, 'cx-rum'), null);
@@ -220,6 +221,7 @@ test('Coralogix RUM uses entered volume and a quote, or an all-in contract, with
   close(amount(result.target, 'rum-storage'), .138);
 
   scenario.cxRumMonthlyCost = '40';
+  scenario.cxQuoteRetentionDays = '30';
   result = calculateAutomatic(scenario, 'Coralogix');
   close(amount(result.coralogix, 'cx-rum'), 40);
   close(result.coralogix.total, 40);

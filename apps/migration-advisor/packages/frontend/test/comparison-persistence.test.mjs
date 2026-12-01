@@ -48,7 +48,7 @@ test('unsupported Fabric targets export no full target total and the plan still 
 });
 test('automatic exports retain source usage and model assumptions without stale customer target overrides', () => {
   const scenario = defaultScenario();
-  Object.assign(scenario, { days: '15', logsGB: '42', fabricRate: '999', collector: '999' });
+  Object.assign(scenario, { days: '15', hours:'360', logsGB: '42', fabricRate: '999', collector: '999' });
   const d = exportDocument('Datadog', initialPlan(), scenario, defaultOtel(), defaultComparison());
   const restored = restoreDocument(JSON.stringify(d));
   assert.equal(restored.scenario.days, '15');

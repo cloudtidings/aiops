@@ -4,15 +4,16 @@ The optional [`apps/migration-advisor/`](../apps/migration-advisor/) Rayfin app
 helps a customer plan a move from Datadog or Coralogix to Azure Managed Grafana,
 Microsoft Fabric Eventhouse, and explicitly selected companion services.
 
-This is the first, **manual planning** stage. It does not connect to vendor APIs,
-request API keys, convert dashboards, deploy resources, or migrate historical
-telemetry. Access to those systems will be relevant to a future execution tool,
-not a prerequisite for this planner.
+Planning and cost comparison remain local and require no source credentials.
+An **optional Datadog migration connector** now lists source definitions,
+previews a limited conversion, and creates new Fabric dashboards and stopped
+Activator alerts after explicit review. It does not migrate historical telemetry
+or provide general Datadog feature parity. Coralogix remains planning-only.
 
-The **OTel configuration** and **Cost comparison** tools use separate input and
-result screens. Enter the essential information, then generate the configuration
-or view the comparison. **Edit inputs** returns to the form without losing the
-draft. Detailed settings remain available under advanced options.
+The **OTel configuration** tool uses separate input and result screens.
+The **Cost comparison** updates as valid inputs change, with regional Fabric
+pricing, independent source/target retention, a UI choice, and a separate
+one-time-load estimate. Detailed reports and existing deep links remain available.
 
 The shell follows the existing Datadog/Coralogix apps' compact dark rail and
 breadcrumb topbar conventions with product-neutral RTI branding. Content supports
@@ -31,8 +32,8 @@ an OTel Collector configuration, and suggestions are never applied automatically
 ## Run on the customer's computer
 
 To develop or build, use Node.js 22.12+ within the 22.x LTS line or Node.js
-24.x LTS (`^22.12.0 || ^24.0.0`). The deployed Fabric app is static and does
-not require a Node server.
+24.x LTS (`^22.12.0 || ^24.0.0`). Planning is a static browser app; the optional
+migration connector runs in managed Fabric Functions, not a local Node server.
 
 ```shell
 cd apps
@@ -40,8 +41,8 @@ npm ci --ignore-scripts
 npm run dev:migration-advisor
 ```
 
-Open `http://localhost:5185`. By default no Azure login, telemetry API, or vendor
-account is required. Inputs and calculations remain in the browser; exported
+Open `http://localhost:5185`. Planning requires no Azure login, telemetry API, or vendor
+account. Planner inputs and calculations remain in the browser; exported
 files can contain customer inventory and spending assumptions, so handle them
 privately. The existing mock apps and RTI On-Call backend are separate
 applications.
@@ -114,13 +115,14 @@ Review the plan and exported assumptions locally before deploying:
 
 ```shell
 cd apps/migration-advisor
-npx @microsoft/rayfin-cli login --tenant <tenant-id>
-npx @microsoft/rayfin-cli up -n --workspace-id <workspace-id>
-npx @microsoft/rayfin-cli up --workspace-id <workspace-id>
+npm ci --ignore-scripts --prefix packages/functions
+npx @microsoft/rayfin-cli@1.36.2 login --tenant <tenant-id>
+npx @microsoft/rayfin-cli@1.36.2 up -n --workspace-id <workspace-id>
+npx @microsoft/rayfin-cli@1.36.2 up --workspace-id <workspace-id>
 ```
 
-Rayfin prints the generated hosting URL. No source-system credential belongs in
-the static bundle. Hosting does not turn a manual planner into a connector.
+Rayfin prints the generated hosting URL and deploys the authenticated migration
+function. No source-system credential belongs in the static bundle.
 
 ### Include the deployed RTI target inventory
 
@@ -157,8 +159,10 @@ permissions.
 Existing sample collectors use internal ingress and synthetic-only filters.
 Do not route real customer traffic through those demo policies: use a separate
 reviewed collector and raw-table schema. Demo dashboard materialized views also
-filter synthetic data. Never paste API keys or client secrets into the planner;
-generated authentication uses environment-variable references.
+filter synthetic data. Never paste API keys or client secrets into OTel
+configuration or planning fields; generated authentication uses
+environment-variable references. Only the optional connector's dedicated
+password fields accept Datadog keys for its in-memory API requests.
 
 Use a pinned Collector Contrib build containing the `azuredataexplorer` exporter
 (the repository uses 0.141.0), validate the completed configuration with
@@ -175,6 +179,105 @@ Select the source platform, inventory the capabilities needed, and review each
 feature's proposed destination, alternatives, conversion work, and gaps.
 The plan should distinguish what this repository already provides from what the
 customer must implement, operate, or license separately.
+
+### Connect and migrate Datadog definitions
+
+The connector uses Datadog's documented REST API rather than assuming MCP
+provides a lossless bulk export. Datadog MCP is useful for interactive discovery,
+but its tool inventory is not an exhaustive paginated migration contract.
+
+1. Sign in to the deployed Fabric advisor. Use an existing supported Datadog
+   site, API key and application key with **dashboards_read** and
+   **monitors_read** and access to the intended definitions. All source requests
+   are read-only. The US1/EU/US3/US5/AP1/AP2 commercial sites are supported.
+2. Load the inventory and select at most ten definitions. Inventory is bounded
+   to 200 custom/cloned dashboards and 200 monitors per connection; built-in
+   dashboards must first be cloned in Datadog.
+3. Choose an existing KQL database **in this advisor's workspace**. Explicitly
+   map source gauge names to verified `OTELMetrics` Gauge names. Verify matching
+   units, resource tags and sample semantics yourself; this tool does not
+   automatically discover or ingest the target telemetry.
+4. Generate the preview. Review every generated KQL query and omitted feature.
+   Supply a real email address for alert definitions; no source notification
+   destinations or source messages are copied.
+5. Explicitly accept partial conversion and confirm creation. Apply re-fetches
+   the Datadog definitions and rejects a changed preview. Review the resulting
+   links in Fabric. Validate all alerts and recipients **before starting them**.
+
+Supported conversion is deliberately narrow: single-query `timeseries` and
+`query_value` metric widgets using `avg`, `min` or `max`, exact `service`, `env`
+and `version` filters, optional service grouping, and explicitly mapped gauges.
+Simple ungrouped metric alerts support matching time/space aggregates, trailing
+1-60 minute windows and numeric `<`, `<=`, `>` or `>=` thresholds. Activator
+evaluates every five minutes and notifies on transitions; this is not Datadog
+evaluation parity. Every generated item is labeled partial and all alerts are
+created stopped.
+
+Dashboard template variables block the entire dashboard rather than losing
+filters silently. Unsupported widgets are listed and omitted. Counters, rates,
+distribution/histogram metrics, arithmetic, arbitrary tags, multi-queries,
+composites, log alerts, anomaly/SLO alerts, no-data/full-window/delay/renotification
+options and warning/recovery thresholds require manual work. Layout, styling,
+units, rollups, sampling, missing data and recovery behavior always need review.
+
+**Permissions and safety:** Fabric Functions use the **app owner's** Fabric
+identity, not the viewing user's identity. Share this app only with authorized
+migration operators. The owner needs target workspace Contributor access and
+database access. Source permissions are not copied: target workspace access
+applies. Keys remain in request/component memory, are sent over TLS, and are not
+saved, logged or returned by application code or included in exported reports.
+Disconnect/clear them when finished. Do not record the browser network session.
+Native Fabric item creation may use existing capacity and incur capacity usage.
+
+Only new native KQLDashboard/Reflex items are created. No Datadog mutations,
+Fabric overwrites or deletes occur. Description markers recognize sequential
+same-plan retries; a changed prior conversion is reported as a conflict. Avoid
+concurrent apply sessions: item creation is not a transactional or exactly-once
+operation. After timeouts, check Fabric before retrying. Partial results are
+reported per item so successful imports remain visible.
+
+The connector is fixture-tested; a customer Datadog end-to-end migration still
+requires customer credentials and deliberate confirmation. For local backend
+regressions, run `npm --prefix apps/migration-advisor/packages/functions test`.
+
+### Customers already running Datadog Agent
+
+Choose the Agent coexistence scenario in OTel configuration. Keep the existing
+Agent, its configuration and `dd-trace` delivery intact. For deliberately
+migrated or newly instrumented OTLP applications, generate a **separate
+Collector Contrib pilot** that exports to both Datadog and Fabric. Its local
+receivers use ports **14317/14318**, avoiding the Agent's common 4317/4318 intake
+ports. Datadog keys and site use environment-variable references. Do not point
+unchanged Datadog Agent payloads at these OTLP receivers.
+
+Agent OTLP endpoints are **intake**, not export. `additional_endpoints` sends
+Datadog protocols, not OTLP; official Agent dual shipping is not a generic Fabric
+exporter. The repository's Contrib **0.141.0** Datadog receiver supports **alpha**
+traces, metrics and logs, but it is not a safe all-signal native-Agent mirror:
+JSON-only logs, unimplemented distribution points, trace-ID feature gates and
+newer Agent trace-payload incompatibilities require explicit compatibility work.
+Stock Datadog DDOT does not include this sample's `azuredataexplorer` exporter.
+No native-Agent mirror configuration is generated.
+
+Existing Agent-only traces do not automatically appear in Fabric. Audit
+instrumentation and Agent/Collector topology, export one pilot service first,
+check trace-ID propagation and equivalent sample counts at both destinations,
+and exclude duplicate log/metric collection. Apply Datadog's topology-specific
+sampling guidance rather than assuming every Agent/Collector colocation is
+supported. Preserve rollback configuration and verify added cost before rollout.
+
+Primary references:
+[Datadog dashboard API](https://docs.datadoghq.com/api/latest/dashboards/),
+[monitor API](https://docs.datadoghq.com/api/latest/monitors/),
+[API/application keys](https://docs.datadoghq.com/account_management/api-app-keys/),
+[MCP tools](https://docs.datadoghq.com/mcp_server/tools/),
+[native dashboard create](https://learn.microsoft.com/en-us/rest/api/fabric/kqldashboard/items/create-kql-dashboard),
+[native Activator create](https://learn.microsoft.com/en-us/rest/api/fabric/reflex/items/create-reflex),
+[Agent dual shipping](https://docs.datadoghq.com/agent/configuration/dual-shipping/),
+[Agent OTLP intake](https://docs.datadoghq.com/opentelemetry/setup/otlp_ingest_in_the_agent/),
+[pinned receiver implementation](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.141.0/receiver/datadogreceiver),
+[trace payload incompatibility](https://github.com/open-telemetry/opentelemetry-collector-contrib/issues/52181),
+and [Datadog sampling guidance](https://docs.datadoghq.com/opentelemetry/ingestion_sampling/).
 
 Key boundaries:
 
@@ -195,18 +298,63 @@ on-call schedules, pages, or escalation workflows production services.
 
 ## Cost comparison
 
-The default **Estimate from usage** flow asks only for current source usage:
+The default **Estimate from usage** flow starts with current source usage:
 logs/traces/metrics GB/day for both vendors and infrastructure/APM hosts for
 Datadog. **Advanced source assumptions** retains source billing days, tiers,
 retention, metering assumptions and public/quoted source rates. Unknown source
 rates remain quote-needed, with **Enter rate** returning to the source field.
 Blank is unknown; zero is only a confirmed zero source cost.
 
+**Formal workbook alignment is pending.** The customer-supplied OneDrive link
+returned a viewer, not a readable workbook; its download action returned HTML
+and its shared-file content API required authentication. No workbook formulas
+have been inspected or reproduced. The current capacity sizing remains an
+explicitly illustrative extrapolation from published Eventhouse examples.
+Providing the actual `.xlsx` and its referenced sheets is required before
+claiming parity with that calculator. Regional retail rates are independently
+verified; verified prices do not validate the sizing formula.
+
+### Live controls and billing boundaries
+
+Valid edits update the comparison immediately. Invalid or incomplete inputs
+must not be treated as zero or leave an old total labeled as current.
+
+- **Region:** Fabric CU and OneLake storage use a dated public retail snapshot
+  for the selected commercial Azure region. Missing rates remain quote-needed;
+  another region's rate is never substituted.
+- **One-year reservation:** checked by default. Capacity is priced as
+  `CUs × annual reserved price per CU ÷ 12`. This is an annual commitment
+  amortized monthly, not a discount on only the hours a capacity happens to run.
+  Unchecking selects `CUs × active hours × regional PAYG CU-hour rate`.
+  This control changes an estimate; it does not purchase or cancel anything.
+- **Retention:** source and Fabric retention are separate assumptions.
+  Datadog's verified indexed-log tiers use their appropriate published rates.
+  Other retention periods require a quote rather than interpolation.
+  Coralogix retention is contract-dependent, not a linear days multiplier.
+  An actual all-in source bill remains an actual bill, not a fictional
+  re-quotation for changed retention.
+- **UI:** Grafana retains its hosting and active-user meters; native Fabric
+  Real-Time Dashboards omit both Grafana meters. Fabric capacity, a suitable
+  Fabric license, tenant settings and item permissions still apply. Power BI
+  reports have separate licensing rules; do not apply their F64/Pro threshold
+  indiscriminately to RTI dashboards.
+- **One-time load:** GB and a processing window describe a separate,
+  illustrative additional PAYG burst. This volume is not repeated every month
+  or charged as another year-long reservation. Imported data still costs
+  storage while retained. One-off compute, storage run-rate and first-month
+  effects are kept separate from recurring steady-state savings. The estimate
+  does not guarantee completion within the entered window or presume unused
+  reserved headroom.
+
+Grafana, Collector and optional RUM companion rates remain their disclosed
+reference-region assumptions unless separately quoted. A regional Fabric price
+does not make the entire stack a regional commercial quote.
+
 ### Import a usage or billing export
 
 **Start from a usage or billing export** fills the source inputs from files the
 customer exports with their own access. Files are parsed in the browser; nothing
-is uploaded, and the planner never asks for API keys. A preview lists the
+is uploaded, and the billing importer never asks for API keys. A preview lists the
 detected format, period and values before **Apply to inputs**, which also
 switches the vendor toggle to the detected vendor.
 
@@ -221,15 +369,15 @@ Coralogix invoices are PDFs and are not machine-readable; use the Coralogix
 all-in monthly contract field for a billed amount. Import usage and cost from
 one vendor at a time; the Datadog usage and cost files can be imported together.
 
-Target costs are calculated automatically; there are no customer Fabric SKUs,
-capacity hours/rates, Grafana numbers or collector costs to enter, even under
-advanced options. Results open with a savings summary: estimated monthly
+Target capacity is still projected automatically rather than asking customers
+to guess an F SKU. Region, commitment, retention, UI and optional one-time-load
+controls affect the displayed estimate. Results include estimated monthly
 savings (or the extra cost), percentage, a monthly × 12 annual figure and
 scaled bars for today versus Fabric RTI. Savings use the higher
 continuous-query reference; when source rates are missing, only a positive
 known-subtotal gap is shown as an "at least" floor. Below it, a two-column
 split places the current vendor ledger beside the itemized Fabric ledger
-(capacity, OneLake storage, Grafana hosting and users, OTel Collector), each
+(capacity, OneLake storage, optional Grafana hosting and users, OTel Collector), each
 with a composition bar. The Fabric column shows a compact sizing reference
 (source GB/day, capacity SKU, active hours and region). Sensitivity ranges and
 the prominent unvalidated-sizing warning are in the collapsed assumptions
@@ -243,11 +391,14 @@ Existing saved/imported monthly totals are view-only and can be compared or
 switched to usage. Legacy comparisons use their saved amounts, not automatic
 projection, and still require matching periods and feature scope.
 
-Pricing sources were checked on **2026-11-21**. Estimates are in USD, not a
+Source and companion pricing references were checked on **2026-11-21**;
+regional Fabric retail rates were refreshed on **2026-11-25**. Estimates are in USD, not a
 commercial quote. Use the customer's negotiated rates, billed host counts,
 actual volumes, entitlements, region, and billing commitment when available.
-Annual commitment prices are monthly rates under an annual contract, not
-month-to-month prices. Annualized estimates multiply the monthly model by 12.
+Datadog annual-contract rates are monthly amounts under an annual contract, not
+month-to-month prices. Fabric reservation prices cover the full year and are
+divided by twelve for monthly presentation. Annualized recurring estimates
+exclude the one-time load.
 
 Source billing days remain editable; the automatic model uses all-month
 always-on target references. For logs, ingest GB and
@@ -325,8 +476,8 @@ credit represents an alternative existing SAS-compatible namespace and
 connection, not the template's default. No Application Insights free allowance
 is assumed. The estimate excludes Event Hubs ingress-event charges, whose
 billable 64-KB units depend on batching, and does not imply full vendor RUM or
-session-replay parity. For planning, browser storage uses the selected Datadog
-log-retention period or an assumed 30 days for Coralogix; the supplied
+session-replay parity. Browser storage uses the separate selected Fabric
+retention period; the supplied
 Eventhouse RUM table defaults to seven days. Review and align retention before
 comparing bills.
 
@@ -336,9 +487,9 @@ The target estimate must account for more than ingestion:
 
 | Cost | Model and required assumption |
 | --- | --- |
-| Fabric capacity | Hourly SKU rate times active hours times the allocated share, or the explicitly incremental capacity required by this workload. Do not charge the same capacity twice. |
+| Fabric capacity | Selected regional PAYG CU-hour rate times SKU CUs and hours, or reserved CUs times the regional one-year price divided by twelve. Do not charge the same capacity twice. |
 | Eventhouse storage | Average retained standard and chargeable cache GB-months, using applicable storage rates. Verify cache billing and do not duplicate an included charge. |
-| Managed Grafana | Standard Units times active hours times regional unit rate, plus monthly active users. X1 uses two Standard Units; X2 uses four. Optional redundancy and Enterprise licensing are separate. |
+| Managed Grafana, when selected | Standard Units times active hours times the disclosed unit rate, plus monthly active users. X1 uses two Standard Units; X2 uses four. Native Fabric RTI UI omits these meters. Optional redundancy and Enterprise licensing are separate. |
 | Collectors and diagnostics | Container Apps collector/job compute, diagnostics ingestion and retention, and networking; optionally AKS. Use measured or quoted monthly costs when subscription free grants and idle rates make a simple estimate unreliable. |
 | Companion services | Selected automation, notification delivery, on-call/ITSM, security, support, and other required services. Include these to avoid comparing unequal capabilities. |
 
@@ -354,7 +505,42 @@ Unknown rates are incomplete assumptions, not zero-cost services. Do not present
 savings as complete until both source and target costs are fully priced for the
 selected scope.
 
-### Regional retail reference: West US 3
+### Regional Fabric retail snapshot
+
+`packages/frontend/src/fabricPricing.ts` contains dated USD rates for 56 regions,
+including the meter IDs and effective dates. The exact-region selectors are:
+
+| Purpose | Public meter selection | Interpretation |
+| --- | --- | --- |
+| PAYG CU reference | Fabric Capacity / Eventhouse Capacity Usage CU, Consumption, primary meter | USD per CU-hour; multiply by SKU CUs once, not again as an extra Eventhouse charge. |
+| One-year reservation | Fabric Capacity Reservation / Fabric Capacity CU, Reservation, `1 Year` | USD per CU for the full year, even though the API reports `unitOfMeasure: 1 Hour`. Regional reservation offers can be nonprimary. |
+| Retained storage | OneLake / OneLake Storage Hot Data Stored, Consumption, primary meter | USD per GB-month; no reservation discount is applied to storage. |
+
+Verified examples on 2026-11-25:
+
+| Region | PAYG USD/CU-hour | Reserved USD/CU-year | OneLake USD/GB-month |
+| --- | --- | --- | --- |
+| West US 3 | 0.18 | 938 | 0.023 |
+| East US | 0.18 | 938 | 0.026 |
+| West Europe | 0.22 | 1,146 | 0.024 |
+| Israel Central | 0.20 | 1,042 | 0.025 |
+
+No universal reservation percentage is assumed. The snapshot leaves six missing
+one-year offers and two missing storage rates unknown. A listed price does not
+establish service availability, quota or a customer's contractual entitlement.
+Refresh the public snapshot from the repository root with:
+
+```shell
+python3 apps/migration-advisor/scripts/refresh-fabric-prices.py
+```
+
+The updater follows bounded official API pagination, excludes future rates and
+other terms/currencies, and rejects ambiguous or invalid prices. Review the
+generated diff before publishing. See the
+[retail API documentation](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices)
+and [Fabric reservation terms](https://learn.microsoft.com/en-us/azure/cost-management-billing/reservations/fabric-capacity).
+
+### Companion reference: West US 3
 
 The public Azure Retail Prices API returned these USD Consumption meters on
 2026-11-21:
@@ -387,16 +573,16 @@ for the distinction between capacity, on-demand usage, and cache billing.
 
 ### Automatic planning projection
 
-Customers enter source usage, not Fabric or Grafana sizing and rates. The app
+Customers enter source usage and target billing choices, not guessed F SKUs. The app
 sums original daily log, trace, and metric GB, then generates two illustrative
-target totals using the dated West US 3 references:
+target totals using the selected regional Fabric rates and disclosed companion references:
 
 | Component | Automatic planning assumption |
 | --- | --- |
 | Fabric compute | Microsoft's two production examples report 23 CU-hours for about 1,000 GB with infrequent access, and 817 CU-hours for 2,500 GB with continuous queries. The app extrapolates each CU-hour/GB ratio to the entered month, divides by full-month hours, adds 30% assumed headroom, and rounds up to an F2-F1024 capacity. |
-| Capacity bill | New dedicated, always-on capacity; SKU CUs × USD 0.18/CU-hour × billing days × 24. This is not an allocation of existing shared capacity. No additional Eventhouse CU bill is added. |
-| Retained storage | Daily original GB × retention days ÷ an assumed 5:1 compression ratio × USD 0.023/GB-month. All signals use the selected Datadog indexed-log retention, or an assumed 30 days for Coralogix. This is steady-state storage, not just the first month's accumulated data. |
-| Grafana | X1 at two Standard Units × USD 0.0342/unit-hour × full-month hours, plus an assumed five active users × USD 6/month. |
+| Capacity bill | New dedicated capacity at the selected regional PAYG or one-year commitment rate. Reserved capacity remains a full commitment in shorter billing periods. This is not an allocation of existing shared capacity. No additional Eventhouse CU bill is added. |
+| Retained storage | Daily original GB × independent Fabric retention days ÷ an assumed 5:1 compression ratio × regional GB-month rate. This is steady-state storage, not just the first month's accumulated data. |
+| Grafana, if selected | X1 at two Standard Units × USD 0.0342/unit-hour × full-month hours, plus an assumed five active users × USD 6/month. These remain reference-region assumptions, not regional Fabric rates. |
 | Collector compute | At least one assumed 0.5-vCPU/1-GiB replica, adding one replica per 250 GB/day. Full active compute uses USD 0.000024/vCPU-second and USD 0.000003/GiB-second, before shared subscription free grants. |
 
 The 30% headroom, compression, team size, and collector throughput threshold are
@@ -416,6 +602,10 @@ specialist/paging replacements remain outside this baseline.
 Usage-plan exports include the model's assumptions, limitations, reference
 totals and an explicitly indicative comparison basis. Legacy target inputs do
 not override the automatic model; old monthly-total documents remain readable.
+New controls are included in strict, backwards-compatible saved plans and
+reports. One-time imports are reported separately from recurring monthly totals.
+Formal workbook formula parity remains unverified until the source workbook is
+available.
 
 ## Official sources
 
