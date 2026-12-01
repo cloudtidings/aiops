@@ -23,7 +23,7 @@ flowchart LR
 
 | Component | What it does |
 | --- | --- |
-| `gateway`, `checkout`, `inventory`, `payment`, `shipping`, `notifications` | Six independent HTTP deployments using one Python file ([`shop.py`](../k8s/otel-demo/files/shop.py)) instrumented with the OpenTelemetry SDK. Each hop produces a server span, a log, and metric updates; payment adds a simulated `demo.postgres.query` client span. W3C trace context and baggage flow between services. No real orders, payments, or notifications are sent. |
+| `gateway`, `checkout`, `inventory`, `payment`, `shipping`, `notifications` | Six independent HTTP deployments using one Python file ([`shop.py`](../k8s/otel-demo/files/shop.py)) instrumented with the OpenTelemetry SDK. Each hop produces a server span, several varied log lines, and metric updates; payment adds a simulated `demo.postgres.query` client span. W3C trace context and baggage flow between services. No real orders, payments, or notifications are sent. |
 | `loadgen` | Standard-library traffic generator ([`loadgen.py`](../k8s/otel-demo/files/loadgen.py)). Sends 1 request/s by default, half through the checkout chain and half as gateway-only browse requests, and rotates the `demo.run_id` baggage hourly. |
 | `otel-collector` | OpenTelemetry Collector Contrib v0.141.0 with an [AKS variant](../k8s/otel-demo/files/collector.yaml) of the cloud configuration. It keeps the same synthetic filter and contract, stamps `k8s.cluster.name`, and keeps the `k8s.*` attributes apps set through the Kubernetes downward API. |
 
@@ -190,9 +190,15 @@ helm upgrade otel-demo k8s/otel-demo --namespace otel-demo --values k8s/aks.loca
   --set loadgen.requestsPerSecond=3 --set loadgen.checkoutRatio=0.7
 ```
 
-Each successful checkout produces seven spans across six services, plus six
-trace-correlated logs. Browse requests produce one span and log each; failures
-can shorten the checkout chain. Metrics export every 15 seconds by default.
+Each successful checkout produces seven spans across six services. Every hop
+also writes two to four trace-correlated log lines from a fixed synthetic
+catalog: DEBUG and INFO steps such as cache hits, stock reservations and carrier
+quotes, WARN lines for slow or degraded calls, ERROR lines with an `error.type`
+(for example `CardDeclined` or `CarrierUnavailable`), and an
+`http.server.request` summary. Each service also logs maintenance events such as
+health checks, GC and config reloads every 10 to 30 seconds, with no trace.
+Filter logs by `LogsAttributes["event.name"]`. Browse requests stop at the
+gateway, and failures can shorten the checkout chain. Metrics export every 15 seconds by default.
 Fabric ingestion and storage draw on the workspace capacity. Raw retention is
 7 days.
 

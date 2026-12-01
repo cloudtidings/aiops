@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Synthetic shop · RUM demo</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #182c40;
+      background: #f4f5f6;
+      font-size: 16px;
+      line-height: 1.5;
+      font-variant-numeric: tabular-nums;
+      --muted: #526171;
+      --rule: #d7dce1;
+      --blue: #075cab;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    [hidden] { display: none !important; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: 26px; font-weight: 600; }
+    h2 { font-size: 20px; font-weight: 600; margin-bottom: 8px; }
+    h3 { font-size: 20px; font-weight: 600; }
+    p { max-width: 70ch; }
+    button, a { font: inherit; }
+    button {
+      border: 1px solid var(--blue);
+      border-radius: 4px;
+      background: var(--blue);
+      color: #fff;
+      min-height: 44px;
+      padding: 9px 16px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #034a8c; border-color: #034a8c; }
+    button.secondary { color: var(--blue); background: #fff; }
+    button.secondary:hover:not(:disabled) { background: #edf4fc; }
+    button:disabled { color: #526171; background: #e7eaee; border-color: #c8cfd6; cursor: not-allowed; }
+    :focus-visible { outline: 3px solid #075cab; outline-offset: 3px; }
+    h2:focus { outline-offset: 5px; }
+    ::selection { background: #cce3fb; color: #182c40; }
+    .skip { position: absolute; left: 12px; top: -80px; padding: 8px 12px; background: #fff; color: var(--blue); z-index: 2; }
+    .skip:focus { top: 8px; }
+    .banner { padding: 10px 20px; background: #e9f1fa; color: #234467; border-bottom: 1px solid #c4d8ed; font-weight: 600; }
+    .shell { max-width: 1040px; margin: auto; padding: 24px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 22px; }
+    .muted { color: var(--muted); }
+    .steps { display: flex; gap: 20px; padding: 0 0 14px; margin: 0; list-style: none; border-bottom: 1px solid var(--rule); color: var(--muted); }
+    .steps [aria-current="step"] { color: var(--blue); font-weight: 600; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; margin-top: 20px; align-items: start; }
+    .shop, .telemetry { background: #fff; border: 1px solid var(--rule); border-radius: 6px; padding: 20px; min-width: 0; }
+    .catalog { margin: 18px 0; padding: 0; list-style: none; }
+    .catalog li { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--rule); }
+    .catalog li:first-child { border-top: 1px solid var(--rule); }
+    .catalog small { display: block; color: var(--muted); }
+    .summary { margin: 18px 0; }
+    .summary div { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+    .summary dt { color: var(--muted); }
+    .summary dd { margin: 0; font-weight: 600; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+    .notice { margin-top: 16px; padding: 12px; background: #fff5f5; color: #98212a; border: 1px solid #e8bec2; border-radius: 4px; }
+    .status { padding: 10px 0 14px; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+    .status[data-state="error"] { color: #98212a; }
+    .events { margin: 12px 0 18px; padding: 0; list-style: none; font-size: 16px; }
+    .events li { padding: 8px 0; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+    .events time { display: block; font-size: 12px; color: var(--muted); }
+    .telemetry button { width: 100%; }
+    .telemetry p { margin-top: 12px; font-size: 12px; color: var(--muted); }
+    footer { padding-top: 18px; font-size: 12px; color: var(--muted); }
+    @media (max-width: 720px) {
+      .shell { padding: 18px 14px; }
+      .banner { padding: 10px 14px; }
+      .layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+      .shop, .telemetry { padding: 16px; }
+      .steps { gap: 16px; }
+      .actions button { flex: 1 1 160px; }
+    }
+  </style>
+  <script src="https://js.monitor.azure.com/scripts/b/ai.3.gbl.min.js" async crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script src="/web-vitals.js" defer></script>
+  <script src="/rum.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to shop</a>
+  <div class="banner" role="note">Synthetic RUM demonstration — no real customers/payments</div>
+  <div class="shell">
+    <header>
+      <h1>Synthetic shop</h1>
+      <span class="muted">AKS browser telemetry demo</span>
+    </header>
+    <main id="main">
+      <ol class="steps" aria-label="Shop progress">
+        <li id="step-catalog" aria-current="step">Catalog</li>
+        <li id="step-checkout">Checkout</li>
+        <li id="step-confirmation">Confirmation</li>
+      </ol>
+      <div class="layout">
+        <section class="shop" aria-label="Demo shop">
+          <section id="view-catalog" aria-labelledby="heading-catalog">
+            <h2 id="heading-catalog" tabindex="-1">Demo catalog</h2>
+            <p class="muted">Browse a fixed starter kit, then run a simulated checkout.</p>
+            <ul class="catalog">
+              <li><div><h3>Notebook</h3><small>Demo item · quantity 1</small></div><span>12 credits</span></li>
+              <li><div><h3>Desk mug</h3><small>Demo item · quantity 1</small></div><span>8 credits</span></li>
+              <li><div><h3>Canvas tote</h3><small>Demo item · quantity 1</small></div><span>10 credits</span></li>
+            </ul>
+          </section>
+          <section id="view-checkout" aria-labelledby="heading-checkout" hidden>
+            <h2 id="heading-checkout" tabindex="-1">Review demo checkout</h2>
+            <p class="muted">Your synthetic starter kit is ready. No address or payment details are collected.</p>
+            <dl class="summary">
+              <div><dt>Starter kit</dt><dd>3 demo items</dd></div>
+              <div><dt>Total</dt><dd>30 demo credits</dd></div>
+              <div><dt>Payment</dt><dd>Simulated only</dd></div>
+            </dl>
+          </section>
+          <section id="view-confirmation" aria-labelledby="heading-confirmation" hidden>
+            <h2 id="heading-confirmation" tabindex="-1">Demo order confirmed</h2>
+            <p>The synthetic checkout completed. Nothing was charged or shipped.</p>
+            <p class="muted">Browse again to repeat the demonstration.</p>
+          </section>
+          <div class="actions">
+            <button type="button" data-testid="browse" disabled>Browse demo catalog</button>
+            <button type="button" data-testid="checkout" disabled>Run demo checkout</button>
+          </div>
+          <p id="action-status" class="muted" role="status" aria-live="polite"></p>
+          <p id="action-error" class="notice" role="alert" hidden></p>
+        </section>
+        <aside class="telemetry" aria-labelledby="telemetry-heading">
+          <h2 id="telemetry-heading">Recent telemetry</h2>
+          <div data-testid="telemetry-status" class="status" role="status" aria-live="polite">Starting telemetry…</div>
+          <ul id="recent-events" class="events" aria-label="Recent local events">
+            <li id="events-empty">No events yet.</li>
+          </ul>
+          <button type="button" class="secondary" data-testid="client-error" disabled>Simulate client error</button>
+          <button type="button" class="secondary" data-testid="inert-demo-control" aria-describedby="inert-demo-description">Inert demo control</button>
+          <p id="inert-demo-description">Intentionally does nothing; click for a synthetic dead-click demonstration.</p>
+          <p>Only explicit synthetic events are tracked. Supported Core Web Vitals use web-vitals. Session IDs stay in memory; cookies and SDK storage are disabled.</p>
+        </aside>
+      </div>
+    </main>
+    <footer>Browser SDK → Azure Monitor → Event Hubs → Fabric Eventhouse. Delivery is not verified by this page.</footer>
+    <noscript><p class="notice">JavaScript is required for this synthetic RUM demonstration.</p></noscript>
+  </div>
+</body>
+</html>

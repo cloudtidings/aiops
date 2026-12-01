@@ -1,0 +1,62 @@
+# Browser RUM bridge: Event Hubs (Azure Monitor diagnostic export) -> Eventhouse.
+# Both hops authenticate with the collector's Entra workload identity, so the
+# Event Hubs namespace keeps local (SAS) authentication disabled. Each Event
+# Hubs message is one {"records":[...]} JSON envelope, kept verbatim as Body.
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  azure_auth:
+    workload_identity:
+      client_id: ${env:AZURE_CLIENT_ID}
+      tenant_id: ${env:AZURE_TENANT_ID}
+      federated_token_file: ${env:AZURE_FEDERATED_TOKEN_FILE}
+  text_encoding:
+    encoding: utf8
+    # Never split an envelope: NUL does not occur in Azure Monitor JSON.
+    unmarshaling_separator: "\\x00"
+  file_storage:
+    directory: /var/lib/otelcol/eventhub
+
+receivers:
+  azure_event_hub:
+    event_hub:
+      name: ${env:RUM_EVENT_HUB_NAME}
+      namespace: ${env:RUM_EVENT_HUB_NAMESPACE}
+    group: ${env:RUM_CONSUMER_GROUP}
+    auth: azure_auth
+    encoding: text_encoding
+    storage: file_storage
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 192
+    spike_limit_mib: 48
+  batch:
+    timeout: 5s
+    send_batch_size: 512
+
+exporters:
+  azure_data_explorer:
+    cluster_uri: ${env:KUSTO_CLUSTER_URI}
+    db_name: ${env:KUSTO_DATABASE}
+    use_azure_auth: true
+    logs_table_name: RUMBridgeLogs
+    ingestion_type: managed
+    timeout: 30s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 2s
+      max_interval: 15s
+      max_elapsed_time: 2m
+
+service:
+  extensions: [health_check, azure_auth, text_encoding, file_storage]
+  telemetry:
+    logs:
+      level: info
+  pipelines:
+    logs:
+      receivers: [azure_event_hub]
+      processors: [memory_limiter, batch]
+      exporters: [azure_data_explorer]

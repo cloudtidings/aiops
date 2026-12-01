@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create or update the three subject-specific Fabric Real-Time Dashboards.
+"""Create or update baseline or synthetic RUM Fabric Real-Time Dashboards.
 
 The definitions in fabric/dashboards are templates: navigation links are resolved
 after all three Fabric items exist, then data sources are bound to an existing KQL
@@ -23,6 +23,7 @@ DEFINITION_FILE = "RealTimeDashboard.json"
 PORTAL = "https://app.fabric.microsoft.com"
 SUBJECTS = ("metrics", "logs", "traces")
 TITLES = {subject: f"Fabric RTI {subject.title()}" for subject in SUBJECTS}
+TITLES["rum"] = "Fabric RTI RUM (Synthetic)"
 TOKEN = re.compile(r"\{\{url:([a-z]+)\}\}")
 
 
@@ -65,7 +66,8 @@ def _ensure_item(client, base, subject, existing):
         return item["id"], "updated"
     created = client.mutate("POST", base + "/kqlDashboards", {
         "displayName": title,
-        "description": f"OpenTelemetry {subject} from the demo microservices.",
+        "description": ("Synthetic AKS browser sessions exported through Application Insights."
+                        if subject == "rum" else f"OpenTelemetry {subject} from the demo microservices."),
     }, result=True)
     dashboard_id = created.get("id")
     if not dashboard_id:
@@ -90,12 +92,13 @@ def deploy(client, args, templates):
     _, _, database = client.request("GET", base + "/kqlDatabases/" + database["id"])
 
     existing = client.list_all(base + "/kqlDashboards")
-    items = {subject: _ensure_item(client, base, subject, existing) for subject in SUBJECTS}
-    urls = {subject: f"{PORTAL}/groups/{workspace_id}/kqldashboards/{items[subject][0]}"
-            for subject in SUBJECTS}
+    subjects = ("rum",) if args.subjects == "rum" else SUBJECTS
+    items = {subject: _ensure_item(client, base, subject, existing) for subject in subjects}
+    urls = {subject: f"{PORTAL}/groups/{workspace_id}/kustodashboards/{items[subject][0]}"
+            for subject in subjects}
 
     results = []
-    for subject in SUBJECTS:
+    for subject in subjects:
         dashboard = resolve_navigation(templates[subject], urls)
         dashboard = bind_data_source(dashboard, workspace_id, database)
         dashboard["title"] = TITLES[subject]
@@ -123,14 +126,17 @@ def parse_args(argv=None):
                         help="KQL database that receives the OpenTelemetry tables (case-insensitive).")
     parser.add_argument("--definitions-dir", type=Path, default=REPO_ROOT / "fabric/dashboards",
                         help="Directory containing metrics.json, logs.json and traces.json.")
+    parser.add_argument("--subjects", choices=("baseline", "rum"), default="baseline",
+                        help="Deploy the original three dashboards, or only the synthetic RUM dashboard.")
     return parser.parse_args(argv)
 
 
 def main():
     args = parse_args()
     try:
+        subjects = ("rum",) if args.subjects == "rum" else SUBJECTS
         templates = {subject: json.loads((args.definitions_dir / f"{subject}.json").read_text())
-                     for subject in SUBJECTS}
+                     for subject in subjects}
         result = deploy(fabric.FabricClient(), args, templates)
         print(json.dumps(result, indent=2))
         return 0

@@ -8,6 +8,7 @@ flowchart LR
     loadgen["Load generator"]
     services["Instrumented microservices\ngateway → checkout → inventory → payment → shipping → notifications"]
     akscollector["OpenTelemetry Collector\nClusterIP → OTLP/HTTP 4318"]
+    rumbridge["RUM bridge collector\nEntra workload identity"]
     loadgen -->|"HTTP"| services
     services -->|"OTLP logs, spans, metrics"| akscollector
   end
@@ -23,8 +24,8 @@ flowchart LR
   identity -.->|"Workload identity federation"| akscollector
   subgraph fabric["Microsoft Fabric workspace on active capacity"]
     raw[("Eventhouse / KQL database\nOTELLogs · OTELTraces · OTELMetrics")]
-    rumraw[("RUMEnvelopes\nAzure Monitor records")]
-    rumquery["RUMEvents KQL function"]
+    rumraw[("RUMBridgeLogs / RUMEnvelopes\nAzure Monitor records")]
+    rumquery["RUMEvents · RUMBrowserEvents\nKQL functions"]
     mv["Materialized views\nLogs1m · Requests1m · Metrics1m"]
     functions["KQL serving functions"]
     metrics["Fabric RTI Metrics"]
@@ -41,7 +42,9 @@ flowchart LR
   end
   collector -->|"Azure Data Explorer exporter\nManaged streaming + queued fallback"| raw
   akscollector -->|"Azure Data Explorer exporter"| raw
-  rumhub -->|"Native Eventhouse connection\nSAS cloud connection"| rumraw
+  rumhub -->|"Event Hubs Data Receiver\nWorkload identity"| rumbridge
+  rumbridge -->|"Azure Data Explorer exporter"| rumraw
+  rumhub -.->|"Optional native connection\nSAS cloud connection"| rumraw
   collector -.->|"Platform diagnostics"| la["Log Analytics"]
   appinsights -.->|"Workspace-based storage"| la
   subgraph consume["Consume (optional unless noted)"]

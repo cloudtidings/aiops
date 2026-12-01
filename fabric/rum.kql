@@ -11,13 +11,70 @@
 
 .alter table RUMEnvelopes policy ingestiontime true
 
-// Application Insights exports identify the record type using "type"; other
+// Workload-identity bridge target (k8s rum-bridge): the collector's
+// azure_data_explorer exporter writes its log schema; Body holds one envelope.
+.create-merge table RUMBridgeLogs (Timestamp:datetime, ObservedTimestamp:datetime, TraceID:string, SpanID:string, SeverityText:string, SeverityNumber:int, Body:string, ResourceAttributes:dynamic, LogsAttributes:dynamic)
+
+.alter-merge table RUMBridgeLogs policy retention softdelete = 7d
+
+.alter table RUMBridgeLogs policy caching hot = 1d
+
+.alter table RUMBridgeLogs policy streamingingestion enable
+
+.alter table RUMBridgeLogs policy ingestiontime true
+
+// Application Insights exports identify the record type using "type" or "Type"; other
 // Azure Monitor resource logs can use "category".
 .create-or-alter function with (folder='RUM', docstring='Expand browser telemetry records exported by Azure Monitor') RUMEvents(lookback:timespan=24h) {
-    RUMEnvelopes
-    | where ingestion_time() > ago(lookback + 1h)
+    union
+        (RUMEnvelopes | where ingestion_time() > ago(lookback + 1h) | project Records),
+        (RUMBridgeLogs | where ingestion_time() > ago(lookback + 1h) | project Records=parse_json(Body)["records"])
     | mv-expand Record=Records
-    | extend Timestamp=todatetime(Record["time"]), Type=coalesce(tostring(Record["type"]), tostring(Record["category"]))
+    | extend Timestamp=todatetime(Record["time"]), Type=coalesce(tostring(Record["type"]), tostring(Record["Type"]), tostring(Record["category"]))
     | where Timestamp > ago(lookback)
-    | project Timestamp, Type, Properties=Record.properties, Record
+    // Application Insights exports place table columns at the record's top level.
+    | project Timestamp, Type, Properties=iff(isnull(Record.properties), Record, Record.properties), Record
+}
+
+// Normalize the two common Azure Monitor export property casings. Only the
+// explicitly synthetic AKS browser demo appears in this view.
+.create-or-alter function with (folder='RUM', docstring='Synthetic AKS browser sessions, timings, errors and dependencies') RUMBrowserEvents(lookback:timespan=24h) {
+    RUMEvents(lookback)
+    | extend Dimensions=parse_json(tostring(coalesce(Properties["Properties"], Properties["properties"], Properties["customDimensions"]))),
+        Measurements=parse_json(tostring(coalesce(Properties["Measurements"], Properties["measurements"], Properties["customMeasurements"])))
+    | where tostring(Dimensions["synthetic"]) == "true" and tostring(Dimensions["service.name"]) == "aks-rum-demo"
+    | extend Name=coalesce(tostring(Properties["Name"]), tostring(Properties["name"])),
+        SessionId=tostring(Dimensions["sessionId"]), TraceId=tostring(Dimensions["traceId"]),
+        PageName=tostring(Dimensions["pageName"]),
+        Browser=coalesce(tostring(Properties["ClientBrowser"]), tostring(Properties["Browser"]), tostring(Record["ClientBrowser"])),
+        OperatingSystem=coalesce(tostring(Properties["ClientOS"]), tostring(Properties["OperatingSystem"]), tostring(Record["ClientOS"])),
+        DeviceType=coalesce(tostring(Properties["ClientType"]), tostring(Properties["DeviceType"]), tostring(Record["ClientType"])),
+        ErrorType=coalesce(tostring(Properties["ExceptionType"]), tostring(Properties["ExceptionTypeName"]), tostring(Properties["TypeName"])),
+        Signal=tostring(Dimensions["signal"]), ActionId=tostring(Dimensions["actionId"]),
+        FeatureFlag=tostring(Dimensions["flag"]), Variant=tostring(Dimensions["variant"]),
+        DurationMs=coalesce(todouble(Properties["DurationMs"]), totimespan(tostring(Properties["duration"])) / 1ms),
+        Success=coalesce(tobool(Properties["Success"]), tobool(Properties["success"])),
+        Message=coalesce(tostring(Properties["OuterMessage"]), tostring(Properties["outerMessage"]), tostring(Properties["Message"]), tostring(Properties["message"]))
+    | project Timestamp, Type, Name, SessionId, PageName, TraceId, Browser, OperatingSystem, DeviceType, ErrorType,
+        Signal, ActionId, FeatureFlag, Variant, DurationMs, Success, Message, Measurements
+}
+
+.create-or-alter function with (folder='RUM', docstring='RUM alert candidates for freshness and supported browser performance signals') RUMAlertCandidates(lookback:timespan=10m, freshnessThresholdSeconds:long=300) {
+    let Events=RUMBrowserEvents(lookback);
+    let Latest=toscalar(Events | summarize max(Timestamp));
+    let FreshnessSeconds=iff(isnull(Latest), freshnessThresholdSeconds + 1, tolong((now() - Latest) / 1s));
+    let LcpP75=toscalar(Events | where Type == 'AppEvents' and Name == 'rum.browser.performance'
+        | summarize percentile(todouble(Measurements['lcpMs']), 75));
+    let InpP98=toscalar(Events | where Type == 'AppEvents' and Name == 'rum.browser.performance'
+        | summarize percentile(todouble(Measurements['inpMs']), 98));
+    let LongTaskMax=toscalar(Events | where Type == 'AppEvents' and Name == 'rum.browser.long_task'
+        | summarize max(todouble(Measurements['maxDurationMs'])));
+    union
+        (print Signal='browser_ingestion_stale', Observed=FreshnessSeconds, Threshold=tolong(freshnessThresholdSeconds),
+            Breached=FreshnessSeconds > freshnessThresholdSeconds),
+        (print Signal='lcp_p75_high', Observed=tolong(LcpP75), Threshold=2500, Breached=isnotnull(LcpP75) and LcpP75 > 2500),
+        (print Signal='inp_approx_p98_high', Observed=tolong(InpP98), Threshold=200, Breached=isnotnull(InpP98) and InpP98 > 200),
+        (print Signal='long_task_max_high', Observed=tolong(LongTaskMax), Threshold=200, Breached=isnotnull(LongTaskMax) and LongTaskMax > 200)
+    | extend ObservedAt=now()
+    | project ObservedAt, Signal, Observed, Threshold, Breached
 }

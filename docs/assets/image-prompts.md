@@ -2,6 +2,348 @@
 
 The optional buffered figure uses `official/buffered-reference-sheet.png`.
 
+## Synthetic browser RUM architecture
+
+Generated using Azure AI Foundry's `gpt-image-2.5-flare` deployment; the footer
+was subsequently corrected locally. No reference images were sent.
+
+```text
+Create a polished, very readable enterprise architecture diagram on a clean white background. Use a wide landscape composition with navy text, light Azure-blue grouped panels, a teal Microsoft Fabric panel, restrained color, ample spacing, and clear directional arrows. Use accurate simple neutral vector icons, not invented product logos. This is a technical diagram, not a screenshot. Spell all labels exactly as given below. Avoid decorative charts, invented components, or overlapping text and arrows.
+
+Title: Synthetic browser RUM to Microsoft Fabric
+
+Show this single main data path prominently from left to right, each as a separate labeled box with arrows between boxes:
+1. AKS synthetic browser: Chromium simulator and demo storefront with Application Insights JavaScript SDK.
+2. Application Insights: browser telemetry over HTTPS.
+3. Azure Event Hubs: Azure Monitor diagnostic export.
+4. RUM bridge: OpenTelemetry Collector in AKS, reading Event Hubs with Entra workload identity.
+5. Fabric Eventhouse: RUMBridgeLogs, then RUMEvents and RUMBrowserEvents KQL functions.
+6. Fabric RUM dashboard: sessions, browser performance, errors, funnel and trace correlation.
+
+Underneath, show a distinct, thin secondary path: Demo storefront sends HTTP with W3C trace context to synthetic backend services; backend OpenTelemetry Collector sends backend logs and traces to the same Fabric Eventhouse; the dashboard correlates browser dependencies with backend telemetry by trace ID. Do not depict browser telemetry as passing through the backend collector. A small footnote says: Synthetic data only. No session replay. Activator notifications are not configured. Render the diagram with legible typography and consistent left-to-right data flow.
+```
+
+### Style revision
+
+The current image was revised with the GitHub Copilot CLI image-generation tool.
+Image 1 was the preceding RUM diagram; Image 2 was `architecture-azure.png` and
+served only as a visual reference. The editable Mermaid source remains the
+technical source of truth.
+
+```text
+Revise the existing Synthetic browser RUM diagram to match the Azure + Fabric
+reference's white canvas, bold navy title, pale-blue rounded Azure panels, teal
+Fabric panel, compact subcards, consistent arrows and clean technical infographic
+style. Keep the existing architecture and labels accurate. Group Application
+Insights, Azure Event Hubs and the AKS RUM bridge in Azure panels. Group Fabric
+Eventhouse and the Fabric RUM dashboard together inside a Microsoft Fabric panel.
+Place the demo storefront, synthetic backend services and backend OpenTelemetry
+Collector in an Azure Kubernetes Service (AKS) panel. Keep the main browser path
+left-to-right: AKS synthetic browser, Application Insights, Azure Event Hubs,
+AKS RUM bridge, Fabric Eventhouse, Fabric RUM dashboard. Keep a distinct lower
+backend path from the demo storefront through synthetic backend services and the
+backend collector into the same Fabric Eventhouse. Show trace-ID correlation
+between backend telemetry and the dashboard without implying that browser
+telemetry passes through the backend collector. Preserve the title, exact
+component descriptions and footer from the existing diagram. Do not invent
+components or claims, and keep all labels readable and inside the image.
+```
+
+## Real-user RUM reference architecture
+
+Generated using Azure AI Foundry's `gpt-image-2.5-flare` deployment with
+`rum-architecture.png` as the image reference. The customer panel boundary was
+extended locally and the backend collector icon was replaced with the official
+OpenTelemetry icon from `official/aks-reference-sheet.png`.
+
+```text
+Redesign the supplied architecture illustration as a REAL-USER reference
+architecture. Use the supplied image as the visual style reference: white canvas,
+large dark navy title, light Azure-blue grouped panels with thin vivid-blue
+borders, a teal Microsoft Fabric panel, clean nested white component cards,
+restrained product-style icons, compact readable typography, and clear blue
+directional arrows. Make it polished and easy to understand like a Microsoft
+Azure architecture diagram. Wide landscape, generous spacing. This is not a
+screenshot.
+
+Title: "Real-user monitoring with Azure + Fabric"
+Subtitle: "Browser experience and backend telemetry, correlated in Fabric"
+
+Show actual customers, not simulated activity. On the left place a clearly
+separate light-blue group titled "Customer application (any hosting)" with:
+- "Real-user browser" with caption "Customer web app + Application Insights JS SDK".
+- "Backend services" with caption "Instrumented application".
+- "Backend OTel collector" with caption "Logs + traces".
+The browser runs the customer web app and its JS SDK. A distinct arrow from the
+browser to backend services is labeled "HTTPS + W3C trace context". A backend
+services -> Backend OTel collector arrow is labeled "OTLP".
+
+The main browser telemetry path is left to right. Draw a prominent arrow from
+the Real-user browser to "Application Insights" labeled "Browser telemetry /
+HTTPS". Put Application Insights, "Azure Event Hubs", and "RUM bridge (AKS)"
+in a blue group titled "Azure monitoring & ingestion". Application Insights
+forwards to Event Hubs via an arrow labeled "Azure Monitor diagnostic export".
+Event Hubs goes to the RUM bridge via an arrow labeled "Entra workload identity".
+The RUM bridge is an OpenTelemetry Collector in AKS, with caption "Event Hubs
+receiver + ADX exporter". AKS is used here for the bridge; do not imply that
+the customer application must run in Azure or AKS.
+
+Draw an arrow from RUM bridge to a single "Fabric Eventhouse" card in a teal
+group titled "Microsoft Fabric". Label that arrow "ADX exporter". Beneath
+Eventhouse write "RUMBridgeLogs + backend logs / traces". Draw an arrow from
+Eventhouse to "Fabric RUM dashboard", caption "KQL + trace ID correlation".
+The Eventhouse and dashboard are both Fabric items, never Azure items.
+
+Draw a separate arrow from the Backend OTel collector to the SAME Fabric
+Eventhouse, routed below the main browser telemetry path and labeled "ADX
+exporter". The browser does not send its telemetry through the backend collector.
+The dashboard correlates browser dependencies with backend telemetry by trace
+ID. Use no other components and no duplicated Eventhouse.
+
+At the bottom in small but readable dark text:
+"Reference architecture: adapt the demo queries, dashboard, privacy and recovery for real users."
+
+Do not include the words synthetic, simulator, simulation, demo storefront, test
+traffic, or demo backend in the visual. Do not copy the existing demo's labels.
+Do not claim session replay or notifications. Do not show Event Hubs before
+Application Insights, or place the RUM bridge inside Fabric. Every arrow must
+connect the right boxes with exactly one arrowhead. Text must be correct,
+legible, unclipped and non-overlapping. Avoid invented logos, invented services,
+unrelated dashboards, or decorative filler.
+```
+
+### AKS backend revision
+
+This earlier revision was produced using Azure AI Foundry's `gpt-image-2.5-flare`
+deployment. The browser-to-Application Insights connector and both
+OpenTelemetry icons were corrected locally; the backend collector caption was
+updated locally to include metrics.
+
+```text
+Simplify and revise the supplied diagram, preserving its clean Azure architecture
+visual style: white background, large navy title, light Azure-blue grouped panels
+with thin blue outlines, a teal Microsoft Fabric panel, compact white cards,
+clear blue arrows and readable labels. Use a wide landscape layout. The diagram
+is a reference design, not a screenshot.
+
+Title: "Browser RUM + AKS backend to Fabric"
+Subtitle: "Browser experience and backend telemetry, correlated in Fabric"
+
+Show ONE real-user browser on the left, with the short caption "Web app +
+Application Insights JS SDK". It has two different flows: (1) browser telemetry
+goes by HTTPS to Application Insights, and (2) application requests go to
+backend services in AKS using HTTPS and W3C trace context.
+
+Show one group titled "Azure monitoring" containing precisely two cards:
+"Application Insights" and "Azure Event Hubs". The arrow Application Insights
+to Event Hubs is "Diagnostic export".
+
+Show ONE large group titled "Azure Kubernetes Service (AKS)" containing:
+- "Demo backend services" with caption "Represent customer backend".
+- "Backend OTel collector" with caption "Logs + traces".
+- "RUM bridge" with caption "Event Hubs receiver".
+The browser's application-request arrow MUST terminate at the demo backend
+services INSIDE the AKS boundary. The arrow from demo backend services to
+Backend OTel collector is labeled "OTLP". The arrow from Event Hubs to the
+RUM bridge is labeled "Entra workload identity". Both collectors are INSIDE
+the same AKS boundary, and App Insights and Event Hubs are OUTSIDE it.
+
+Show one teal group titled "Microsoft Fabric" containing exactly one "Fabric
+Eventhouse" card and one "RUM dashboard" card. Draw separate arrows from the
+backend collector and the RUM bridge to this SAME Eventhouse; label them
+"ADX exporter". Draw Eventhouse -> RUM dashboard with the caption "KQL + trace
+ID correlation". The browser's RUM telemetry path is always browser ->
+Application Insights -> Event Hubs -> RUM bridge -> Eventhouse -> dashboard;
+it never passes through the backend collector. Backend logs and traces follow
+backend services -> backend collector -> same Eventhouse. Do not invent a
+second Eventhouse or a second AKS cluster.
+
+Use the AKS diagram to represent the demo customer backend, not a simulated
+browser. Keep the application hosted on AKS distinct from Azure monitoring
+services and from Fabric. No session replay, alerts, charts or extra services.
+Use short text and balanced spacing; arrows should not cross labels or unrelated
+cards. Use recognizable icons only where appropriate; do not invent logos.
+
+Add a small footer: "Reference design: external browser access to the private
+AKS demo needs approved ingress and network policies." All text must be sharp,
+correctly spelled, fully inside the image and not overlap.
+```
+
+### Browser SDK revision
+
+This revision was produced from the AKS backend revision using Azure AI
+Foundry's `gpt-image-2.5-flare` deployment. It shows the Application Insights
+JavaScript SDK with the `web-vitals` library. The Application Insights product
+name, the official OpenTelemetry icons and the removal of a spurious
+collector-to-bridge arrow were corrected locally.
+
+```text
+Revise the supplied architecture diagram, keeping its exact visual style, layout,
+group panels, icons, arrows and spacing: white background, large navy title, light
+Azure-blue grouped panels with thin blue outlines, a teal Microsoft Fabric panel,
+compact white cards, clear blue arrows and readable labels. Wide landscape. This is
+a reference design, not a screenshot.
+
+Title: "Browser RUM + AKS backend to Fabric"
+Subtitle: "Browser SDK and backend OpenTelemetry, correlated in Fabric"
+
+Change ONLY the following; keep every other card, arrow, label and position:
+
+1. The browser card on the far left. Title "Real-user browser". Inside it, show two
+   small stacked SDK chips, each a rounded pill with readable text:
+   - "Application Insights JS SDK"
+   - "web-vitals (LCP · INP · CLS)"
+   Keep its two arrows exactly: one to Application Insights labeled
+   "Browser telemetry (HTTPS)", and one down to the AKS demo backend labeled
+   "Application requests (HTTPS + W3C trace context)".
+
+2. Application Insights card caption: "Managed browser intake".
+
+3. The demo backend card in AKS: title "Demo backend services", caption
+   "OpenTelemetry SDK".
+
+4. Backend OTel collector caption: "Metrics · logs · traces".
+
+5. Keep "Azure Event Hubs", "RUM bridge" with caption "Event Hubs receiver", the
+   arrow labels "Diagnostic export", "Entra workload identity", "OTLP",
+   "ADX exporter" (twice), "Fabric Eventhouse", "RUM dashboard" and
+   "KQL + trace ID correlation" unchanged.
+
+The browser RUM path is always: browser -> Application Insights -> Event Hubs ->
+RUM bridge -> Eventhouse -> dashboard. Backend telemetry is: demo backend services
+-> backend OTel collector -> the same Eventhouse. Never draw browser telemetry
+passing through the backend collector. Exactly one Eventhouse, one AKS panel.
+
+Footer, small, bottom right: "Reference design: external browser access to the
+private AKS demo needs approved ingress and network policies."
+
+All text must be sharp, correctly spelled, fully inside its card and must not
+overlap arrows or other text. Do not invent logos, services, charts or session
+replay.
+```
+
+### Previous: monitoring solution grouping revision
+
+This previous image was revised from the browser SDK revision using Azure AI
+Foundry's `gpt-image-2.5-flare` deployment (images edit API). It groups Azure
+Monitor (Application Insights and Event Hubs) and Microsoft Fabric in one
+monitoring-solution panel and marks AKS as a simulated customer environment.
+Local corrections: the browser-telemetry arrow now ends on Application Insights,
+the outer ADX exporter path starts at the backend collector instead of the RUM
+bridge, and the collector icons use the official OpenTelemetry icon.
+
+```text
+Revise the supplied architecture diagram, keeping its visual style, icons, card designs,
+arrow style and readable labels: white background, large navy title, light Azure-blue
+grouped panels with thin blue outlines, compact white cards, clear blue arrows. Wide
+landscape. This is a reference design, not a screenshot.
+
+Title: "Browser RUM + AKS backend to Fabric"
+Subtitle: "Monitoring solution: Azure Monitor + Microsoft Fabric"
+
+Regroup the panels as follows:
+
+1. ONE large outer panel on the right/top titled "Monitoring solution" with a small
+   caption "Azure Monitor + Microsoft Fabric". Inside it, two side-by-side sub-panels:
+   - "Azure Monitor" sub-panel (Azure logo) containing the "Application Insights" card
+     (caption "Managed browser intake") and the "Azure Event Hubs" card, joined by the
+     arrow "Diagnostic export".
+   - "Microsoft Fabric" sub-panel (teal, Fabric logo) containing "Fabric Eventhouse" and
+     "RUM dashboard", joined by the arrow "KQL + trace ID correlation".
+
+2. A separate panel at the bottom-left, drawn with a DASHED gray-blue outline, titled
+   "Simulated customer environment" with a second line "Azure Kubernetes Service (AKS)"
+   and the AKS logo. Inside it: "Demo backend services" (caption "OpenTelemetry SDK"),
+   "Backend OTel collector" (caption "Metrics · logs · traces") and "RUM bridge"
+   (caption "Event Hubs receiver").
+
+3. "Real-user browser" card on the far left with two pill chips:
+   "Application Insights JS SDK" and "web-vitals (LCP · INP · CLS)".
+
+Arrows (exactly these, no others):
+- browser -> Application Insights: "Browser telemetry (HTTPS)"
+- browser -> Demo backend services: "Application requests (HTTPS + W3C trace context)"
+- Application Insights -> Azure Event Hubs: "Diagnostic export"
+- Azure Event Hubs -> RUM bridge: "Entra workload identity"
+- RUM bridge -> Fabric Eventhouse: "ADX exporter"
+- Demo backend services -> Backend OTel collector: "OTLP"
+- Backend OTel collector -> Fabric Eventhouse: "ADX exporter"
+- Fabric Eventhouse -> RUM dashboard: "KQL + trace ID correlation"
+Never draw an arrow between the backend collector and the RUM bridge. Exactly one
+Eventhouse.
+
+Footer, small, bottom right: "Reference design: AKS simulates the customer backend.
+External browser access needs approved ingress and network policies."
+
+All text must be sharp, correctly spelled, fully inside its card and not overlap arrows
+or other text. Do not invent logos, services, charts or session replay.
+```
+
+### Mirror Azure Monitor shortcut revision
+
+The current image was edited from the previous grouping revision using Azure AI
+Foundry's `gpt-image-2.5-flare` deployment (images edit API). It removes Event
+Hubs and the AKS RUM bridge from the real-user reference path. The Fabric Mirror
+Azure Monitor item exposes workspace data through a OneLake shortcut in the same
+Eventhouse used for backend telemetry. Text labels and the collector icon (the
+official OpenTelemetry icon from `official/aks-reference-sheet.png`) were
+corrected locally.
+
+```text
+Revise the supplied RUM architecture diagram, preserving the established
+Microsoft Azure/Fabric illustration style: white canvas, bold navy title, light
+Azure-blue solution panels with thin vivid-blue borders, teal Microsoft Fabric
+area, compact white cards, clear readable labels and arrows. Wide landscape.
+
+Title: "Browser RUM with Azure Monitor and Fabric"
+Subtitle: "Managed browser intake, direct Azure Monitor mirroring, and AKS backend telemetry"
+
+The whole diagram describes one monitoring solution. Put Azure Monitor and
+Microsoft Fabric together inside one large outer panel titled:
+"Monitoring solution · Azure Monitor + Microsoft Fabric"
+Inside it use two sub-panels:
+- Azure Monitor: Application Insights
+- Microsoft Fabric: Mirror Azure Monitor, Fabric Eventhouse, RUM dashboard
+
+Put a separate dashed-border panel titled
+"Simulated customer environment · Azure Kubernetes Service (AKS)" below the
+solution panel. It contains only:
+- "Demo backend services" (caption "OpenTelemetry SDK")
+- "Backend OTel collector" (caption "Metrics · logs · traces")
+
+Outside both panels on the left put "Real-user browser", with captions
+"Application Insights JS SDK" and "web-vitals (LCP · INP · CLS)".
+
+Draw only these flows:
+1. Browser -> Application Insights: "Browser telemetry · HTTPS"
+2. Application Insights -> Mirror Azure Monitor: "Direct read · no export"
+   This is the Azure Monitor Log Analytics-backed data being made available
+   through the Fabric mirror, not an export pipeline or copy operation.
+3. Mirror Azure Monitor -> Fabric Eventhouse:
+   "OneLake shortcut · no copy"
+4. Browser -> Demo backend services:
+   "Application requests · HTTPS + W3C trace context"
+5. Demo backend services -> Backend OTel collector: "OTLP"
+6. Backend OTel collector -> Fabric Eventhouse: "ADX exporter"
+7. Fabric Eventhouse -> RUM dashboard: "KQL + trace ID correlation"
+
+Mirror Azure Monitor is a Fabric item that reads Azure Monitor Log Analytics
+data without copying it; data is read-only and arrives with Azure Monitor's
+usual latency of minutes. Show it as a Fabric component, not an Azure service.
+Use a OneLake shortcut to expose the mirrored tables in the Eventhouse that
+also contains backend telemetry. Keep the two incoming paths separate. Exactly
+one Eventhouse. The customer simulation panel must not contain the RUM bridge.
+
+Small footer: "Mirror Azure Monitor is in public preview. AKS simulates the
+customer backend; external browser access requires approved ingress and network
+policies."
+
+Do not show Event Hubs, RUM bridge, Eventstream, diagnostic export, SAS, a
+duplicate eventhouse, or any invented component. Do not imply that anything
+about the deployed synthetic demo has changed. Text must be sharp, spelled
+correctly, inside cards and clear of arrows.
+```
+
 ## Buffered architecture: initial composition
 
 ```text

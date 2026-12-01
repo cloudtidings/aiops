@@ -1,0 +1,12 @@
+// Optional replacement for RUMEvents after Mirror Azure Monitor has exposed all
+// five Application Insights tables as queryable OneLake shortcuts in this database.
+// Apply only after validating the mirror; the deployed bridge remains the
+// default until then. Mirrored tables omit the Azure Monitor Type column.
+.create-or-alter function with (folder='RUM', docstring='Read browser telemetry from mirrored Azure Monitor tables') RUMEvents(lookback:timespan=24h) {
+    union
+        (AppEvents | where TimeGenerated > ago(lookback) | extend Type='AppEvents' | project Timestamp=TimeGenerated, Type, Properties=pack_all(), Record=pack_all()),
+        (AppPageViews | where TimeGenerated > ago(lookback) | extend Type='AppPageViews' | project Timestamp=TimeGenerated, Type, Properties=pack_all(), Record=pack_all()),
+        (AppBrowserTimings | where TimeGenerated > ago(lookback) | extend Type='AppBrowserTimings' | project Timestamp=TimeGenerated, Type, Properties=pack_all(), Record=pack_all()),
+        (AppDependencies | where TimeGenerated > ago(lookback) | extend Type='AppDependencies' | project Timestamp=TimeGenerated, Type, Properties=pack_all(), Record=pack_all()),
+        (AppExceptions | where TimeGenerated > ago(lookback) | extend Type='AppExceptions' | project Timestamp=TimeGenerated, Type, Properties=pack_all(), Record=pack_all())
+}

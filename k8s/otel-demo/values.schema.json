@@ -49,6 +49,34 @@
         "metricExportIntervalMs": {"type": "integer", "minimum": 5000, "maximum": 300000}
       }
     },
+    "rum": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "connectionString", "simulatorEnabled", "sessionIntervalSeconds", "browserImage"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "connectionString": {"type": "string", "maxLength": 2048},
+        "simulatorEnabled": {"type": "boolean"},
+        "sessionIntervalSeconds": {"type": "integer", "minimum": 30, "maximum": 3600},
+        "browserImage": {"type": "string", "minLength": 1},
+        "bridge": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "image", "eventHubNamespace", "eventHubName", "consumerGroup"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "image": {"type": "string", "minLength": 1},
+            "eventHubNamespace": {"type": "string", "pattern": "^$|^[A-Za-z0-9-]+\\.servicebus\\.windows\\.net$"},
+            "eventHubName": {"type": "string", "minLength": 1},
+            "consumerGroup": {"type": "string", "minLength": 1}
+          },
+          "if": {"properties": {"enabled": {"const": true}}},
+          "then": {"properties": {"eventHubNamespace": {"minLength": 1}}}
+        }
+      },
+      "if": {"properties": {"enabled": {"const": true}}},
+      "then": {"properties": {"connectionString": {"pattern": "^InstrumentationKey=[A-Fa-f0-9-]{36};"}}}
+    },
     "loadgen": {
       "type": "object",
       "additionalProperties": false,

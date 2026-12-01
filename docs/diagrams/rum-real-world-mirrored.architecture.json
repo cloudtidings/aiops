@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Browser RUM with Azure Monitor and Fabric",
+    "quality_profile": "showcase",
+    "viewBox": [1380, 760]
+  },
+  "components": [
+    { "id": "browser", "type": "frontend", "label": "Real-user browser", "sublabel": "App Insights + web-vitals", "pos": [30, 160], "size": [190, 80] },
+    { "id": "insights", "type": "cloud", "label": "Application Insights", "sublabel": "Managed browser intake", "pos": [390, 160], "size": [190, 80] },
+    { "id": "mirror", "type": "database", "label": "Mirror Azure Monitor", "sublabel": "Log Analytics · read-only · minutes", "pos": [690, 160], "size": [210, 80] },
+    { "id": "dashboard", "type": "frontend", "label": "RUM dashboard", "sublabel": "KQL · trace ID correlation", "pos": [1150, 350], "size": [180, 80] },
+    { "id": "backend", "type": "backend", "label": "Demo backend services", "sublabel": "OpenTelemetry SDK", "pos": [30, 500], "size": [190, 80] },
+    { "id": "collector", "type": "cloud", "label": "Backend OTel collector", "sublabel": "Metrics · logs · traces", "pos": [390, 500], "size": [190, 80] },
+    { "id": "eventhouse", "type": "database", "label": "Fabric Eventhouse", "sublabel": "Backend + mirror tables", "pos": [850, 350], "size": [180, 80] }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "Monitoring solution · Azure Monitor + Microsoft Fabric", "wraps": ["insights", "mirror", "eventhouse", "dashboard"], "pad": 26 },
+    { "kind": "security-group", "label": "Simulated customer environment · AKS", "wraps": ["backend", "collector"], "pad": 26 }
+  ],
+  "connections": [
+    { "id": "browser-insights", "from": "browser", "to": "insights", "label": "Browser telemetry · HTTPS", "variant": "emphasis" },
+    { "id": "insights-mirror", "from": "insights", "to": "mirror", "label": "Mirror · no export", "variant": "emphasis" },
+    { "id": "mirror-eventhouse", "from": "mirror", "to": "eventhouse", "label": "OneLake shortcut · no copy", "variant": "emphasis", "fromSide": "right", "toSide": "top", "via": [[940, 200]] },
+    { "id": "browser-backend", "from": "browser", "to": "backend", "label": "HTTPS + W3C trace context", "labelAt": [125, 360] },
+    { "id": "backend-collector", "from": "backend", "to": "collector", "label": "OTLP" },
+    { "id": "collector-eventhouse", "from": "collector", "to": "eventhouse", "label": "ADX exporter", "variant": "emphasis" },
+    { "id": "eventhouse-dashboard", "from": "eventhouse", "to": "dashboard", "label": "KQL + trace ID correlation", "variant": "emphasis", "labelAt": [1090, 444] }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Monitoring solution", "items": ["Mirror Azure Monitor uses OneLake shortcuts to expose Log Analytics tables in Eventhouse without copying data.", "Mirror Azure Monitor is in public preview; new data appears in Fabric in minutes."] },
+    { "dot": "cyan", "title": "Simulated customer environment", "items": ["AKS demo services represent the customer's backend.", "The backend collector sends telemetry directly to Fabric Eventhouse."] }
+  ]
+}

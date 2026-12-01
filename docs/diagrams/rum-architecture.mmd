@@ -1,0 +1,16 @@
+flowchart LR
+  subgraph aks["Azure Kubernetes Service · synthetic demo"]
+    simulator["Chromium simulator"] -->|"Synthetic sessions"| browser["Demo storefront<br/>Application Insights JavaScript SDK"]
+    browser -->|"HTTP + W3C trace context"| services["Synthetic backend services"]
+    services -->|"OTLP logs and traces"| collector["Backend OpenTelemetry Collector"]
+    bridge["RUM bridge<br/>OpenTelemetry Collector"]
+  end
+  browser -->|"Browser telemetry · HTTPS"| insights["Application Insights<br/>Managed browser intake"]
+  insights -->|"Diagnostic export"| hub["Azure Event Hubs<br/>Dedicated RUM hub"]
+  hub -->|"Entra workload identity<br/>Event Hubs Data Receiver"| bridge
+  bridge -->|"Azure Data Explorer exporter<br/>Entra workload identity"| rumdata[("Fabric Eventhouse<br/>RUMBridgeLogs")]
+  collector -->|"Azure Data Explorer exporter"| backenddata[("Fabric Eventhouse<br/>OTELLogs · OTELTraces")]
+  rumdata --> query["RUMEvents · RUMBrowserEvents<br/>KQL functions"]
+  query --> dashboard["Fabric RUM dashboard"]
+  backenddata -->|"Trace ID correlation"| dashboard
+  insights -.->|"Workspace-based storage"| workspace["Log Analytics workspace"]

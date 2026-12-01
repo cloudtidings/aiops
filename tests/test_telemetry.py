@@ -266,16 +266,30 @@ class ServingAssetTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("RUN_FABRIC_RUM_INTEGRATION") == "1",
                      "Set RUN_FABRIC_RUM_INTEGRATION=1 to run read-only Fabric KQL checks")
 class RumQueryIntegrationTests(unittest.TestCase):
-    def test_expands_all_records_and_filters_old_events(self):
+    def run_query(self, query):
         spec = importlib.util.spec_from_file_location("bootstrap_fabric", ROOT / "scripts" / "bootstrap-fabric.py")
         bootstrap = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bootstrap)
         config = json.loads((ROOT / "output" / "fabric.local.json").read_text())
         url = bootstrap.kusto_management_url(config["queryServiceUri"]).removesuffix("/mgmt") + "/query"
+        request = urllib.request.Request(
+            url, data=json.dumps({"db": config["databaseName"], "csl": query}).encode(),
+            method="POST", headers={
+                "Authorization": "Bearer " + bootstrap.azure_cli_token("https://kusto.kusto.windows.net"),
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.build_opener(bootstrap.NoRedirect).open(request, timeout=60) as response:
+            return json.load(response)["Tables"][0]["Rows"]
+
+    def test_expands_all_records_and_filters_old_events(self):
         schema = (ROOT / "fabric" / "rum.kql").read_text()
-        body = schema.split("RUMEvents(lookback:timespan=24h) {", 1)[1].rsplit("}", 1)[0]
-        body = body.replace("RUMEnvelopes", "SampleEnvelopes").replace("ingestion_time()", "IngestedAt")
+        body = schema.split("RUMEvents(lookback:timespan=24h) {", 1)[1].split("\n}", 1)[0]
+        body = (body.replace("RUMEnvelopes", "SampleEnvelopes").replace("RUMBridgeLogs", "SampleBridgeLogs")
+                .replace("ingestion_time()", "IngestedAt"))
         query = """
+let SampleBridgeLogs = print Body=strcat('{"records":[{"time":"', tostring(now()), '","Type":"AppDependencies","Name":"bridge"}]}')
+    | extend IngestedAt=now();
 let SampleEnvelopes = union
     (print Records=pack_array(bag_pack("time", tostring(now()), "type", "AppPageViews", "properties", bag_pack("name", "landing")), bag_pack("time", tostring(now()), "type", "AppBrowserTimings", "properties", bag_pack("name", "timing")))),
     (print Records=pack_array(bag_pack("time", tostring(now()), "category", "AppEvents", "properties", bag_pack("name", "event")), bag_pack("time", tostring(ago(13h)), "type", "AppPageViews", "properties", bag_pack("name", "earlier")), bag_pack("time", tostring(ago(25h)), "type", "AppPageViews", "properties", bag_pack("name", "old")))),
@@ -285,21 +299,73 @@ let RUMEvents=(lookback:timespan=24h) {
 """ + body + """
 };
 union (RUMEvents() | extend Range="default"), (RUMEvents(1h) | extend Range="short")
-| summarize Count=count(), Types=make_set(Type), Names=make_set(tostring(Properties.name)) by Range
+| summarize Count=count(), Types=make_set(Type), Names=make_set(coalesce(tostring(Properties.name), tostring(Properties.Name))) by Range
 """
-        request = urllib.request.Request(
-            url, data=json.dumps({"db": config["databaseName"], "csl": query}).encode(),
-            method="POST", headers={
-                "Authorization": "Bearer " + bootstrap.azure_cli_token("https://kusto.kusto.windows.net"),
-                "Content-Type": "application/json",
-            },
-        )
-        with urllib.request.build_opener(bootstrap.NoRedirect).open(request, timeout=60) as response:
-            rows = json.load(response)["Tables"][0]["Rows"]
+        rows = self.run_query(query)
         results = {scope: (count, set(types), set(names)) for scope, count, types, names in rows}
-        types = {"AppPageViews", "AppBrowserTimings", "AppEvents"}
-        self.assertEqual(results["default"], (4, types, {"landing", "timing", "event", "earlier"}))
-        self.assertEqual(results["short"], (3, types, {"landing", "timing", "event"}))
+        types = {"AppPageViews", "AppBrowserTimings", "AppEvents", "AppDependencies"}
+        self.assertEqual(results["default"], (5, types, {"landing", "timing", "event", "earlier", "bridge"}))
+        self.assertEqual(results["short"], (4, types, {"landing", "timing", "event", "bridge"}))
+
+    def test_normalizes_export_casing_and_excludes_non_synthetic_events(self):
+        schema = (ROOT / "fabric/rum.kql").read_text()
+        body = schema.split("RUMBrowserEvents(lookback:timespan=24h) {", 1)[1].split("\n}", 1)[0]
+        query = """
+let RUMEvents=(lookback:timespan=24h) {
+    datatable(Type:string, Properties:dynamic) [
+        "AppDependencies", dynamic({"Name":"checkout","DurationMs":125,"Success":false,"Properties":{"synthetic":"true","service.name":"aks-rum-demo","sessionId":"session-a","traceId":"trace-a","pageName":"checkout"}}),
+        "AppEvents", dynamic({"name":"rum.browser.performance","customDimensions":{"synthetic":"true","service.name":"aks-rum-demo","sessionId":"session-b","pageName":"catalog"},"customMeasurements":{"fcpMs":35}}),
+        "AppPageViews", dynamic({"Name":"real traffic","Properties":{"synthetic":"false","service.name":"aks-rum-demo"}})
+    ] | extend Timestamp=now(), Record=dynamic({})
+};
+let RUMBrowserEvents=(lookback:timespan=24h) {
+""" + body + """
+};
+RUMBrowserEvents()
+| project Name, SessionId, PageName, TraceId, DurationMs, Success, FCPMs=todouble(Measurements["fcpMs"])
+| order by Name asc
+"""
+        rows = self.run_query(query)
+        self.assertEqual(rows, [
+            ["checkout", "session-a", "checkout", "trace-a", 125.0, False, None],
+            ["rum.browser.performance", "session-b", "catalog", "", None, None, 35.0],
+        ])
+
+    def test_mirrored_tables_use_source_type_and_preserve_dashboard_fields(self):
+        body = (ROOT / "fabric/rum-mirror.kql").read_text().split(
+            "RUMEvents(lookback:timespan=24h) {", 1)[1].split("\n}", 1)[0]
+        for table in ("AppEvents", "AppPageViews", "AppBrowserTimings", "AppDependencies", "AppExceptions"):
+            body = body.replace(f"({table} |", f"(Sample{table} |")
+        normalized = (ROOT / "fabric/rum.kql").read_text().split(
+            "RUMBrowserEvents(lookback:timespan=24h) {", 1)[1].split("\n}", 1)[0]
+        query = """
+let SampleAppEvents = datatable(Name:string, Properties:dynamic, Measurements:dynamic, Age:timespan) [
+    "rum.browser.performance", dynamic({"synthetic":"true","service.name":"aks-rum-demo","sessionId":"s1","pageName":"catalog"}), dynamic({"lcpMs":120}), 1m,
+    "old", dynamic({"synthetic":"true","service.name":"aks-rum-demo"}), dynamic({}), 2d,
+    "not-synthetic", dynamic({"synthetic":"false","service.name":"aks-rum-demo"}), dynamic({}), 1m,
+    "other-service", dynamic({"synthetic":"true","service.name":"other"}), dynamic({}), 1m
+] | extend TimeGenerated=now()-Age;
+let SampleAppPageViews = SampleAppEvents | extend Name="page";
+let SampleAppBrowserTimings = SampleAppEvents | extend Name="timing";
+let SampleAppDependencies = SampleAppEvents | extend Name="dependency", DurationMs=125.0, Success=false, Properties=bag_merge(Properties, dynamic({"traceId":"trace-a"}));
+let SampleAppExceptions = SampleAppEvents | extend Name="error", ExceptionType="SyntheticClientError", Message="intentional";
+let RUMEvents=(lookback:timespan=24h) {
+""" + body + """
+};
+let RUMBrowserEvents=(lookback:timespan=24h) {
+""" + normalized + """
+};
+RUMBrowserEvents()
+| project Type, Name, SessionId, TraceId, DurationMs, Success, ErrorType, Lcp=todouble(Measurements["lcpMs"])
+| order by Type asc
+"""
+        self.assertEqual(self.run_query(query), [
+            ["AppBrowserTimings", "timing", "s1", "", None, None, "", 120.0],
+            ["AppDependencies", "dependency", "s1", "trace-a", 125.0, False, "", 120.0],
+            ["AppEvents", "rum.browser.performance", "s1", "", None, None, "", 120.0],
+            ["AppExceptions", "error", "s1", "", None, None, "SyntheticClientError", 120.0],
+            ["AppPageViews", "page", "s1", "", None, None, "", 120.0],
+        ])
 
 
 class RealTimeDashboardTests(unittest.TestCase):
@@ -339,6 +405,50 @@ class RealTimeDashboardTests(unittest.TestCase):
                                      "commit no tenant identifiers")
                 for query in dashboard["queries"]:
                     self.assertEqual(query["dataSource"], {"kind": "inline", "dataSourceId": source["id"]})
+
+    def test_rum_dashboard_has_bounded_native_queries_and_does_not_imply_live_ingestion(self):
+        dashboard = json.loads((ROOT / "fabric/dashboards/rum.json").read_text())
+        queries = self.queries_for(dashboard)
+        self.assertIn("Synthetic", dashboard["title"])
+        self.assertIn("ingestion is not verified", dashboard["tiles"][0]["markdownText"])
+        for tile in dashboard["tiles"]:
+            self.assertIn(tile["visualType"], ("markdownCard", "card", "timechart", "table"))
+            if "queryRef" not in tile:
+                continue
+            text = queries[tile["queryRef"]["queryId"]]["text"]
+            if tile["visualType"] != "card":
+                self.assertIn("between (_startTime .. _endTime)", text)
+            if tile["visualType"] == "table":
+                self.assertRegex(text, r"\| top (10|50) by")
+
+    def test_rum_dashboard_exposes_supported_additional_signals(self):
+        dashboard = json.loads((ROOT / "fabric/dashboards/rum.json").read_text())
+        tiles = {tile["title"]: tile for tile in dashboard["tiles"]}
+        expected = {
+            "User journey funnel",
+            "Browser and device breakdown",
+            "Long tasks (ms)",
+            "Frustration signals",
+            "Feature flag evaluations",
+            "Backend logs for browser traces",
+            "Interaction latency (mixed INP methods)",
+            "Session duration",
+            "Browser error trend and anomaly baseline",
+            "RUM alert candidates",
+        }
+        self.assertTrue(expected <= set(tiles))
+        queries = self.queries_for(dashboard)
+        texts = {title: queries[tiles[title]["queryRef"]["queryId"]]["text"] for title in expected}
+        self.assertIn("PageName == 'confirmation'", texts["User journey funnel"])
+        self.assertIn("Browser", texts["Browser and device breakdown"])
+        self.assertIn("rum.browser.long_task", texts["Long tasks (ms)"])
+        self.assertIn("rum.browser.frustration", texts["Frustration signals"])
+        self.assertIn("rum.feature_flag.evaluation", texts["Feature flag evaluations"])
+        self.assertIn("OTELLogs", texts["Backend logs for browser traces"])
+        self.assertIn("Measurements['inpMs']", texts["Interaction latency (mixed INP methods)"])
+        self.assertIn("sessionDurationMs", texts["Session duration"])
+        self.assertIn("series_decompose_anomalies", texts["Browser error trend and anomaly baseline"])
+        self.assertIn("RUMAlertCandidates", texts["RUM alert candidates"])
 
     def test_references_resolve_and_tiles_fit_without_overlap_or_cross_page_drillthrough(self):
         for subject, dashboard in self.dashboards.items():

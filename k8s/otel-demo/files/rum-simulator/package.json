@@ -1,0 +1,11 @@
+{
+  "name": "fabric-rti-synthetic-rum",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^24.0.0 || ^26.0.0"
+  },
+  "dependencies": {
+    "playwright": "1.65.1"
+  }
+}

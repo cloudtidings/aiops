@@ -1,0 +1,351 @@
+{{- if .Values.rum.enabled }}
+{{- $checksum := printf "%s%s%s%s%s%s%s" (.Files.Get "files/rum_server.py") (.Files.Get "files/rum.html") (.Files.Get "files/rum.js") (.Files.Get "files/web-vitals.js") (.Files.Get "files/rum-simulator/simulator.mjs") (.Files.Get "files/rum-simulator/package-lock.json") .Values.rum.connectionString | sha256sum }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rum-web-code
+  labels:
+    {{- include "otel-demo.labels" . | nindent 4 }}
+data:
+  rum_server.py: |
+    {{- .Files.Get "files/rum_server.py" | nindent 4 }}
+  rum.html: |
+    {{- .Files.Get "files/rum.html" | nindent 4 }}
+  rum.js: |
+    {{- .Files.Get "files/rum.js" | nindent 4 }}
+  web-vitals.js: |
+    {{- .Files.Get "files/web-vitals.js" | nindent 4 }}
+  APPLICATIONINSIGHTS_CONNECTION_STRING: {{ required "RUM needs a public Application Insights connection string." .Values.rum.connectionString | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rum-web
+  labels:
+    {{- include "otel-demo.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: rum-web
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rum-web
+  labels:
+    {{- include "otel-demo.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rum-web
+  template:
+    metadata:
+      labels:
+        {{- include "otel-demo.labels" . | nindent 8 }}
+        app.kubernetes.io/name: rum-web
+      annotations:
+        checksum/code: {{ $checksum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "otel-demo.podSecurity" . | nindent 8 }}
+      containers:
+        - name: web
+          image: {{ .Values.images.python }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["python", "/app/rum_server.py"]
+          env:
+            {{- include "otel-demo.pythonEnv" . | nindent 12 }}
+            - name: APPLICATIONINSIGHTS_CONNECTION_STRING
+              valueFrom:
+                configMapKeyRef:
+                  name: rum-web-code
+                  key: APPLICATIONINSIGHTS_CONNECTION_STRING
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 96Mi
+          securityContext:
+            {{- include "otel-demo.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - name: code
+              mountPath: /app
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: code
+          configMap:
+            name: rum-web-code
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-rum-web-to-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: rum-web
+      ports:
+        - port: 8080
+{{- if .Values.rum.simulatorEnabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-rum-simulator-to-web
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: rum-web
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: rum-simulator
+      ports:
+        - port: 8080
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rum-simulator-code
+  labels:
+    {{- include "otel-demo.labels" . | nindent 4 }}
+data:
+  package.json: |
+    {{- .Files.Get "files/rum-simulator/package.json" | nindent 4 }}
+  package-lock.json: |
+    {{- .Files.Get "files/rum-simulator/package-lock.json" | nindent 4 }}
+  simulator.mjs: |
+    {{- .Files.Get "files/rum-simulator/simulator.mjs" | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rum-simulator
+  labels:
+    {{- include "otel-demo.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rum-simulator
+  template:
+    metadata:
+      labels:
+        {{- include "otel-demo.labels" . | nindent 8 }}
+        app.kubernetes.io/name: rum-simulator
+      annotations:
+        checksum/code: {{ $checksum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "otel-demo.podSecurity" . | nindent 8 }}
+      initContainers:
+        - name: install-browser-client
+          image: {{ .Values.rum.browserImage }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["sh", "-c", "cp /app/package.json /app/package-lock.json /work/ && npm ci --prefix /work --ignore-scripts --no-audit --no-fund"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: npm_config_cache
+              value: /tmp/npm-cache
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            {{- include "otel-demo.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - name: code
+              mountPath: /app
+              readOnly: true
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: browser
+          image: {{ .Values.rum.browserImage }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["sh", "-c", "cp /app/simulator.mjs /work/simulator.mjs && exec node /work/simulator.mjs"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: SESSION_INTERVAL_SECONDS
+              value: {{ .Values.rum.sessionIntervalSeconds | quote }}
+            - name: PLAYWRIGHT_BROWSERS_PATH
+              value: /ms-playwright
+          readinessProbe:
+            exec:
+              command: ["node", "-e", {{ printf "const h=JSON.parse(require('fs').readFileSync('/tmp/rum-health.json'));process.exit(Date.now()-h.lastSuccessfulIngest<%d?0:1)" (mul (add .Values.rum.sessionIntervalSeconds 120) 1000) | quote }}]
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          livenessProbe:
+            exec:
+              command: ["node", "-e", {{ printf "const h=JSON.parse(require('fs').readFileSync('/tmp/rum-health.json'));process.exit(Date.now()-h.lastAttempt<%d?0:1)" (mul (add .Values.rum.sessionIntervalSeconds 120) 1000) | quote }}]
+            initialDelaySeconds: 90
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            {{- include "otel-demo.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - name: code
+              mountPath: /app
+              readOnly: true
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: code
+          configMap:
+            name: rum-simulator-code
+        - name: work
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+{{- end }}
+{{- end }}
+{{- if .Values.rum.bridge.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rum-bridge-config
+  labels:
+    {{- include "otel-demo.labels" . | nindent 4 }}
+data:
+  collector.yaml: |
+    {{- .Files.Get "files/rum-bridge.yaml" | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rum-bridge
+  labels:
+    {{- include "otel-demo.labels" . | nindent 4 }}
+    app.kubernetes.io/name: rum-bridge
+    app.kubernetes.io/component: collector
+spec:
+  # One consumer: the file checkpoint is per pod, not shared across replicas.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rum-bridge
+  template:
+    metadata:
+      labels:
+        {{- include "otel-demo.labels" . | nindent 8 }}
+        app.kubernetes.io/name: rum-bridge
+        app.kubernetes.io/component: collector
+        azure.workload.identity/use: "true"
+      annotations:
+        checksum/config: {{ .Files.Get "files/rum-bridge.yaml" | sha256sum }}
+    spec:
+      serviceAccountName: {{ .Values.workloadIdentity.serviceAccountName }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "otel-demo.podSecurity" . | nindent 8 }}
+      containers:
+        - name: collector
+          image: {{ .Values.rum.bridge.image }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          args: ["--config=/conf/collector.yaml"]
+          env:
+            - name: KUSTO_CLUSTER_URI
+              value: {{ .Values.kusto.clusterUri | quote }}
+            - name: KUSTO_DATABASE
+              value: {{ .Values.kusto.database | quote }}
+            - name: RUM_EVENT_HUB_NAMESPACE
+              value: {{ required "rum.bridge.eventHubNamespace is required." .Values.rum.bridge.eventHubNamespace | quote }}
+            - name: RUM_EVENT_HUB_NAME
+              value: {{ .Values.rum.bridge.eventHubName | quote }}
+            - name: RUM_CONSUMER_GROUP
+              value: {{ .Values.rum.bridge.consumerGroup | quote }}
+            - name: GOMEMLIMIT
+              value: 300MiB
+          ports:
+            - name: health
+              containerPort: 13133
+          readinessProbe:
+            httpGet:
+              path: /
+              port: health
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: health
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 20m
+              memory: 96Mi
+            limits:
+              memory: 384Mi
+          securityContext:
+            {{- include "otel-demo.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /conf
+              readOnly: true
+            - name: checkpoints
+              mountPath: /var/lib/otelcol/eventhub
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: rum-bridge-config
+        - name: checkpoints
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+{{- end }}

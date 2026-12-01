@@ -23,7 +23,7 @@ The sample provides several delivery surfaces over one telemetry store:
 | **Fabric dashboards** | Fabric Real-Time Dashboards | Native workspace visualization | Three matching dashboards with linked filters and trace investigation |
 | **Observability apps (optional)** | Rayfin + React + TypeScript | Compare familiar observability workflows | Unofficial Datadog, Coralogix, and groundcover mock apps |
 | **RTI On-Call app (optional)** | Rayfin + Fabric Functions + Activator | Compare on-call designs and author alerts | Simulated pages/schedules plus persistent, live Teams/email alert rules |
-| **Migration advisor (optional)** | Rayfin + React + local calculations | Plan migration, compare costs, and suggest OTel configuration | Feature mappings, pricing assumptions, Fabric-only or dual-output collector suggestions, and exports |
+| **Migration advisor (optional)** | Rayfin + React + Fabric Functions | Plan migration, compare costs live, generate OTel configuration, and review Datadog imports | Regional Fabric rates/reservations, retention and UI choices, one-time loads, Agent coexistence, and reviewed gauge dashboard/stopped-alert conversion |
 | **AI agents (optional)** | Eventhouse/Grafana MCP + Agent Skills | Natural-language investigation | Queries and correlated evidence from the same telemetry |
 
 Core functionality includes:
@@ -167,8 +167,17 @@ rather than assuming the baseline `Observability` name works unchanged.
 
 The separate [migration and cost advisor](docs/migration-advisor.md) maps source
 features to Grafana, Fabric, and companion services, and compares customer-entered
-cost assumptions. It runs locally without vendor credentials; this first version
-does not discover, convert, or deploy source resources.
+cost assumptions. Planning runs locally without vendor credentials. Its optional
+authenticated Datadog connector discovers definitions, previews a deliberately
+limited gauge conversion, and creates new Fabric dashboards and **stopped**
+Activator alerts after explicit review. Datadog Agent guidance preserves the
+existing Agent and uses a separate OTLP fan-out pilot, not an unverified native
+Agent mirror.
+
+The calculator uses dated regional Fabric retail prices and defaults to a
+one-year reservation, with separate retention, UI and one-time-load controls.
+**Exact alignment with the supplied formal Excel calculator is pending access
+to its workbook formulas**; capacity sizing is still explicitly illustrative.
 
 ---
 
@@ -268,19 +277,21 @@ consumption so each can evolve independently.
 
 ![Baseline architecture: Container Apps and optional AKS workloads send OTLP to internal collectors and Fabric Eventhouse; the optional browser RUM path is shown below.](docs/assets/architecture-azure.png)
 
-The optional browser RUM path uses managed services without a custom intake:
+The RUM architecture combines Azure Monitor and Fabric as one monitoring
+solution. A browser sends telemetry to Application Insights, while AKS
+simulates the customer backend. Mirror Azure Monitor makes the browser data
+available alongside backend telemetry in the Eventhouse:
 
-```mermaid
-flowchart LR
-  browser["Web app<br/>Application Insights JS SDK"] --> ai["Application Insights<br/>managed intake"]
-  ai -->|"Diagnostic export"| hub["Azure Event Hubs"]
-  ai -.-> la["Log Analytics"]
-  hub -->|"Native data connection"| fabric["Fabric Eventhouse<br/>RUMEnvelopes + RUMEvents"]
-  fabric --> consumers["KQL / dashboards"]
-```
+![Browser RUM: a browser sends telemetry to Application Insights and calls a simulated customer backend on AKS; Mirror Azure Monitor exposes browser data alongside backend telemetry in Fabric Eventhouse.](docs/assets/rum-real-world-architecture.png)
 
-The [RUM guide](docs/rum.md) also describes a direct Azure Monitor mirroring
-alternative in public preview; it is not provisioned by this sample.
+The [interactive diagram](docs/diagrams/rum-real-world.html) and
+[editable specification](docs/diagrams/rum-real-world-mirrored.architecture.json)
+show this design. Mirror Azure Monitor is in public preview and is not yet
+deployed in the sample; the existing synthetic feed still uses Event Hubs and
+an AKS bridge. The private demo needs an approved external network path, and
+its synthetic-only queries and dashboard must be adapted for real users.
+
+See the [RUM guide](docs/rum.md) for both the target and current paths.
 
 ### Main Components
 
@@ -292,9 +303,10 @@ alternative in public preview; it is not provisioned by this sample.
   collector/job hosting, platform diagnostics, and Terraform-only AKS.
 - **Fabric bootstrap (`scripts/`)**: workspace, Eventhouse, database/schema,
   Grafana Viewer grant, and optional native dashboard publishing.
-- **Browser RUM (`infra/optional/rum.bicep`, `fabric/rum.kql`)**: opt-in
-  Application Insights browser telemetry, managed diagnostic export, Event Hubs,
-  and a native Eventhouse connection. See the [RUM guide](docs/rum.md).
+- **Browser RUM (`k8s/otel-demo/`, `fabric/rum-mirror.kql`)**: opt-in
+  Application Insights browser telemetry with a staged Mirror Azure Monitor
+  source. The currently deployed path uses Event Hubs and an AKS bridge; a
+  native Eventhouse connection is an alternative. See the [RUM guide](docs/rum.md).
 - **Analytics (`fabric/`)**: raw tables, materialized views, serving functions,
   and investigation queries.
 - **Consumers (`grafana/`, `apps/`, `.github/skills/`)**: dashboards, optional

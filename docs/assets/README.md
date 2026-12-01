@@ -10,8 +10,30 @@ data agent. Each revision used the previous image as its layout reference, with
 `official/consume-reference-sheet.png` as icon references. Four official icons were then
 placed deterministically; see [image-prompts.md](image-prompts.md). Product icons from the sources below
 were provided as visual references. Generated illustrations are not screenshots of
-a deployment. The versioned code and [Mermaid sources](../diagrams/) define the
+a deployment. The versioned code and [editable diagram sources](../diagrams/) define the
 technical contract.
+
+`rum-architecture.png` was first generated using the `gpt-image-2.5-flare` deployment
+on Azure AI Foundry, then revised with the GitHub Copilot CLI image-generation tool
+using the original RUM image and `architecture-azure.png` as visual references. The
+revision aligns its grouped Azure and Fabric panels with the reference. It shows the
+AKS workload-identity bridge, not the optional SAS-based native connection. The
+[editable RUM diagram](../diagrams/rum-architecture.mmd) is the technical source of
+truth.
+
+`rum-real-world-architecture.png` is a separate real-user reference design,
+generated and revised using the Azure AI Foundry `gpt-image-2.5-flare`
+deployment. The latest revision keeps Azure Monitor and Microsoft Fabric in one
+monitoring-solution panel, shows Mirror Azure Monitor with a OneLake shortcut
+into the Eventhouse, and removes Event Hubs and the AKS RUM bridge from the
+real-user reference path. AKS remains a simulated customer environment, with
+the browser SDK and `web-vitals` shown at the edge. Arrow labels and the
+collector icon (the official OpenTelemetry icon from
+`official/aks-reference-sheet.png`) were corrected locally. It does not claim
+that external browser access, real-user instrumentation or production-ready
+queries are deployed.
+The [interactive diagram](../diagrams/rum-real-world.html) has an
+[editable specification](../diagrams/rum-real-world-mirrored.architecture.json).
 
 The final generation prompts are preserved in [image-prompts.md](image-prompts.md).
 

@@ -383,10 +383,10 @@ class DashboardDeployTests(unittest.TestCase):
             self.assertEqual(dashboard["title"], deploy.TITLES[subject])
             self.assertEqual(result["action"], "updated")
             self.assertEqual(result["url"], f"https://app.fabric.microsoft.com/groups/workspace/"
-                             f"kqldashboards/{subject}")
+                             f"kustodashboards/{subject}")
             self.assertNotIn("{{url:", json.dumps(dashboard))
             for sibling in set(deploy.SUBJECTS) - {subject}:
-                self.assertIn(f"https://app.fabric.microsoft.com/groups/workspace/kqldashboards/{sibling}",
+                self.assertIn(f"https://app.fabric.microsoft.com/groups/workspace/kustodashboards/{sibling}",
                               json.dumps(dashboard))
             self.assertIn("<eventhouse>", TEMPLATES[subject]["dataSources"][0]["clusterUri"],
                           "the template is not mutated")
@@ -402,6 +402,17 @@ class DashboardDeployTests(unittest.TestCase):
         self.assertEqual(len(updates), 3)
         self.assertEqual([mutation[2]["displayName"] for mutation in creates],
                          [deploy.TITLES[subject] for subject in deploy.SUBJECTS])
+
+    def test_rum_only_deployment_preserves_the_baseline_dashboards(self):
+        client = DashboardClient([{"id": subject, "displayName": deploy.TITLES[subject]}
+                                  for subject in deploy.SUBJECTS])
+        template = json.loads((MODULE_PATH.parents[1] / "fabric/dashboards/rum.json").read_text())
+        results = deploy.deploy(client, self.arguments(**{"--workspace-name": "demo", "--subjects": "rum"}),
+                                {"rum": template})
+        self.assertEqual([result["subject"] for result in results], ["rum"])
+        self.assertEqual(len(client.mutations), 2)
+        self.assertEqual(client.mutations[0][2]["displayName"], deploy.TITLES["rum"])
+        self.assertIn("new-(synthetic)/updateDefinition", client.mutations[1][1])
 
     def test_missing_database_or_untrusted_endpoint_stops_before_mutation(self):
         client = DashboardClient()

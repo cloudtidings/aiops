@@ -63,10 +63,10 @@ for persistent alert authoring.
 * **Derived deterministically from those numbers:** Apdex (T = 500 ms), SLO and
   health status, monitor and issue badges.
 * **Not available, so not invented:** CPU and memory, hosts beyond the AKS node,
-  users, and log messages. The collector deliberately keeps telemetry minimal,
-  so every log body is `Synthetic request completed` and the apps show the
-  attributes that do exist (service, pod, node, version, scenario, outcome,
-  trace and span IDs). Navigation entries that the real products have but this
+  and users. The AKS shop emits varied synthetic log lines (DEBUG to ERROR) from
+  a fixed catalog, with `event.name`, `error.type` and HTTP attributes; the
+  apps show those plus service, pod, node, version, scenario, outcome, and
+  trace and span IDs. The Container Apps job still sends a single fixed body. Navigation entries that the real products have but this
   data cannot back are visible and show a "Not part of this mock" toast.
 
 ## Run locally

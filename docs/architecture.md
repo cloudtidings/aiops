@@ -9,19 +9,19 @@ browser RUM uses Microsoft-managed ingestion instead of that collector.
 
 ### Optional browser RUM
 
-```mermaid
-flowchart LR
-  browser["Web app<br/>Application Insights JS SDK"] -->|"HTTPS"| ai["Application Insights<br/>managed intake"]
-  ai -->|"Diagnostic export"| hub["Azure Event Hubs<br/>dedicated namespace"]
-  ai -.-> la["Log Analytics workspace"]
-  hub -->|"Native data connection"| eventhouse["Fabric Eventhouse<br/>RUMEnvelopes + RUMEvents"]
-  eventhouse --> consumers["KQL / dashboards"]
-```
+![Synthetic browser RUM through Application Insights, Event Hubs and the AKS workload-identity bridge to Fabric; browser and backend telemetry correlate by trace ID.](assets/rum-architecture.png)
 
-The browser sends to Application Insights, not to the OTLP collector, Event Hubs,
-or Eventhouse. Eventstream is not required. The
-[RUM deployment guide](rum.md) covers the separate SAS requirements, privacy,
-retention, costs, and the Eventhouse connection.
+[Editable RUM diagram](diagrams/rum-architecture.mmd)
+
+The browser sends to Application Insights, not to the backend OTLP collector,
+Event Hubs, or Eventhouse. The RUM bridge reads Event Hubs using workload
+identity and exports to Eventhouse. A native Eventhouse connection is an
+alternative that requires SAS. Eventstream is not required. The
+[RUM deployment guide](rum.md) covers authentication, privacy, retention and costs.
+For a real browser calling a customer backend on AKS, see the
+[real-user reference architecture](rum.md#real-user-reference-architecture);
+the private demo requires an approved external network path, and its
+synthetic-only queries and dashboard require adaptation.
 
 ## Components
 
@@ -37,8 +37,8 @@ retention, costs, and the Eventhouse connection.
 | Other consumers | Power BI, notebooks, Activator, MCP servers, Agent Skills, and the Fabric data agent read the same KQL database. See [Consume the telemetry](consume.md). |
 | Log Analytics | Stores Container Apps platform and collector console diagnostics so the telemetry pipeline can itself be investigated. Application OTLP records go to Fabric. |
 | Application Insights browser SDK and resource | Optional browser page-view and timing telemetry through a Microsoft-managed intake; the workspace-based resource also stores telemetry in Log Analytics. |
-| RUM Event Hubs namespace | Optional dedicated broker for Application Insights diagnostic export and the native Eventhouse data connection. Its SAS policies are separate from the identity-only OTLP broker. |
-| `RUMEnvelopes` / `RUMEvents` | Optional Eventhouse table and KQL function that retain Azure Monitor envelopes and expand their `records` arrays. |
+| RUM Event Hubs namespace | Optional dedicated broker for Application Insights diagnostic export; the RUM bridge reads it using workload identity. A native Eventhouse connection is an alternative requiring SAS. |
+| `RUMBridgeLogs` / `RUMEnvelopes` / `RUMEvents` | Optional bridge and native-connection tables retain Azure Monitor envelopes; `RUMEvents` expands their `records` arrays. |
 
 The Container Apps environment is a managed public-network environment with an
 **internal application ingress**. Other applications in the same environment can
@@ -76,7 +76,7 @@ receiver inside the environment.
 | Fabric service API | Python bootstrap: workspace, Eventhouse, KQL database, and Grafana workspace Viewer grant. | These are Fabric service objects with Fabric permissions. |
 | Kusto data plane | KQL: tables, mappings, policies, materialized views, functions, and database ingestor grants. | These define data storage, query behavior, and data access. |
 | Kubernetes API (optional) | Helm chart: AKS collector, instrumented services, load generator, and network policies. | These are cluster workloads, installed after Terraform creates the cluster. |
-| Browser RUM (optional) | Separate Bicep deployment, browser SDK, diagnostic export, and a native Eventhouse data connection. | The browser SDK does not send OTLP and the documented connection uses SAS. |
+| Browser RUM (optional) | Separate Bicep deployment, browser SDK, diagnostic export, and AKS workload-identity bridge or native Eventhouse connection. | The browser SDK does not send OTLP; the native connection uses SAS. |
 
 Creating Azure resources does not grant access to Fabric data. A capacity ARM
 resource ID is also different from the Fabric capacity UUID used to assign a

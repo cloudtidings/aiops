@@ -1,0 +1,783 @@
+{
+  "schema_version": 75,
+  "title": "Fabric RTI RUM (Synthetic)",
+  "autoRefresh": {
+    "enabled": true,
+    "defaultInterval": "30s",
+    "minInterval": "30s"
+  },
+  "tiles": [
+    {
+      "id": "733109c0-2a95-460a-a770-000000000001",
+      "title": "Synthetic browser RUM",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 0,
+        "y": 0,
+        "width": 24,
+        "height": 3
+      },
+      "visualType": "markdownCard",
+      "markdownText": "**Synthetic AKS browser RUM — not customer traffic.** Browser SDK → Application Insights → Event Hubs → rum-bridge → Fabric. Performance includes web-vitals INP and historical Event Timing approximations; charts can mix both methods. Includes explicit page views, dependency/trace correlation, long-task and frustration heuristics, plus a page-view funnel. Missing or stale data means ingestion is not verified. No identity, replay, heatmaps, mobile telemetry, or customer data. Data freshness is minutes, not seconds.",
+      "visualOptions": {}
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000002",
+      "title": "Page views",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 0,
+        "y": 3,
+        "width": 6,
+        "height": 4
+      },
+      "visualType": "card",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000201"
+      },
+      "visualOptions": {
+        "multiStat__valueColumn": "PageViews",
+        "multiStat__textSize": "large",
+        "colorRulesDisabled": true,
+        "colorRules": []
+      }
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000003",
+      "title": "Synthetic sessions (approx.)",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 6,
+        "y": 3,
+        "width": 6,
+        "height": 4
+      },
+      "visualType": "card",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000202"
+      },
+      "visualOptions": {
+        "multiStat__valueColumn": "Sessions",
+        "multiStat__textSize": "large",
+        "colorRulesDisabled": true,
+        "colorRules": []
+      }
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000004",
+      "title": "JavaScript errors",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 12,
+        "y": 3,
+        "width": 6,
+        "height": 4
+      },
+      "visualType": "card",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000203"
+      },
+      "visualOptions": {
+        "multiStat__valueColumn": "Errors",
+        "multiStat__textSize": "large",
+        "colorRulesDisabled": true,
+        "colorRules": []
+      }
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000005",
+      "title": "Seconds since last browser event",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 18,
+        "y": 3,
+        "width": 6,
+        "height": 4
+      },
+      "visualType": "card",
+      "description": "Blank means no ingested events in this range, not a healthy zero.",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000204"
+      },
+      "visualOptions": {
+        "multiStat__valueColumn": "SecondsSinceLastEvent",
+        "multiStat__textSize": "large",
+        "colorRulesDisabled": true,
+        "colorRules": []
+      }
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000006",
+      "title": "Page views by page",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 0,
+        "y": 7,
+        "width": 12,
+        "height": 8
+      },
+      "visualType": "timechart",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000205"
+      },
+      "visualOptions": {
+        "xColumn": "Window",
+        "yColumns": [
+          "PageViews"
+        ],
+        "seriesColumns": [
+          "PageName"
+        ],
+        "hideLegend": false,
+        "legendLocation": "bottom",
+        "xColumnTitle": "",
+        "yColumnTitle": "",
+        "crossFilterDisabled": false,
+        "drillthroughDisabled": false,
+        "crossFilter": [],
+        "drillthrough": []
+      }
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000007",
+      "title": "Browser performance (ms)",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 12,
+        "y": 7,
+        "width": 12,
+        "height": 8
+      },
+      "visualType": "timechart",
+      "description": "Navigation, FCP, LCP and interaction latency when supported. INP can mix web-vitals with historical Event Timing approximations; missing measurements are not zeros.",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000206"
+      },
+      "visualOptions": {
+        "xColumn": "Window",
+        "yColumns": [
+          "NavigationMs",
+          "FCPMs",
+          "LCPMs",
+          "INPMs"
+        ],
+        "hideLegend": false,
+        "legendLocation": "bottom",
+        "seriesColumns": [],
+        "xColumnTitle": "",
+        "yColumnTitle": "",
+        "crossFilterDisabled": false,
+        "drillthroughDisabled": false,
+        "crossFilter": [],
+        "drillthrough": []
+      }
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000008",
+      "title": "Recent browser dependencies",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 0,
+        "y": 15,
+        "width": 12,
+        "height": 9
+      },
+      "visualType": "table",
+      "description": "TraceId matches the gateway OTEL trace. Errors include intentional simulated backend failures.",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000207"
+      },
+      "visualOptions": {
+        "colorRulesDisabled": true,
+        "colorRules": []
+      }
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000009",
+      "title": "JavaScript error groups",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 12,
+        "y": 15,
+        "width": 12,
+        "height": 9
+      },
+      "visualType": "table",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000208"
+      },
+      "visualOptions": {
+        "colorRulesDisabled": true,
+        "colorRules": []
+      }
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000010",
+      "title": "Recent synthetic sessions",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 0,
+        "y": 24,
+        "width": 24,
+        "height": 9
+      },
+      "visualType": "table",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000209"
+      },
+      "visualOptions": {
+        "colorRulesDisabled": true,
+        "colorRules": []
+      }
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000011",
+      "title": "User journey funnel",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 0,
+        "y": 33,
+        "width": 12,
+        "height": 9
+      },
+      "visualType": "table",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000210"
+      },
+      "visualOptions": {
+        "colorRulesDisabled": true,
+        "colorRules": []
+      },
+      "description": "Synthetic sessions progressing through catalog, checkout and confirmation; page-view based, not business transactions."
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000012",
+      "title": "Browser and device breakdown",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 12,
+        "y": 33,
+        "width": 12,
+        "height": 9
+      },
+      "visualType": "table",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000211"
+      },
+      "visualOptions": {
+        "colorRulesDisabled": true,
+        "colorRules": []
+      },
+      "description": "Browser, OS and device fields inferred by Application Insights for the synthetic browser."
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000013",
+      "title": "Long tasks (ms)",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 0,
+        "y": 42,
+        "width": 12,
+        "height": 9
+      },
+      "visualType": "timechart",
+      "description": "Long-task count and maximum duration from supported PerformanceObserver entries.",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000212"
+      },
+      "visualOptions": {
+        "xColumn": "Window",
+        "yColumns": [
+          "Tasks",
+          "MaxDurationMs"
+        ],
+        "seriesColumns": [],
+        "hideLegend": false,
+        "legendLocation": "bottom",
+        "xColumnTitle": "",
+        "yColumnTitle": "",
+        "crossFilterDisabled": false,
+        "drillthroughDisabled": false,
+        "crossFilter": [],
+        "drillthrough": []
+      }
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000014",
+      "title": "Frustration signals",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 0,
+        "y": 51,
+        "width": 12,
+        "height": 9
+      },
+      "visualType": "table",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000213"
+      },
+      "visualOptions": {
+        "colorRulesDisabled": true,
+        "colorRules": []
+      },
+      "description": "Synthetic rage/dead/error-click heuristic events. These are demo signals, not Datadog's proprietary detection."
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000015",
+      "title": "Feature flag evaluations",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 12,
+        "y": 51,
+        "width": 12,
+        "height": 9
+      },
+      "visualType": "table",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000214"
+      },
+      "visualOptions": {
+        "colorRulesDisabled": true,
+        "colorRules": []
+      },
+      "description": "Fixed synthetic flag and variant only; no customer targeting or identity."
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000016",
+      "title": "Backend logs for browser traces",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 0,
+        "y": 60,
+        "width": 24,
+        "height": 9
+      },
+      "visualType": "table",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000215"
+      },
+      "visualOptions": {
+        "colorRulesDisabled": true,
+        "colorRules": []
+      },
+      "description": "Logs sharing a TraceId with a browser dependency; paste TraceId into the Traces dashboard for the full waterfall."
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000017",
+      "title": "Interaction latency (mixed INP methods)",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 12,
+        "y": 42,
+        "width": 12,
+        "height": 9
+      },
+      "visualType": "timechart",
+      "description": "Session-level web-vitals INP and historical Event Timing maximum approximations are combined; the p98 is across synthetic sessions, not the population INP p75.",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000216"
+      },
+      "visualOptions": {
+        "xColumn": "Window",
+        "yColumns": [
+          "INP_P98Ms",
+          "Samples"
+        ],
+        "seriesColumns": [],
+        "hideLegend": false,
+        "legendLocation": "bottom",
+        "xColumnTitle": "",
+        "yColumnTitle": "",
+        "crossFilterDisabled": false,
+        "drillthroughDisabled": false,
+        "crossFilter": [],
+        "drillthrough": []
+      }
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000018",
+      "title": "Session duration",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 0,
+        "y": 69,
+        "width": 24,
+        "height": 9
+      },
+      "visualType": "timechart",
+      "description": "Synthetic browser-context duration measured when the simulator flushes the session.",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000217"
+      },
+      "visualOptions": {
+        "xColumn": "Window",
+        "yColumns": [
+          "Sessions",
+          "AvgDurationMs",
+          "P95DurationMs"
+        ],
+        "seriesColumns": [],
+        "hideLegend": false,
+        "legendLocation": "bottom",
+        "xColumnTitle": "",
+        "yColumnTitle": "",
+        "crossFilterDisabled": false,
+        "drillthroughDisabled": false,
+        "crossFilter": [],
+        "drillthrough": []
+      }
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000020",
+      "title": "Browser error trend and anomaly baseline",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 0,
+        "y": 78,
+        "width": 12,
+        "height": 9
+      },
+      "visualType": "timechart",
+      "description": "Experimental time-series baseline for synthetic browser exceptions. Low synthetic volume makes anomalies illustrative, not an operational alert.",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000219"
+      },
+      "visualOptions": {
+        "xColumn": "Window",
+        "yColumns": [
+          "Errors",
+          "Baseline"
+        ],
+        "seriesColumns": [],
+        "hideLegend": false,
+        "legendLocation": "bottom",
+        "xColumnTitle": "",
+        "yColumnTitle": "",
+        "crossFilterDisabled": false,
+        "drillthroughDisabled": false,
+        "crossFilter": [],
+        "drillthrough": []
+      }
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000021",
+      "title": "RUM alert candidates",
+      "pageId": "733109c0-2a95-460a-a770-000000000100",
+      "layout": {
+        "x": 12,
+        "y": 78,
+        "width": 12,
+        "height": 9
+      },
+      "visualType": "table",
+      "description": "Reusable freshness and browser-performance threshold candidates. Configure an Activator action and destination separately.",
+      "queryRef": {
+        "kind": "query",
+        "queryId": "733109c0-2a95-460a-a770-000000000220"
+      },
+      "visualOptions": {
+        "colorRulesDisabled": true,
+        "colorRules": []
+      }
+    }
+  ],
+  "baseQueries": [
+    {
+      "id": "733109c0-2a95-460a-a770-000000000300",
+      "queryId": "733109c0-2a95-460a-a770-000000000200",
+      "variableName": "_rum_kpis"
+    }
+  ],
+  "parameters": [
+    {
+      "kind": "duration",
+      "id": "733109c0-2a95-460a-a770-000000000400",
+      "displayName": "Time range",
+      "description": "The RUM table retains seven days.",
+      "beginVariableName": "_startTime",
+      "endVariableName": "_endTime",
+      "defaultValue": {
+        "kind": "dynamic",
+        "count": 1,
+        "unit": "hours"
+      },
+      "showOnPages": {
+        "kind": "all"
+      }
+    }
+  ],
+  "dataSources": [
+    {
+      "id": "733109c0-2a95-460a-a770-000000000500",
+      "kind": "kusto-trident",
+      "name": "observability",
+      "clusterUri": "https://<eventhouse>.kusto.fabric.microsoft.com",
+      "databaseArtifactId": "00000000-0000-0000-0000-000000000000",
+      "database": "00000000-0000-0000-0000-000000000000",
+      "workspace": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "pages": [
+    {
+      "id": "733109c0-2a95-460a-a770-000000000100",
+      "name": "Browser RUM"
+    }
+  ],
+  "queries": [
+    {
+      "id": "733109c0-2a95-460a-a770-000000000200",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime)\n| summarize PageViews=countif(Type == 'AppPageViews'), Sessions=dcountif(SessionId, isnotempty(SessionId)), Errors=countif(Type == 'AppExceptions'), Latest=max(Timestamp)\n| extend SecondsSinceLastEvent=tolong((now() - Latest) / 1s)",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000201",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "_rum_kpis\n| project PageViews",
+      "usedVariables": [
+        "_rum_kpis"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000202",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "_rum_kpis\n| project Sessions",
+      "usedVariables": [
+        "_rum_kpis"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000203",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "_rum_kpis\n| project Errors",
+      "usedVariables": [
+        "_rum_kpis"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000204",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "_rum_kpis\n| project SecondsSinceLastEvent",
+      "usedVariables": [
+        "_rum_kpis"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000205",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime) and Type == 'AppPageViews'\n| summarize PageViews=count() by Window=bin(Timestamp, 5m), PageName\n| order by Window asc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000206",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime) and Type == 'AppEvents' and Name == 'rum.browser.performance'\n| summarize NavigationMs=avg(todouble(Measurements['navigationLoadMs'])), FCPMs=avg(todouble(Measurements['fcpMs'])), LCPMs=avg(todouble(Measurements['lcpMs'])), INPMs=avg(todouble(Measurements['inpMs'])) by Window=bin(Timestamp, 5m)\n| order by Window asc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000207",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime) and Type == 'AppDependencies'\n| project Timestamp, Name, DurationMs, Success, TraceId, SessionId\n| top 50 by Timestamp desc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000208",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime) and Type == 'AppExceptions'\n| summarize Errors=count(), Latest=max(Timestamp) by ErrorType, Message\n| top 10 by Errors desc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000209",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime) and isnotempty(SessionId)\n| summarize Started=min(Timestamp), Events=count(), PageViews=countif(Type == 'AppPageViews'), Errors=countif(Type == 'AppExceptions'), DurationMs=maxif(todouble(Measurements['sessionDurationMs']), Name == 'rum.session.end'), Pages=make_set(PageName, 10) by SessionId\n| top 50 by Started desc\n| project Started, SessionId, Events, PageViews, Errors, DurationMs, Pages",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000210",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "let PageViews=materialize(RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime) and Type == 'AppPageViews' and isnotempty(SessionId)\n| summarize Catalog=minif(Timestamp, PageName == 'catalog'), Checkout=minif(Timestamp, PageName == 'checkout'), Confirmation=minif(Timestamp, PageName == 'confirmation') by SessionId);\nunion\n(PageViews | summarize Sessions=countif(isnotnull(Catalog)) | extend Step='Catalog', Sort=1),\n(PageViews | summarize Sessions=countif(isnotnull(Checkout) and isnotnull(Catalog)) | extend Step='Reached checkout', Sort=2),\n(PageViews | summarize Sessions=countif(isnotnull(Confirmation) and isnotnull(Checkout) and isnotnull(Catalog)) | extend Step='Viewed confirmation', Sort=3)\n| top 10 by Sort asc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000211",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime) and Type == 'AppPageViews'\n| summarize PageViews=count(), Sessions=dcount(SessionId) by Browser=iff(isempty(Browser), 'Unknown', Browser), OperatingSystem=iff(isempty(OperatingSystem), 'Unknown', OperatingSystem), DeviceType=iff(isempty(DeviceType), 'Unknown', DeviceType)\n| top 50 by PageViews desc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000212",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime) and Type == 'AppEvents' and Name == 'rum.browser.long_task'\n| summarize Tasks=sum(todouble(Measurements['count'])), MaxDurationMs=max(todouble(Measurements['maxDurationMs'])) by Window=bin(Timestamp, 5m)\n| order by Window asc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000213",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime) and Type == 'AppEvents' and Name == 'rum.browser.frustration'\n| summarize Events=count(), Sessions=dcount(SessionId), Latest=max(Timestamp) by Signal, ActionId\n| top 50 by Events desc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000214",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime) and Type == 'AppEvents' and Name == 'rum.feature_flag.evaluation'\n| summarize Evaluations=count(), Sessions=dcount(SessionId) by FeatureFlag, Variant\n| top 50 by Evaluations desc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000215",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "let TraceIds=RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime) and Type == 'AppDependencies' and isnotempty(TraceId)\n| distinct TraceId;\nOTELLogs\n| where Timestamp between (_startTime .. _endTime) and TraceID in (TraceIds)\n| extend Service=tostring(ResourceAttributes['service.name'])\n| project Timestamp, Service, SeverityText, Body, TraceID, SpanID\n| top 50 by Timestamp desc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000216",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime) and Type == 'AppEvents' and Name == 'rum.browser.performance'\n| summarize INP_P98Ms=percentile(todouble(Measurements['inpMs']), 98), Samples=countif(isnotnull(Measurements['inpMs'])) by Window=bin(Timestamp, 5m)\n| order by Window asc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000217",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime) and Type == 'AppEvents' and Name == 'rum.session.end'\n| summarize Sessions=count(), AvgDurationMs=avg(todouble(Measurements['sessionDurationMs'])), P95DurationMs=percentile(todouble(Measurements['sessionDurationMs']),95) by Window=bin(Timestamp, 5m)\n| order by Window asc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000219",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "let ErrorSeries=RUMBrowserEvents(7d)\n| where Timestamp between (_startTime .. _endTime)\n| make-series Errors=countif(Type == 'AppExceptions') default=0 on Timestamp from _startTime to _endTime step 5m;\nErrorSeries\n| extend (Anomalies, Score, Baseline)=series_decompose_anomalies(Errors, 1.5, -1, 'linefit')\n| mv-expand Timestamp to typeof(datetime), Errors to typeof(long), Baseline to typeof(real), Score to typeof(real), Anomalies to typeof(real)\n| project Window=Timestamp, Errors, Baseline, AnomalyScore=Score, Anomaly=Anomalies\n| order by Window asc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    },
+    {
+      "id": "733109c0-2a95-460a-a770-000000000220",
+      "dataSource": {
+        "kind": "inline",
+        "dataSourceId": "733109c0-2a95-460a-a770-000000000500"
+      },
+      "text": "RUMAlertCandidates(10m)\n| where ObservedAt between (_startTime .. _endTime)\n| top 10 by Breached desc",
+      "usedVariables": [
+        "_startTime",
+        "_endTime"
+      ]
+    }
+  ],
+  "embeddedApps": []
+}
