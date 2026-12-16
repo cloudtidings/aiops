@@ -11,3 +11,15 @@ az account show --query '{subscription:id,tenant:tenantId}' -o table
 az bicep version
 
 az group create --name "$RESOURCE_GROUP" --location "$LOCATION"
+
+
+export FABRIC_CAPACITY_ID='e2f245ff-616a-4d22-bc1c-65f0a6dd174d'
+export KUSTO_DATABASE='observability'
+
+python3 scripts/bootstrap-fabric.py \
+  --capacity-id "$FABRIC_CAPACITY_ID" \
+  --workspace-name fabric-rti-observability \
+  --eventhouse-name observability \
+  --database-name Observability \
+  --grafana-principal-id "$GRAFANA_PRINCIPAL_ID" \
+  > output/fabric.local.json
