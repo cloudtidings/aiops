@@ -78,6 +78,7 @@ read the KQL database, and the AKS demo running so that data is flowing.
 cd apps
 npm ci
 npm ci --ignore-scripts --prefix rti-oncall/packages/functions
+npm ci --ignore-scripts --prefix migration-advisor/packages/functions
 npm test                      # telemetry, on-call engine and alerting tests
 npm run api                   # read-only API on http://127.0.0.1:8787
 npm run dev:datadog           # http://localhost:5181
@@ -85,6 +86,10 @@ npm run dev:coralogix         # http://localhost:5182
 npm run dev:groundcover       # http://localhost:5183
 npm run dev:rti-oncall        # http://localhost:5184
 ```
+
+The function packages are not npm workspaces; install their dependencies
+separately as shown above to resolve the Fabric SDK imports before building
+or running tests.
 
 The API reads `KUSTO_CLUSTER_URI` and `KUSTO_DATABASE`, or the
 `queryServiceUri` and `databaseName` fields of `output/fabric.local.json` that
