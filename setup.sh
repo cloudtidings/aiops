@@ -15,6 +15,7 @@ az group create --name "$RESOURCE_GROUP" --location "$LOCATION"
 export GRAFANA_PRINCIPAL_ID='77e27995-ad2b-4540-a166-ab64c3c43d67'
 export FABRIC_CAPACITY_ID='e2f245ff-616a-4d22-bc1c-65f0a6dd174d'
 export KUSTO_DATABASE='observability'
+export KUSTO_CLUSTER_URI=https://trd-p07pwwadtd1qdsft3k.z2.kusto.fabric.microsoft.com
 
 python3 scripts/bootstrap-fabric.py \
   --capacity-id "$FABRIC_CAPACITY_ID" \
@@ -23,3 +24,7 @@ python3 scripts/bootstrap-fabric.py \
   --database-name Observability \
   --grafana-principal-id "$GRAFANA_PRINCIPAL_ID" \
   > output/fabric.local.json
+
+
+  az account get-access-token --resource https://api.fabric.microsoft.com --query expiresOn -o tsv
+az account get-access-token --resource https://kusto.kusto.windows.net --query expiresOn -o tsv

@@ -96,6 +96,14 @@ The API reads `KUSTO_CLUSTER_URI` and `KUSTO_DATABASE`, or the
 the bootstrap script writes. In dev the apps poll it every 15 seconds and fall
 back to the bundled snapshot when it is not running.
 
+On Windows, the local API and snapshot exporter launch Azure CLI through
+`cmd.exe` to support the standard `az.cmd` installation. If the API reports an
+Eventhouse query failure, check its terminal for the underlying error and verify
+`az login` with an account that can read the database. Restart the API after
+updating its source. To create the optional fallback snapshot from Eventhouse,
+run `npm run snapshot` from `apps`; without it, both a live-query failure and a
+missing snapshot leave the dashboard without data.
+
 The Coralogix mock's **Alerts > Alert Definitions** page saves rules in the
 browser and evaluates their current signal against the telemetry window. Its
 **Alerts > Incidents** view records alert-generated incidents locally: a

@@ -30,7 +30,11 @@ export async function loadTarget() {
 
 async function token() {
   if (cachedToken && cachedToken.expires > Date.now() + 120_000) return cachedToken.value;
-  const { stdout } = await run('az', ['account', 'get-access-token', '--resource', 'https://kusto.kusto.windows.net', '--output', 'json'], { maxBuffer: 1 << 20 });
+  // Windows installs Azure CLI as az.cmd, which execFile cannot launch directly.
+  const command = process.platform === 'win32'
+    ? [process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'az account get-access-token --resource https://kusto.kusto.windows.net --output json']]
+    : ['az', ['account', 'get-access-token', '--resource', 'https://kusto.kusto.windows.net', '--output', 'json']];
+  const { stdout } = await run(command[0], command[1], { maxBuffer: 1 << 20 });
   const parsed = JSON.parse(stdout);
   cachedToken = { value: parsed.accessToken, expires: Date.parse(parsed.expiresOn.replace(' ', 'T')) || Date.now() + 30 * 60_000 };
   return cachedToken.value;
