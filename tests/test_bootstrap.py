@@ -6,7 +6,9 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import unittest
+from unittest.mock import patch
 import urllib.error
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "scripts/bootstrap-fabric.py"
@@ -88,6 +90,51 @@ def arguments(**overrides):
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_token_uses_resolved_cli_executable(self):
+        executable = r"C:\Program Files\Azure\az.cmd"
+        with patch.object(bootstrap.shutil, "which", return_value=executable), patch.object(
+            bootstrap.subprocess, "run",
+            return_value=subprocess.CompletedProcess([], 0, stdout="test-token\n"),
+        ) as run:
+            self.assertEqual(bootstrap.azure_cli_token(), "test-token")
+        self.assertEqual(run.call_args.args[0], [
+            executable, "account", "get-access-token", "--resource",
+            "https://api.fabric.microsoft.com", "--query", "accessToken", "-o", "tsv",
+        ])
+        self.assertEqual(run.call_args.kwargs, {
+            "check": True, "capture_output": True, "text": True,
+        })
+
+    def test_missing_cli_reports_installation_not_authentication(self):
+        with patch.object(bootstrap.shutil, "which", return_value=None), patch.object(
+            bootstrap.subprocess, "run",
+        ) as run:
+            with self.assertRaisesRegex(bootstrap.FabricError, "Azure CLI was not found on PATH"):
+                bootstrap.azure_cli_token()
+        run.assert_not_called()
+
+    def test_cli_launch_failure_reports_installation_not_authentication(self):
+        with patch.object(bootstrap.shutil, "which", return_value="az"), patch.object(
+            bootstrap.subprocess, "run", side_effect=OSError("private detail"),
+        ):
+            with self.assertRaisesRegex(bootstrap.FabricError, "Cannot start Azure CLI") as caught:
+                bootstrap.azure_cli_token()
+        self.assertNotIn("private detail", str(caught.exception))
+
+    def test_token_failure_provides_safe_resource_specific_diagnostic(self):
+        resource = "https://kusto.kusto.windows.net"
+        error = subprocess.CalledProcessError(
+            1, ["az"], output="private token", stderr="private tenant detail",
+        )
+        with patch.object(bootstrap.shutil, "which", return_value="az"), patch.object(
+            bootstrap.subprocess, "run", side_effect=error,
+        ):
+            with self.assertRaisesRegex(bootstrap.FabricError, "exit code 1") as caught:
+                bootstrap.azure_cli_token(resource)
+        message = str(caught.exception)
+        self.assertIn(f"--resource {resource} --query expiresOn -o tsv", message)
+        self.assertNotIn("private", message)
+
     def client(self, responses):
         opener = QueueOpener(responses)
         return bootstrap.FabricClient(token_provider=lambda: "test-token", opener=opener, sleep=lambda seconds: None), opener

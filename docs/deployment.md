@@ -175,6 +175,22 @@ a revised schema to an existing demo database, review the schema and pass
 `--update-schema`. To target a specific existing dedicated workspace, use
 `--workspace-id <UUID>`.
 
+The bootstrap resolves Azure CLI from `PATH`, including `az.cmd` on Windows.
+If it reports that Azure CLI is missing or cannot start, verify the installation
+and restart the terminal. If the CLI starts but cannot obtain a token, run these
+checks in the same terminal to see the underlying authentication error without
+printing access tokens:
+
+```bash
+az account get-access-token --resource https://api.fabric.microsoft.com --query expiresOn -o tsv
+az account get-access-token --resource https://kusto.kusto.windows.net --query expiresOn -o tsv
+```
+
+Sign in again with `az login --tenant "$AZURE_TENANT_ID"` if required.
+The bootstrap uses the Fabric token for resource management and the Kusto token
+for schema commands. A successful subscription selection alone does not verify
+either token request.
+
 Read the query endpoint and database name from the bootstrap result:
 
 ```bash

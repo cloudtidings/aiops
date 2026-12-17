@@ -12,7 +12,7 @@ az bicep version
 
 az group create --name "$RESOURCE_GROUP" --location "$LOCATION"
 
-
+export GRAFANA_PRINCIPAL_ID='77e27995-ad2b-4540-a166-ab64c3c43d67'
 export FABRIC_CAPACITY_ID='e2f245ff-616a-4d22-bc1c-65f0a6dd174d'
 export KUSTO_DATABASE='observability'
 

@@ -11,6 +11,7 @@ import base64
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -34,14 +35,24 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def azure_cli_token(resource="https://api.fabric.microsoft.com"):
+    executable = shutil.which("az")
+    if not executable:
+        raise FabricError("Azure CLI was not found on PATH. Install Azure CLI and restart the terminal.")
     try:
         result = subprocess.run(
-            ["az", "account", "get-access-token", "--resource",
+            [executable, "account", "get-access-token", "--resource",
              resource, "--query", "accessToken", "-o", "tsv"],
             check=True, capture_output=True, text=True,
         )
-    except (OSError, subprocess.CalledProcessError) as exc:
-        raise FabricError("Cannot obtain an access token. Sign in with Azure CLI in the correct tenant and verify service permissions.") from exc
+    except OSError as exc:
+        raise FabricError("Cannot start Azure CLI. Verify the Azure CLI installation and PATH, then restart the terminal.") from exc
+    except subprocess.CalledProcessError as exc:
+        raise FabricError(
+            f"Azure CLI could not obtain an access token for {resource} (exit code {exc.returncode}). "
+            "Sign in with Azure CLI in the correct tenant and verify service permissions. "
+            f"To see the Azure CLI error without printing a token, run: az account get-access-token "
+            f"--resource {resource} --query expiresOn -o tsv"
+        ) from exc
     token = result.stdout.strip()
     if not token:
         raise FabricError("Azure CLI returned no access token.")
