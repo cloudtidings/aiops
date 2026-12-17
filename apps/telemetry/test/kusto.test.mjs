@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 
 for (const platform of ['win32', 'linux']) {
   test(`Kusto queries obtain an Azure CLI token on ${platform}`, async (t) => {
@@ -14,12 +15,14 @@ for (const platform of ['win32', 'linux']) {
       t.mock.restoreAll();
       syncBuiltinESMExports();
     });
-    const cli = t.mock.fn((file, args, options, callback) => {
-      callback(null, JSON.stringify({
+    const cli = t.mock.fn(async () => ({
+      stdout: JSON.stringify({
         accessToken: 'test-token', expiresOn: '2099-01-01 00:00:00',
-      }), '');
-    });
-    childProcess.execFile = cli;
+      }), stderr: '',
+    }));
+    childProcess.execFile = Object.assign(() => {
+      throw new Error('Expected the promisified Azure CLI launcher.');
+    }, { [promisify.custom]: cli });
     syncBuiltinESMExports();
     const request = t.mock.method(globalThis, 'fetch', async () => ({
       ok: true,
