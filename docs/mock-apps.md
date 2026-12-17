@@ -46,6 +46,7 @@ flowchart LR
 | [`apps/datadog-mock/`](../apps/datadog-mock/) | Log Explorer, APM service catalog and service pages, service map, trace flame graph and waterfall, Metrics Explorer, a dashboard, Monitors, and On-Call (pages, incidents, teams, schedules, escalation policies, analytics, and settings). |
 | [`apps/oncall/`](../apps/oncall/) | Shared, deterministic on-call engine imported as `@oncall`: seeded teams, schedules, routing rules, escalation policies, and monitors; pages derived from seven days of real service health; viewer actions; analytics; the Datadog and Fabric capability matrix; and cross-links between the two apps. |
 | [`apps/rti-oncall/`](../apps/rti-oncall/) | On-call management for Fabric Real-Time Intelligence: the same pages and schedules expressed as Activator rules, Eventhouse tables, and Power Automate paging flows, plus a capability matrix and a side-by-side page comparison. |
+| [`apps/rti-aiops/`](../apps/rti-aiops/) | Standalone Fabric on-call experience with pages, schedules, escalation flows, Activator rules and analytics, without vendor comparison pages or mock-app cross-links. |
 | [`apps/coralogix-mock/`](../apps/coralogix-mock/) | Dark APM service catalog with derived SLO and health, service drill-down, service map, Explore Logs, Explore Tracing, plus local-only alert definitions for metrics, logs, traces and simulated email/Teams/PagerDuty destinations. |
 | [`apps/groundcover-mock/`](../apps/groundcover-mock/) | Workloads, map, Logs, Traces, Metrics, and Dashboards in the light groundcover layout. |
 
@@ -188,6 +189,13 @@ records both, with the item ID, in `rayfin/.deployments.json` (git-ignored):
 ```bash
 grep '"hostingUrl"' */rayfin/.deployments.json     # run from apps/
 ```
+
+If the Fabric item exists but its deployment record has no `hostingUrl`, publish
+the frontend from that app's directory with
+`npx @microsoft/rayfin-cli up staticapp deploy`. This also adds the generated
+hosting origin to `services.auth.allowedRedirectUris` and applies the runtime
+settings. Open the returned hosting URL, not the Fabric item editor URL or a
+hostname copied from another deployment.
 
 Opening that URL in a browser shows a Fabric "Sign in to continue" page. Allow
 popups, select **Sign in**, and sign in with an account that can open the
