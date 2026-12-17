@@ -125,11 +125,17 @@ code flow with PKCE, and no client secret or custom hosted query API. Eventhouse
 permissions still apply to every viewer. The bundled snapshot is a labeled,
 point-in-time fallback, not a live feed.
 
-After the four apps have an existing Fabric deployment, configure live access:
+Deployment is a two-pass process: first deploy all four apps with the Rayfin
+commands below to generate their hosting URLs and ignored
+`rayfin/.deployments.json` files. Then configure live access:
 
 ```bash
 python3 scripts/configure-mock-live.py
 ```
+
+If this reports missing deployment metadata, complete the initial deployment
+for every app first; do not create the metadata files or guess hosting URLs
+manually. Localhost development does not need this script.
 
 The script creates or reuses the **Fabric RTI Mock Telemetry** app registration,
 registers each deployed app's `/auth-redirect.html` SPA callback, and writes public
@@ -146,7 +152,8 @@ does not create secrets, grant database access, or grant tenant-wide consent.
 | `VITE_KUSTO_DATABASE` | The KQL database name. |
 | `VITE_TELEMETRY_MODE=live` | Enable automatic live updates; `snapshot` explicitly opts out. |
 
-Build and deploy the apps after configuring them. Open each app and select
+Build and redeploy all four apps after configuring them so their bundles include
+the public live settings. Open each app and select
 **Connect live data** to sign in and consent if requested. Allow the sign-in popup.
 If tenant policy requires administrator consent, that approval must be completed
 before live queries work. The app silently renews its tokens and refreshes while

@@ -4,6 +4,7 @@
 import argparse
 import json
 from pathlib import Path
+import shutil
 import subprocess
 from urllib.parse import urlsplit
 
@@ -15,8 +16,11 @@ RESOURCE = "https://kusto.kusto.windows.net"
 
 
 def azure(*args):
+    executable = shutil.which("az")
+    if not executable:
+        raise ValueError("Azure CLI was not found on PATH. Install Azure CLI and restart the terminal.")
     result = subprocess.run(
-        ["az", *args, "--output", "json", "--only-show-errors"],
+        [executable, *args, "--output", "json", "--only-show-errors"],
         check=True, capture_output=True, text=True,
     )
     return json.loads(result.stdout) if result.stdout.strip() else None
@@ -41,7 +45,16 @@ def redirect_uris(root, callback_path):
         raise ValueError("The callback must be an absolute path without query or fragment.")
     uris = []
     for app in APPS:
-        deployment = json.loads((root / "apps" / app / "rayfin/.deployments.json").read_text())
+        path = root / "apps" / app / "rayfin/.deployments.json"
+        if not path.is_file():
+            raise ValueError(
+                f"{app} has no Rayfin deployment metadata. Deploy all four apps first: "
+                f"from apps/{app}, run npx @microsoft/rayfin-cli up --workspace-id <workspace-id>. "
+                "Then rerun this script and redeploy to publish the live configuration. "
+                "For localhost development, use npm run api and a dev frontend instead; "
+                "this script is only needed for deployed apps."
+            )
+        deployment = json.loads(path.read_text())
         active = deployment.get("active")
         entry = deployment["deployments"].get(active)
         if entry is None and len(deployment["deployments"]) == 1:
