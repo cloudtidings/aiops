@@ -1,8 +1,0 @@
-{
-  "apiUrl": "https://australiaeast.pbidedicated.windows.net/v1/tenants/0e3a70ba-c59d-43d2-b4d0-91f9cb142532/workspaces/52f07f91-f730-473a-8117-b7bb61ecdcd2/appbackends/6f924092-51a9-40a1-9b59-455f92a0411e/BaaSService/",
-  "publishableKey": "pk-wc31kMW9pUxdTfbZBBbc",
-  "workspaceId": "52f07f91-f730-473a-8117-b7bb61ecdcd2",
-  "itemId": "6f924092-51a9-40a1-9b59-455f92a0411e",
-  "portalUrl": "https://app.fabric.microsoft.com",
-  "tenantId": "0e3a70ba-c59d-43d2-b4d0-91f9cb142532"
-}

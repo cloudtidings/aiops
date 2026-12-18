@@ -40,7 +40,7 @@ test('team membership comes only from saved teams without enrolling shifts or gr
 
 test('validates real members, policies, ownership and handles before writing', () => {
   for (const patch of [
-    { id: 'bad|id' }, { handle: '@oncall' }, { name: ' ' }, { name: 'x'.repeat(81) },
+    { id: 'bad|id' }, { id: 'setup' }, { handle: '@oncall' }, { name: ' ' }, { name: 'x'.repeat(81) },
     { memberIds: ['u-maya'] }, { services: ['unknown'] }, { services: ['checkout', 'checkout'] },
     { escalationPolicyId: 'unknown' },
   ]) assert.throws(() => validateTeam({ ...team(), ...patch }, [userId], [], []));

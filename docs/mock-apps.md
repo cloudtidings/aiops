@@ -270,6 +270,9 @@ describes the existing OpenTelemetry inputs and their limits.
    root. This reuses or creates the secretless SPA registration, registers the
    actual hosting callback, and preserves existing Rayfin settings. It does
    not change other apps, grant data roles, or grant tenant-wide consent.
+   The public live inputs are also written to `.env.production.local`, because
+   Rayfin regenerates `.env.local` during deployment builds. Keep the production
+   file local and rerun configuration when changing the target.
 3. Build from `apps/rti-aiops/packages/frontend` with `npm run build`, then deploy
    static content from `apps/rti-aiops` with
    `npx @microsoft/rayfin-cli up staticapp deploy --skip-build`. Use the existing

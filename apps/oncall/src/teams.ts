@@ -14,8 +14,9 @@ export interface TeamRecord {
 
 export const TEAMS_SCHEMA_KQL = '.create-merge table OnCallTeams (TeamId: string, Name: string, Handle: string, EscalationPolicyId: string, ChatChannel: string, Services: dynamic, MemberIds: dynamic, UpdatedAt: datetime)';
 export const TEAMS_QUERY_KQL = `OnCallTeams
-| extend UpdatedAt = column_ifexists("UpdatedAt", datetime(1900-01-01)),
-    Services = column_ifexists("Services", dynamic([])), MemberIds = column_ifexists("MemberIds", dynamic([]))
+| extend UpdatedAt = coalesce(column_ifexists("UpdatedAt", datetime(null)), datetime(1900-01-01)),
+    Services = coalesce(column_ifexists("Services", dynamic([])), dynamic([])),
+    MemberIds = coalesce(column_ifexists("MemberIds", dynamic([])), dynamic([]))
 | summarize arg_max(UpdatedAt, *) by TeamId
 | project TeamId, Name, Handle, EscalationPolicyId, ChatChannel, Services, MemberIds
 | order by Name asc`;
@@ -44,6 +45,7 @@ export async function loadTeams(client: RosterClient) {
 
 export function validateTeam(team: TeamRecord, userIds: string[], policyIds: string[], existing: TeamRecord[]): void {
   if (!SLUG.test(team.id) || !SLUG.test(team.handle)) throw new Error('Use lowercase IDs and handles starting with a letter, with only letters, numbers and hyphens (at most 63 characters).');
+  if (team.id === 'setup') throw new Error('The team ID setup is reserved for the configuration page.');
   if (!team.name.trim() || team.name.length > 80 || team.chatChannel.length > 100) throw new Error('Provide a team name of at most 80 characters and a chat channel of at most 100 characters.');
   if (team.escalationPolicyId && !policyIds.includes(team.escalationPolicyId)) throw new Error('Choose an existing escalation policy or leave it unconfigured.');
   if (team.memberIds.some((id) => !userIds.includes(id))) throw new Error('Select members from the current real-user roster.');

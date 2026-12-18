@@ -107,6 +107,11 @@ class MockLiveConfigTests(unittest.TestCase):
             self.assertIn("VITE_RAYFIN_API_URL=https://existing.test", values)
             self.assertIn("VITE_ENTRA_CLIENT_ID=public-client", values)
             self.assertIn("VITE_TELEMETRY_MODE=live", values)
+            production_env = env.with_name(".env.production.local")
+            env.write_text("VITE_RAYFIN_API_URL=https://regenerated.test\n")
+            self.assertIn("VITE_ENTRA_CLIENT_ID=public-client", production_env.read_text())
+            self.assertIn("VITE_KUSTO_DATABASE=observability", production_env.read_text())
+            self.assertNotIn("VITE_RAYFIN_API_URL", production_env.read_text())
             self.assertFalse((root / "apps/datadog-mock").exists())
             request = azure.call_args.args
             body = json.loads(request[request.index("--body") + 1])

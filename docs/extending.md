@@ -33,6 +33,7 @@ path rather than introducing a second producer or query identity:
 | `OTELLogs` | `Timestamp`, severity, body, service attributes, and trace/span IDs provide bounded page evidence. Matching trace IDs correlate logs across service boundaries. |
 | `OTELMetrics` | Timestamped scalar metric values, names, types, units, and bounded service dimensions provide supporting page evidence. The UI labels the latest sampled point; it does not treat arbitrary metrics as counters or histogram distributions. |
 | `OnCallRoster` | Signed-in Entra users, independently registered from telemetry. See [real-user roster setup](mock-apps.md#rti-aiops-real-user-roster). |
+| `OnCallTeams` | Persisted team configuration and real roster membership, maintained through **Teams > Set up teams**. This does not deploy flows or assign shifts. |
 
 The overview exposes input counts and the query refresh time. Each page exposes
 bounded trace, log, and metric samples from the loaded 60-minute detail window,
@@ -41,8 +42,9 @@ that window; an empty sample is not a healthy signal. Telemetry queries remain
 read-only, and query failures remain visible rather than becoming successful
 zero-valued results. Snapshot-only operation cannot enable a real-user roster.
 
-The built-in services, thresholds, team templates, and routing remain sample
-configuration. Before adding another workload, update the service/routing
+The built-in services, thresholds, escalation-policy templates, and simulated
+routing remain sample configuration; standalone teams come from `OnCallTeams`.
+Before adding another workload, update the service/routing
 contract and validate its data semantics as described above. Registering a
 person does not enroll them in a team or shift, deploy a paging flow, or make
 the browser-local page timeline an operational audit log.

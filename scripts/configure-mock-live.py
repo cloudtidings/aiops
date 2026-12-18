@@ -129,6 +129,8 @@ def configure(args):
     }
     for name in args.apps:
         update_env(ROOT / "apps" / name / "packages/frontend/.env.local", values)
+        # Rayfin regenerates .env.local during builds; keep production inputs separately.
+        update_env(ROOT / "apps" / name / "packages/frontend/.env.production.local", values)
     print(f"Configured delegated, secretless live telemetry for: {', '.join(args.apps)}.")
     print("Users sign in and consent from each app; this command does not grant tenant-wide consent.")
 
