@@ -93,7 +93,7 @@ export function parseRecipients(text: string): string[] {
   return [...new Set(text.split(/[\s,;]+/).map((part) => part.trim()).filter(Boolean))];
 }
 
-export function validateDraft(draft: RuleDraft, teams: Team[]): DraftErrors {
+export function validateDraft(draft: RuleDraft, teams: Pick<Team, 'id'>[]): DraftErrors {
   const errors: DraftErrors = {};
   const heartbeat = draft.signal === 'no_data';
   if (!draft.name.trim()) errors.name = 'Name the rule so responders recognize the page.';

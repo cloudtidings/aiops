@@ -66,13 +66,13 @@ export function TeamSetup() {
             <Field label="Team ID" htmlFor="ts-id" hint="Stable lowercase ID, such as checkout. It cannot change after creation.">
               <input id="ts-id" className="input" value={form.id} disabled={editing || busy} required maxLength={63} onChange={(event) => update({ id: event.target.value })} />
             </Field>
-            <Field label="Name" htmlFor="ts-name"> className="input" value={form.name} required maxLength={80} onChange={(event) => update({ name: event.target.value })} /></Field>
+            <Field label="Name" htmlFor="ts-name"><input id="ts-name" className="input" value={form.name} disabled={busy} required maxLength={80} onChange={(event) => update({ name: event.target.value })} /></Field>
             <Field label="On-call handle" htmlFor="ts-handle" hint="Without @, for example oncall-checkout.">
-              <input id="ts-handle" className="input" value={form.handle} required maxLength={63} onChange={(event) => update({ handle: event.target.value })} />
+              <input id="ts-handle" className="input" value={form.handle} disabled={busy} required maxLength={63} onChange={(event) => update({ handle: event.target.value })} />
             </Field>
-            <Field label="Chat channel" htmlFor="ts-chat"><input id="ts-chat" className="input" value={form.chatChannel} maxLength={100} onChange={(event) => update({ chatChannel: event.target.value })} /></Field>
+            <Field label="Chat channel" htmlFor="ts-chat"><input id="ts-chat" className="input" value={form.chatChannel} disabled={busy} maxLength={100} onChange={(event) => update({ chatChannel: event.target.value })} /></Field>
             <Field label="Escalation policy" htmlFor="ts-policy" hint="Links a policy template. Saving a team does not deploy a Power Automate flow.">
-              <select id="ts-policy" className="select" value={form.escalationPolicyId} onChange={(event) => update({ escalationPolicyId: event.target.value })}>
+              <select id="ts-policy" className="select" value={form.escalationPolicyId} disabled={busy} onChange={(event) => update({ escalationPolicyId: event.target.value })}>
                 <option value="">Not configured</option>
                 {model.policies.map((policy) => <option key={policy.id} value={policy.id}>{policy.name}</option>)}
               </select>

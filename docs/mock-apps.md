@@ -257,8 +257,8 @@ The [extension guide](extending.md#existing-telemetry-inputs-for-rti-aiops)
 describes the existing OpenTelemetry inputs and their limits.
 
 1. As a database administrator, run [`fabric/oncall.kql`](../fabric/oncall.kql)
-   in the same KQL database configured for the app. It creates or extends only
-   `OnCallRoster`; it does not load fictional people.
+   in the same KQL database configured for the app. It creates or extends
+   `OnCallRoster` and `OnCallTeams`; it does not load fictional records.
 2. Keep the existing public Entra/Kusto settings described above, and provide
    database read access plus **Table Ingestor on `OnCallRoster`** to the intended
    app users or an explicitly approved Entra group. Table Ingestor is sufficient
@@ -314,12 +314,41 @@ OnCallRoster
 | order by Name asc
 ```
 
-An administrator can append a new revision with reviewed team IDs (`checkout`,
-`payments`, `fulfillment`, `platform`) and notification preferences. Membership
-is used for roster display and team targets, not authorization. The shipped
-schedule layers have no real users assigned: configure a real schedule source
-before operational paging; the app does not map real users onto fictional
-rotations or grant them team-admin status.
+Open **Teams > Set up teams** (`#/teams/setup`) to configure real teams:
+
+1. Select **Initialize / upgrade OnCallTeams** to create or extend the table.
+   This explicit operation needs Database User/Admin; it inserts no sample rows.
+2. Provide a stable lowercase team ID, name, on-call handle, optional chat
+   channel, owned services, optional escalation-policy template, and members
+   selected from the real signed-in-user roster.
+3. Select **Save team to Eventhouse**. Saving needs database read access and
+   Table Ingestor on `OnCallTeams`; the app reads the saved record back before
+   reporting success. Select a saved team to edit it; IDs cannot be renamed.
+
+The table stores `TeamId`, `Name`, `Handle`, `EscalationPolicyId`, `ChatChannel`,
+`Services:dynamic`, `MemberIds:dynamic`, and `UpdatedAt:datetime`. Read the latest
+revision with:
+
+```kusto
+OnCallTeams
+| summarize arg_max(UpdatedAt, *) by TeamId
+| project TeamId, Name, Handle, ChatChannel, Services, MemberIds, EscalationPolicyId
+```
+
+In the standalone app, `OnCallTeams.MemberIds` is the canonical membership
+source; the legacy `OnCallRoster.Teams` field is preserved but not used to assign
+memberships. Team configuration refreshes every 30 seconds while visible.
+Missing tables and read/write errors remain explicit; there is no fallback to
+fictional teams. Services may have only one owner, and handles must be unique.
+Saves append revisions with last-save-wins semantics, not transactional
+compare-and-swap; coordinate concurrent edits. Deleting teams is not supported.
+
+Team setup does not deploy flows, assign shifts, change existing alert owners,
+or grant team-admin status. Policy options remain simulation templates; configure
+a real schedule source and operational workflow before paging. Team membership
+and native alert team IDs are display/routing metadata, not authorization.
+The backend accepts validated custom team IDs for native alerts, but does not
+use team metadata to authorize workspace access or publish simulated paging.
 
 This is a trusted-workspace sample, not a row-isolated identity directory.
 Table Ingestors can append rows outside the app too, including other user IDs;

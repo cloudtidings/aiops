@@ -198,7 +198,8 @@ export function TeamDetail({ id }: { id: string }) {
       <CommandBar label="Team commands">
         <Command icon={Plus} label={`Page ${team.name}`} primary onClick={() => setCreating(true)} />
         {policy && <Command icon={Workflow} label="Open escalation flow" href={href(paths.escalation(policy.id))} />}
-        <Command icon={CalendarClock} label="Schedules" href={href(paths.schedule(team.scheduleIds[0]))} />
+        <Command icon={Plus} label="Edit team setup" href={href(paths.teamSetup())} />
+        {team.scheduleIds[0] && <Command icon={CalendarClock} label="Schedules" href={href(paths.schedule(team.scheduleIds[0]))} />}
       </CommandBar>
 
       <div className="grid grid--main">

@@ -42,7 +42,9 @@ export function validateLiveDraft(input: unknown): RuleDraft {
   const recipients = [...(teams?.recipients ?? []), ...(email?.to ?? [])];
   assert(recipients.length <= 40 && recipients.every((value) => typeof value === 'string' && value.length <= 254), 'Use at most 40 valid recipients.');
   assert(recipients.every((value) => !/\.(example|invalid|test)$/i.test(value) && !/@(?:example\.(?:com|org|net)|localhost)$/i.test(value)), 'Replace demo addresses with real recipients before publishing.');
-  const errors = validateDraft(draft, buildSeed(Date.now()).teams);
+  assert(typeof draft.teamId === 'string' && /^[a-z][a-z0-9-]{0,62}$/.test(draft.teamId), 'Choose a valid team ID.');
+  // Team ownership is display metadata, not authorization or an external paging target.
+  const errors = validateDraft(draft, [{ id: draft.teamId }]);
   assert(!Object.keys(errors).length, Object.values(errors).join(' '));
   return draft;
 }
@@ -201,10 +203,10 @@ export class AlertService {
         return { ...result, rule: saved };
       }
     }
-    const team = buildSeed(Date.now()).teams.find((team) => team.id === draft.teamId)!;
+    const teamName = buildSeed(Date.now()).teams.find((team) => team.id === draft.teamId)?.name ?? draft.teamId;
     const monitor = draftToMonitor(draft, request.ruleId, 'fabric-app', Date.now(), previous, request.enabled);
     monitor.authored!.enabled = request.enabled;
-    const exported = reflexDefinition(monitor, result, team.name, { start: request.enabled, placeholderRecipient: '', now: Date.now() });
+    const exported = reflexDefinition(monitor, result, teamName, { start: request.enabled, placeholderRecipient: '', now: Date.now() });
     assert(!exported.rules.some((rule) => rule.placeholder), 'Choose a native action; placeholder actions cannot be published.');
     const entities = exported.entities as Entity[];
     const event = entities.find((entity) => entity.type === 'timeSeriesView-v1' && entity.payload.definition?.type === 'Event')!;

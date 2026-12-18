@@ -90,6 +90,14 @@ test('create retries reuse the persisted item and conflicting IDs are rejected',
   await assert.rejects(service().handle({ ...request, enabled: true }), /running state/);
 });
 
+test('configured team IDs outside the fictional seed can own native alerts', async () => {
+  const { service } = fixture();
+  const created = await service().handle({ operation: 'save', draft: { ...draft(), teamId: 'real-team' }, ruleId: 900_001, enabled: false });
+  assert.equal(created.rule.teamId, 'real-team');
+  assert.equal((await service().handle({ operation: 'list' })).rules[0].teamId, 'real-team');
+  assert.throws(() => validateLiveDraft({ ...draft(), teamId: "team' | drop" }), /valid team ID/);
+});
+
 test('stale revisions and unowned items cannot be modified', async () => {
   const { service, items, calls } = fixture();
   const created = await service().handle({ operation: 'save', draft: draft(), ruleId: 900_001, enabled: false });
