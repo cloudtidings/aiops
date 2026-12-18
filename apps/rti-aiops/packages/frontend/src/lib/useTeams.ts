@@ -1,47 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { getLiveClient, type TelemetryState } from '@telemetry';
-import { loadTeams, teamFromRecord, type TeamRecord } from '@oncall';
+import { useMemo } from 'react';
+import type { TelemetryState } from '@telemetry';
+import { loadTeams, teamFromRecord } from '@oncall';
+import { useDirectory } from './useDirectory';
 
 export function useTeams(telemetry: TelemetryState) {
-  const [records, setRecords] = useState<TeamRecord[]>([]);
-  const [initialized, setInitialized] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [revision, setRevision] = useState(0);
-  const refresh = useCallback(() => setRevision((value) => value + 1), []);
-  const available = telemetry.liveConfigured && telemetry.mode === 'live' && !telemetry.needsConnect;
-  useEffect(() => {
-    setRecords([]);
-    setInitialized(false);
-    if (!available) { setLoading(false); setError(null); return; }
-    const controller = new AbortController();
-    const client = getLiveClient();
-    let pending = false;
-    const load = async () => {
-      if (pending) return;
-      pending = true;
-      setLoading(true);
-      try {
-        const result = await loadTeams({
-          query: (kql) => client.query(kql, controller.signal),
-          command: (kql) => client.command(kql, controller.signal),
-        });
-        if (!controller.signal.aborted) {
-          setRecords(result.records);
-          setInitialized(result.initialized);
-          setError(null);
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) setError(error instanceof Error ? error.message : 'OnCallTeams could not be loaded. Refresh and retry.');
-      } finally {
-        pending = false;
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    };
-    void load();
-    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 30_000);
-    return () => { controller.abort(); window.clearInterval(timer); };
-  }, [available, revision]);
-  const teams = useMemo(() => available ? records.map(teamFromRecord) : [], [available, records]);
-  return { records: available ? records : [], teams, initialized, loading, error, refresh };
+  const directory = useDirectory(telemetry, loadTeams);
+  const teams = useMemo(() => directory.records.map(teamFromRecord), [directory.records]);
+  return { ...directory, teams };
 }

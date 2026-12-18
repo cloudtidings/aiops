@@ -1,5 +1,5 @@
 import { buildSeed } from './seed.ts';
-import type { NotificationRule, OnCallSeed, Team, User } from './types.ts';
+import type { EscalationPolicy, NotificationRule, OnCallSeed, Team, User } from './types.ts';
 
 type Row = Record<string, unknown>;
 const GUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -86,7 +86,7 @@ export async function registerRoster(client: RosterClient, timezone: string): Pr
 }
 
 /** Never infer operational assignments from a fictional person's position in the seed. */
-export function buildRosterSeed(now: number, roster: Roster, teams?: Team[]): OnCallSeed {
+export function buildRosterSeed(now: number, roster: Roster, teams?: Team[], policies?: EscalationPolicy[]): OnCallSeed {
   const seed = buildSeed(now);
   if (!roster.users.some((user) => user.id === roster.currentUserId)) throw new Error('The signed-in user is missing from OnCallRoster.');
   const ids = new Set(roster.users.map((user) => user.id));
@@ -99,7 +99,7 @@ export function buildRosterSeed(now: number, roster: Roster, teams?: Team[]): On
       ...schedule, layers: schedule.layers.map((layer) => ({ ...layer, memberIds: layer.memberIds.filter((id) => ids.has(id)) })),
       overrides: schedule.overrides.filter((override) => ids.has(override.userId)),
     })),
-    policies: seed.policies.map((policy) => ({
+    policies: policies ?? seed.policies.map((policy) => ({
       ...policy, steps: policy.steps.map((step) => ({ ...step, targets: step.targets.filter((target) => target.kind !== 'user' || ids.has(target.id)) })),
     })),
   };

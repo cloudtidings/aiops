@@ -17,6 +17,7 @@ import { ScheduleDetail, SchedulesList } from './views/Schedules';
 import { Settings } from './views/Settings';
 import { TeamDetail, TeamsList } from './views/Teams';
 import { TeamSetup } from './views/TeamSetup';
+import { PolicySetup } from './views/PolicySetup';
 
 const APP_TITLE = 'On-Call · Fabric Real-Time Intelligence';
 
@@ -43,6 +44,8 @@ function useRouteTitle(route: Route): string {
       return lk.schedules.get(route.id)?.name ?? 'Schedule';
     case 'escalations':
       return 'Escalations';
+    case 'policySetup':
+      return 'Escalation policy setup';
     case 'escalation':
       return lk.policies.get(route.id)?.name ?? 'Escalation flow';
     case 'rules':
@@ -88,6 +91,8 @@ function View({ route }: { route: Route }) {
       return <ScheduleDetail key={route.id} id={route.id} />;
     case 'escalations':
       return <EscalationsList />;
+    case 'policySetup':
+      return <PolicySetup key={route.id ?? 'new-policy'} id={route.id} />;
     case 'escalation':
       return <EscalationDetail key={route.id} id={route.id} />;
     case 'rules':

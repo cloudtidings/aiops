@@ -6,26 +6,30 @@ import { EscalationFlow, targetSummary } from '../components/flow';
 import { PageTable, PagingFlowSteps } from '../components/oncall';
 import { AvatarStack, Card, CapabilityList, Command, CommandBar, Crumbs, Disclosure, EmptyState, ViewHeader } from '../components/ui';
 import { flowName } from '../lib/fabric';
-import { useOnCall } from '../lib/oncall';
+import { useData, useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
 
 export function EscalationsList() {
   const { model, lk, now } = useOnCall();
+  const { policyDirectory } = useData();
   return (
     <>
-      <ViewHeader eyebrow="Power Automate flows" title="Escalations">
-        Each escalation policy runs as a Power Automate flow started by an Activator custom action.
+      <ViewHeader eyebrow="OnCallEscalationPolicies table" title="Escalations">
+        Real saved policy configuration and ordered steps. External Power Automate execution is not deployed by this app.
       </ViewHeader>
       <CommandBar label="Escalation commands">
-        <Command icon={Workflow} label={`Open ${model.policies[0].name}`} primary href={href(paths.escalation(model.policies[0].id))} />
+        <Command icon={Plus} label="Create / edit policies" primary href={href(paths.policySetup())} />
       </CommandBar>
+      {policyDirectory.error && <p role="alert" className="field__error">{policyDirectory.error}</p>}
+      {!policyDirectory.loading && !model.policies.length && <p className="muted">{policyDirectory.initialized ? 'No escalation policies have been saved.' : 'The policy table is not initialized. Open policy setup to initialize it.'}</p>}
       <Card flush>
         <div className="table-wrap">
           <table className="table table--cards">
-            <caption className="sr-only">Escalation flows</caption>
+            <caption className="sr-only">Escalation policies</caption>
             <thead>
               <tr>
-                <th scope="col">Flow</th>
+                <th scope="col">Policy</th>
+                <th scope="col">Edit</th>
                 <th scope="col">Team</th>
                 <th scope="col">Steps</th>
                 <th scope="col">Step 1 resolves now to</th>
@@ -41,12 +45,13 @@ export function EscalationsList() {
                 const used = model.pages.filter((page) => page.policyId === policy.id && page.triggeredAt >= now - 7 * 86_400_000).length;
                 return (
                   <tr key={policy.id}>
-                    <td data-label="Flow">
+                    <td data-label="Policy">
                       <a href={href(paths.escalation(policy.id))} className="strong-link">
                         {policy.name}
                       </a>
-                      <span className="cell-sub">Flow "{flowName(team)}"</span>
+                      <span className="cell-sub">Saved configuration; flow execution simulated</span>
                     </td>
+                    <td data-label="Edit"><a href={href(paths.policySetup(policy.id))}>Edit policy</a></td>
                     <td data-label="Team">
                       <a href={href(paths.team(policy.teamId))} className="team-chip">
                         <span className="team-chip__dot" style={{ background: team?.color }} aria-hidden />
@@ -81,8 +86,8 @@ export function EscalationsList() {
           </table>
         </div>
       </Card>
-      <Card title="How escalation works in Fabric" icon={Workflow}>
-        <CapabilityList ids={['escalation', 'assignment', 'repeat', 'ack-timeout']} />
+      <Card title="Policy configuration and execution" icon={Workflow}>
+        <p>Policy records and steps are persisted in Eventhouse. Target resolution and page timelines remain simulations; saving a policy does not create flows, send notifications or change native Activator actions.</p>
       </Card>
     </>
   );
@@ -109,11 +114,12 @@ export function EscalationDetail({ id }: { id: string }) {
   return (
     <>
       <Crumbs items={[{ label: 'Escalations', to: paths.escalations() }, { label: policy.name }]} />
-      <ViewHeader eyebrow={`Power Automate flow · "${flowName(team)}"`} title={policy.name}>
+      <ViewHeader eyebrow="Saved escalation policy · simulated execution" title={policy.name}>
         {policy.steps.length} steps, repeats {policy.repeat} time{policy.repeat === 1 ? '' : 's'}, {policy.resolveAfterExhausted ? 'resolves the page when exhausted' : 'leaves the page open when exhausted'}.
       </ViewHeader>
       <CommandBar label="Escalation commands">
-        <Command icon={Plus} label={`Page ${team?.name ?? 'team'}`} primary onClick={() => setCreating(true)} />
+        <Command icon={Workflow} label="Edit policy" primary href={href(paths.policySetup(policy.id))} />
+        <Command icon={Plus} label={`Page ${team?.name ?? 'team'}`} disabled={!team} onClick={() => setCreating(true)} />
         <Command icon={Users} label="Team" href={href(paths.team(policy.teamId))} />
         <Command icon={CalendarClock} label="Schedules" href={href(paths.schedules())} />
       </CommandBar>

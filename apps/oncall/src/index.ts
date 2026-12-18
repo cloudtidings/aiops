@@ -5,6 +5,7 @@ export { buildRosterSeed, registerRoster, rosterRegistrationKql, rosterUser, ROS
 export type { Roster, RosterClient } from './roster.ts';
 export { loadTeams, parseTeamServices, saveTeam, teamFromRecord, teamRecord, validateTeam, TEAMS_QUERY_KQL, TEAMS_SCHEMA_KQL } from './teams.ts';
 export type { TeamRecord } from './teams.ts';
+export { loadPolicies, policyRecord, savePolicy, validatePolicy, POLICIES_QUERY_KQL, POLICIES_SCHEMA_KQL } from './policies.ts';
 export { onCallAt, scheduleView, shiftAround, shiftsFor } from './schedule.ts';
 export { ruleQuery, routeFor, contextFor } from './routing.ts';
 export { crosses, evaluateMonitors, monitorSeries } from './monitors.ts';

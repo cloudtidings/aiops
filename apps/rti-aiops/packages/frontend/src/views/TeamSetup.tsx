@@ -4,7 +4,7 @@ import { getLiveClient } from '@telemetry';
 import { loadTeams, parseTeamServices, saveTeam, TEAMS_SCHEMA_KQL, type TeamRecord } from '@oncall';
 import { Button, Card, CodeBlock, Crumbs, Disclosure, Field, ViewHeader } from '../components/ui';
 import { useData, useOnCall } from '../lib/oncall';
-import { paths } from '../lib/router';
+import { href, paths } from '../lib/router';
 import { useToast } from '../lib/toast';
 
 const blank = (): TeamRecord => ({ id: '', name: '', handle: '', chatChannel: '', escalationPolicyId: '', services: [], memberIds: [] });
@@ -74,12 +74,14 @@ export function TeamSetup() {
               <input id="ts-handle" className="input" value={form.handle} disabled={busy} required maxLength={63} onChange={(event) => update({ handle: event.target.value })} />
             </Field>
             <Field label="Chat channel" htmlFor="ts-chat"><input id="ts-chat" className="input" value={form.chatChannel} disabled={busy} maxLength={100} onChange={(event) => update({ chatChannel: event.target.value })} /></Field>
-            <Field label="Escalation policy" htmlFor="ts-policy" hint="Links a policy template. Saving a team does not deploy a Power Automate flow.">
+            <Field label="Escalation policy" htmlFor="ts-policy" hint="Links a saved Eventhouse policy. Saving a team does not deploy a Power Automate flow.">
               <select id="ts-policy" className="select" value={form.escalationPolicyId} disabled={busy} onChange={(event) => update({ escalationPolicyId: event.target.value })}>
                 <option value="">Not configured</option>
+                {form.escalationPolicyId && !model.policies.some((policy) => policy.id === form.escalationPolicyId) && <option value={form.escalationPolicyId}>Unavailable policy: {form.escalationPolicyId}</option>}
                 {model.policies.map((policy) => <option key={policy.id} value={policy.id}>{policy.name}</option>)}
               </select>
             </Field>
+            <a href={href(paths.policySetup())}>Create or edit escalation policies</a>
             <Field label="Owned services" htmlFor="ts-services" hint="Editable service.name values, separated by commas or new lines. Clear the list to remove ownership. This does not extend the built-in alert signal catalog.">
               <textarea id="ts-services" className="textarea" rows={3} value={servicesText} disabled={busy} placeholder="checkout, payment, catalog-api" onChange={(event) => setServicesText(event.target.value)} />
             </Field>

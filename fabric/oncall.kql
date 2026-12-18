@@ -3,3 +3,5 @@
 .create-merge table OnCallRoster (UserId: string, Name: string, Email: string, TimeZone: string, Teams: dynamic, Preferences: dynamic, UpdatedAt: datetime)
 
 .create-merge table OnCallTeams (TeamId: string, Name: string, Handle: string, EscalationPolicyId: string, ChatChannel: string, Services: dynamic, MemberIds: dynamic, UpdatedAt: datetime)
+
+.create-merge table OnCallEscalationPolicies (PolicyId: string, Name: string, TeamId: string, Steps: dynamic, Repeat: int, ResolveAfterExhausted: bool, UpdatedAt: datetime)
