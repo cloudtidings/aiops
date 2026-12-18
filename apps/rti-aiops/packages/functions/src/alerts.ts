@@ -19,7 +19,7 @@ function assert(condition: unknown, message: string): asserts condition {
 
 export function appCoordinates(baseUrl: string) {
   const url = new URL(baseUrl);
-  const match = url.pathname.match(/\/workspaces\/([0-9a-f-]{36})\/appbackends\/([0-9a-f-]{36})\/?$/i);
+  const match = url.pathname.match(/\/workspaces\/([0-9a-f-]{36})\/appbackends\/([0-9a-f-]{36})(?:\/BaaSService)?\/?$/i);
   assert(url.protocol === 'https:' && url.hostname.endsWith('.pbidedicated.windows.net') && match, 'The platform app workspace could not be resolved.');
   assert(GUID.test(match[1]) && GUID.test(match[2]), 'Invalid app coordinates.');
   return { workspaceId: match[1], appId: match[2] };

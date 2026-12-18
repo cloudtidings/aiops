@@ -128,6 +128,7 @@ test('does not send credentials to an unexpected operation host', async () => {
 
 test('workspace identity is derived only from the platform context', () => {
   assert.deepEqual(appCoordinates(`https://cluster.pbidedicated.windows.net/v1/workspaces/${workspaceId}/appbackends/${appId}/`), { workspaceId, appId });
+  assert.deepEqual(appCoordinates(`https://cluster.pbidedicated.windows.net/v1/tenants/66666666-6666-4666-8666-666666666666/workspaces/${workspaceId}/appbackends/${appId}/BaaSService/`), { workspaceId, appId });
   assert.throws(() => appCoordinates(`https://untrusted.invalid/v1/workspaces/${workspaceId}/appbackends/${appId}/`));
   assert.throws(() => appCoordinates(`http://cluster.pbidedicated.windows.net/v1/workspaces/${workspaceId}/appbackends/${appId}/`));
 });
