@@ -471,7 +471,8 @@ rotations and escalation remain simulated comparison features, not hidden
 manual deployment steps. Legacy browser-only rules remain labeled **Local
 demo**; **Publish to Fabric** opens them in the builder with the unsupported
 paging action removed and requires real notification recipients. Resetting
-demo rules in Settings never deletes live alerts.
+demo rules in the comparison app's Settings never deletes live alerts. The
+standalone RTI AIOps Settings page has no Demo panel or demo-reset buttons.
 
 For deployment, `services.functions` must be enabled with `auth.type:
 application`; the checked-in Rayfin configuration supplies this. Run the normal
