@@ -1,4 +1,3 @@
-import { SERVICES } from './rules.ts';
 import type { RosterClient } from './roster.ts';
 import type { Team } from './types.ts';
 
@@ -25,6 +24,10 @@ const SLUG = /^[a-z][a-z0-9-]{0,62}$/;
 const text = (value: unknown) => typeof value === 'string';
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(text);
 
+export function parseTeamServices(value: string): string[] {
+  return value.split(/[,\n]/).map((service) => service.trim()).filter(Boolean);
+}
+
 export function teamRecord(row: Record<string, unknown>): TeamRecord {
   if (!text(row.TeamId) || !SLUG.test(row.TeamId) || !text(row.Name) || !row.Name.trim()
     || !text(row.Handle) || !SLUG.test(row.Handle) || !text(row.ChatChannel) || !text(row.EscalationPolicyId)
@@ -49,7 +52,7 @@ export function validateTeam(team: TeamRecord, userIds: string[], policyIds: str
   if (!team.name.trim() || team.name.length > 80 || team.chatChannel.length > 100) throw new Error('Provide a team name of at most 80 characters and a chat channel of at most 100 characters.');
   if (team.escalationPolicyId && !policyIds.includes(team.escalationPolicyId)) throw new Error('Choose an existing escalation policy or leave it unconfigured.');
   if (team.memberIds.some((id) => !userIds.includes(id))) throw new Error('Select members from the current real-user roster.');
-  if (team.services.some((service) => !SERVICES.some((candidate) => candidate === service))) throw new Error('Choose supported workload services.');
+  if (team.services.some((service) => !/^[^\s,;]{1,128}$/.test(service))) throw new Error('Use service names of 1-128 characters without whitespace, commas or semicolons.');
   if (new Set(team.memberIds).size !== team.memberIds.length || new Set(team.services).size !== team.services.length) throw new Error('Members and services must not contain duplicates.');
   if (existing.some((other) => other.id !== team.id && other.handle === team.handle)) throw new Error('Another team already uses this on-call handle.');
   if (existing.some((other) => other.id !== team.id && other.services.some((service) => team.services.includes(service)))) throw new Error('A service can belong to only one team. Remove it from its current owner first.');

@@ -324,6 +324,10 @@ Open **Teams > Set up teams** (`#/teams/setup`) to configure real teams:
 2. Provide a stable lowercase team ID, name, on-call handle, optional chat
    channel, owned services, optional escalation-policy template, and members
    selected from the real signed-in-user roster.
+   **Owned services** is an editable comma/newline-separated list of exact
+   `service.name` values, including custom services (1-128 characters, without
+   whitespace, commas or semicolons). Clear it to remove ownership. This does
+   not expand the built-in service catalog supported by native alert authoring.
 3. Select **Save team to Eventhouse**. Saving needs database read access and
    Table Ingestor on `OnCallTeams`; the app reads the saved record back before
    reporting success. Select a saved team to edit it; IDs cannot be renamed.

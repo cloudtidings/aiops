@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Database, Save, Users } from 'lucide-react';
 import { getLiveClient } from '@telemetry';
-import { loadTeams, saveTeam, SERVICES, TEAMS_SCHEMA_KQL, type TeamRecord } from '@oncall';
+import { loadTeams, parseTeamServices, saveTeam, TEAMS_SCHEMA_KQL, type TeamRecord } from '@oncall';
 import { Button, Card, CodeBlock, Crumbs, Disclosure, Field, ViewHeader } from '../components/ui';
 import { useData, useOnCall } from '../lib/oncall';
 import { paths } from '../lib/router';
@@ -13,6 +13,7 @@ export function TeamSetup() {
   const { model } = useOnCall();
   const { teamDirectory } = useData();
   const [form, setForm] = useState<TeamRecord>(blank);
+  const [servicesText, setServicesText] = useState('');
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,8 +30,10 @@ export function TeamSetup() {
     event.preventDefault();
     void run(async () => {
       if (!editing && teamDirectory.records.some((team) => team.id === form.id)) throw new Error('This team ID already exists. Select it from Saved teams to edit it.');
-      const saved = await saveTeam(getLiveClient(), form, model.users.map((user) => user.id), model.policies.map((policy) => policy.id), !editing);
+      const services = parseTeamServices(servicesText);
+      const saved = await saveTeam(getLiveClient(), { ...form, services }, model.users.map((user) => user.id), model.policies.map((policy) => policy.id), !editing);
       setForm(saved);
+      setServicesText(saved.services.join(', '));
       setEditing(true);
       notify('Team saved in Eventhouse', 'The saved row was read back from OnCallTeams.');
     });
@@ -54,9 +57,9 @@ export function TeamSetup() {
       </Card>
       <div className="grid grid--split">
         <Card title="Saved teams" icon={Users}>
-          <Button disabled={busy} onClick={() => { setForm(blank()); setEditing(false); setError(null); }}>New team</Button>
+          <Button disabled={busy} onClick={() => { setForm(blank()); setServicesText(''); setEditing(false); setError(null); }}>New team</Button>
           <ul className="stack">
-            {teamDirectory.records.map((team) => <li key={team.id}><Button disabled={busy} onClick={() => { setForm(team); setEditing(true); setError(null); }}>{team.name} ({team.id})</Button></li>)}
+            {teamDirectory.records.map((team) => <li key={team.id}><Button disabled={busy} onClick={() => { setForm(team); setServicesText(team.services.join(', ')); setEditing(true); setError(null); }}>{team.name} ({team.id})</Button></li>)}
           </ul>
           {!teamDirectory.loading && !teamDirectory.records.length && <p className="muted">No real teams have been configured yet.</p>}
           <p className="muted small">Saves append profile revisions; the latest UpdatedAt wins. Coordinate concurrent edits. Deleting teams is not part of this page.</p>
@@ -77,9 +80,9 @@ export function TeamSetup() {
                 {model.policies.map((policy) => <option key={policy.id} value={policy.id}>{policy.name}</option>)}
               </select>
             </Field>
-            <fieldset disabled={busy}><legend>Owned services</legend>
-              {SERVICES.map((service) => <label key={service} className="field"><span><input type="checkbox" checked={form.services.includes(service)} onChange={(event) => update({ services: event.target.checked ? [...form.services, service] : form.services.filter((value) => value !== service) })} /> {service}</span></label>)}
-            </fieldset>
+            <Field label="Owned services" htmlFor="ts-services" hint="Editable service.name values, separated by commas or new lines. Clear the list to remove ownership. This does not extend the built-in alert signal catalog.">
+              <textarea id="ts-services" className="textarea" rows={3} value={servicesText} disabled={busy} placeholder="checkout, payment, catalog-api" onChange={(event) => setServicesText(event.target.value)} />
+            </Field>
             <fieldset disabled={busy}><legend>Members from OnCallRoster</legend>
               {model.users.map((user) => <label key={user.id} className="field"><span><input type="checkbox" checked={form.memberIds.includes(user.id)} onChange={(event) => update({ memberIds: event.target.checked ? [...form.memberIds, user.id] : form.memberIds.filter((value) => value !== user.id) })} /> {user.name} ({user.email})</span></label>)}
             </fieldset>

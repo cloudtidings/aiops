@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildRosterSeed, loadTeams, rosterUser, saveTeam, teamFromRecord, teamRecord, validateTeam, type TeamRecord } from '../src/index.ts';
+import { buildRosterSeed, loadTeams, parseTeamServices, rosterUser, saveTeam, teamFromRecord, teamRecord, validateTeam, type TeamRecord } from '../src/index.ts';
 
 const userId = '11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222';
 const team = (): TeamRecord => ({
@@ -41,7 +41,7 @@ test('team membership comes only from saved teams without enrolling shifts or gr
 test('validates real members, policies, ownership and handles before writing', () => {
   for (const patch of [
     { id: 'bad|id' }, { id: 'setup' }, { handle: '@oncall' }, { name: ' ' }, { name: 'x'.repeat(81) },
-    { memberIds: ['u-maya'] }, { services: ['unknown'] }, { services: ['checkout', 'checkout'] },
+    { memberIds: ['u-maya'] }, { services: ['bad service'] }, { services: [''] }, { services: ['checkout', 'checkout'] },
     { escalationPolicyId: 'unknown' },
   ]) assert.throws(() => validateTeam({ ...team(), ...patch }, [userId], [], []));
   assert.throws(() => validateTeam(team(), [userId], [], [{ ...team(), id: 'other', handle: 'other' }]), /only one team/);
@@ -52,7 +52,7 @@ test('validates real members, policies, ownership and handles before writing', (
 test('create and edit append revisions with escaped values and verify exact saved contents', async () => {
   let saved: TeamRecord | null = null;
   const writes: string[] = [];
-  let next = { ...team(), name: 'Team "quoted"\nname' };
+  let next = { ...team(), name: 'Team "quoted"\nname', services: parseTeamServices('checkout,\r\n catalog-api, ') };
   const client = {
     command: async (kql: string) => {
       if (kql.startsWith('.show')) return [{ TableName: 'OnCallTeams' }];
@@ -62,15 +62,19 @@ test('create and edit append revisions with escaped values and verify exact save
     },
     query: async () => saved ? [row(saved)] : [],
   };
-  assert.deepEqual(await saveTeam(client, next, [userId], [], true), next);
+  const created = await saveTeam(client, next, [userId], [], true);
+  assert.deepEqual(created, next);
+  assert.deepEqual(created.services, ['checkout', 'catalog-api']);
   assert.match(writes[0], /Name = "Team \\"quoted\\"\\nname"/);
   assert.match(writes[0], /MemberIds = dynamic\(\[/);
   await assert.rejects(saveTeam(client, next, [userId], [], true), /already exists/);
   assert.equal(writes.length, 1);
-  next = { ...team(), name: 'Updated real team', chatChannel: '#changed', services: ['payment'] };
+  next = { ...team(), name: 'Updated real team', chatChannel: '#changed', services: ['custom-worker'] };
   assert.deepEqual(await saveTeam(client, next, [userId], []), next);
   assert.equal(writes.length, 2);
   assert.match(writes[1], /^\.append OnCallTeams/);
+  next = { ...next, services: parseTeamServices(' ,\n ') };
+  assert.deepEqual((await saveTeam(client, next, [userId], [])).services, []);
 });
 
 test('denied saves and missing read-back never claim team persistence', async () => {

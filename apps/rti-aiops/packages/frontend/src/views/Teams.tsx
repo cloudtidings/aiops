@@ -36,7 +36,7 @@ export function TeamsList() {
   return (
     <>
       <ViewHeader eyebrow="OnCallTeams table" title="Teams">
-        Teams own Activator rules, routing rules in OnCallRouting, schedules and an escalation flow.
+        Real teams, owned services and roster membership loaded from OnCallTeams. Schedule and escalation workflows remain simulations.
       </ViewHeader>
       <CommandBar label="Team commands">
         <Command icon={Plus} label="Set up teams" primary href={href(paths.teamSetup())} />
@@ -80,7 +80,7 @@ export function TeamsList() {
                     </td>
                     <td data-label="Services">
                       <span className="chips">
-                        {team.services.length ? team.services.map((service) => <span key={service} className="chip">{service}</span>) : <span className="muted">Cluster-wide</span>}
+                        {team.services.length ? team.services.map((service) => <span key={service} className="chip">{service}</span>) : <span className="muted">No services assigned</span>}
                       </span>
                     </td>
                     <td data-label="On call now">
@@ -110,7 +110,9 @@ export function TeamsList() {
         </div>
       </Card>
       <Card title="How teams work in Fabric" icon={ShieldCheck}>
-        <CapabilityList ids={['teams', 'access', 'cross-org']} />
+        <p>Team records and selected roster members are saved in Eventhouse. Members are selected explicitly in team setup; this app does not synchronize Microsoft Entra groups.</p>
+        <p>Eventhouse roles control reads and writes. Team membership does not grant data access or team-admin privileges.</p>
+        <CapabilityList ids={['cross-org']} />
       </Card>
       {creating && <NewPageDialog onClose={() => setCreating(false)} />}
     </>
