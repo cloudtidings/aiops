@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AlertService, appCoordinates, validateLiveDraft } from '../dist/rti-oncall/packages/functions/src/alerts.js';
+import { AlertService, appCoordinates, validateLiveDraft } from '../dist/rti-aiops/packages/functions/src/alerts.js';
 import { buildSeed } from '../dist/oncall/src/seed.js';
 
 const workspaceId = '11111111-1111-4111-8111-111111111111';

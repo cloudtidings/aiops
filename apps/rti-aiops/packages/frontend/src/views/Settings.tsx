@@ -41,6 +41,7 @@ export function Settings() {
   const badge = channels ? <SupportBadge support={channels.support} /> : undefined;
   const prefsKql = `OnCallRoster
 | where UserId == '${me.id}'
+| summarize arg_max(UpdatedAt, *) by UserId
 | project Name, Email, TimeZone, Preferences`;
 
   return (

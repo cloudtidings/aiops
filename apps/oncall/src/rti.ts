@@ -341,7 +341,7 @@ function formatThreshold(monitor: Monitor, value: number): string {
 
 /** Eventhouse tables that hold the on-call state when this design runs in production. */
 export const ONCALL_TABLES_KQL = `.create-merge table OnCallTeams (TeamId: string, Name: string, Handle: string, EscalationPolicyId: string, ChatChannel: string)
-.create-merge table OnCallRoster (UserId: string, Name: string, Email: string, TimeZone: string, Teams: dynamic, Preferences: dynamic)
+.create-merge table OnCallRoster (UserId: string, Name: string, Email: string, TimeZone: string, Teams: dynamic, Preferences: dynamic, UpdatedAt: datetime)
 .create-merge table OnCallShifts (ScheduleId: string, Layer: string, UserId: string, StartTime: datetime, EndTime: datetime, Precedence: int)
 .create-merge table OnCallRouting (TeamId: string, RuleOrder: int, Conditions: dynamic, SupportHours: dynamic, Actions: dynamic)
 .create-merge table OnCallPages (PageId: long, Title: string, TeamId: string, Service: string, Urgency: string, MonitorId: long, TriggeredAt: datetime)
@@ -350,7 +350,7 @@ export const ONCALL_TABLES_KQL = `.create-merge table OnCallTeams (TeamId: strin
 export const WHO_IS_ON_CALL_KQL = `OnCallShifts
 | where now() between (StartTime .. EndTime)
 | summarize arg_max(Precedence, UserId) by ScheduleId
-| join kind=leftouter OnCallRoster on UserId
+| join kind=leftouter (OnCallRoster | summarize arg_max(UpdatedAt, *) by UserId) on UserId
 | project ScheduleId, UserId, Name, Email`;
 
 export const ANALYTICS_KQL = `OnCallPageEvents

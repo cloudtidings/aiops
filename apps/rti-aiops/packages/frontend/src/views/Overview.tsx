@@ -79,7 +79,7 @@ function FabricCapabilities() {
 
 export function Overview() {
   const { model, now } = useOnCall();
-  const { refresh, mode } = useData();
+  const { refresh, mode, bundle } = useData();
   const [creating, setCreating] = useState(false);
   const stats = useMemo(() => computeAnalytics(model), [model]);
   const open = model.pages.filter((page) => page.status !== 'resolved');
@@ -104,6 +104,12 @@ export function Overview() {
         <Kpi icon={Timer} label="MTTA, 7 days" value={duration(stats.mttaMs)} hint={`Median across ${stats.acknowledged} acknowledged`} />
         <Kpi icon={Clock} label="MTTR, 7 days" value={duration(stats.mttrMs)} hint={`${stats.pages} pages, ${stats.high} high urgency`} />
       </div>
+
+      {bundle && <Card title="Live workload inputs" subtitle={`Eventhouse · ${bundle.windowMinutes}-minute detail window · refreshed ${bundle.generatedAt}`}>
+        <p>OTELTraces: {bundle.totals.spans.toLocaleString()} spans. OTELLogs: {bundle.totals.logs.toLocaleString()} logs. OTELMetrics: {bundle.totals.metricPoints.toLocaleString()} metric points.</p>
+        <p className="muted small">Error rate, latency, request rate and no-data monitors use server-span history. Logs and scalar metrics provide supporting evidence on each page; they do not silently become new alert signals. Empty inputs and query failures are not healthy signals.</p>
+        <p className="muted small">Profiles come from OnCallRoster. Team and schedule templates require configuration. Page timelines and actions remain simulations; only published Fabric alerts execute externally.</p>
+      </Card>}
 
       <Card title="Active alerts" icon={CircleAlert} subtitle="Triggered and acknowledged pages" actions={<a href={href(paths.pages())}>View all pages</a>} flush>
         <PageTable pages={open} caption="Active alerts" empty="No open alerts" />

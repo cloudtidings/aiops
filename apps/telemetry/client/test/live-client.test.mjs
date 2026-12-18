@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readLiveConfig, telemetryTransport, validateTarget } from '../live-config.ts';
-import { createBrowserQuery, parseKustoRows } from '../kusto-browser.ts';
+import { createBrowserCommand, createBrowserQuery, parseKustoRows } from '../kusto-browser.ts';
 import { createHistoryCache, createRefreshGate, initialRefreshState, liveSuccess, refreshFailure } from '../refresh-state.ts';
 
 const target = { uri: 'https://example.z1.kusto.fabric.microsoft.com', database: 'demo' };
@@ -39,6 +39,22 @@ test('403 and HTTP-200 partial failures never produce a live bundle', async () =
   await assert.rejects(createBrowserQuery(async () => 'test-only', async () => new Response(null, { status: 403 }))('print 1', target), /viewer access/);
   assert.throws(() => parseKustoRows({ ...response, Exceptions: [{}] }), /incomplete/);
   assert.throws(() => parseKustoRows({ Tables: [...response.Tables, { TableName: 'QueryStatus', Columns: [{ ColumnName: 'Severity' }], Rows: [[2]] }] }), /partial/);
+});
+
+test('roster commands use the management endpoint and surface failed writes without retries', async () => {
+  const command = createBrowserCommand(async () => 'test-only', async (url, init) => {
+    assert.equal(url, `${target.uri}/v1/rest/mgmt`);
+    const body = JSON.parse(init.body);
+    assert.equal(body.properties.Options.request_readonly, false);
+    assert.equal(init.credentials, 'omit');
+    return Response.json(response);
+  });
+  assert.deepEqual(await command('.append OnCallRoster <| print count=2', target), [{ count: 2 }]);
+  let calls = 0;
+  const denied = createBrowserCommand(async () => 'test-only', async () => { calls++; return new Response(null, { status: 403 }); });
+  await assert.rejects(denied('.append OnCallRoster <| print count=2', target), /Table Ingestor/);
+  assert.equal(calls, 1);
+  await assert.rejects(createBrowserCommand(async () => 'test-only', async () => Response.json({ ...response, Exceptions: [{}] }))('.append OnCallRoster <| print count=2', target), /incomplete/);
 });
 
 test('repeated 401 stops after one retry and unsafe targets never acquire a token', async () => {

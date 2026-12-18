@@ -248,6 +248,84 @@ and responder behaviour are fictional and simulated. Actions you take in either
 app (acknowledge, reassign, snooze, comment, page) are stored in that browser
 only and can be reset from the app.
 
+### RTI AIOps real-user roster
+
+The standalone [`rti-aiops`](../apps/rti-aiops/) app differs from the comparison
+apps: it requires live Eventhouse sign-in and replaces fictional People with
+actual Entra users. The comparison apps retain their original fictional roster.
+The [extension guide](extending.md#existing-telemetry-inputs-for-rti-aiops)
+describes the existing OpenTelemetry inputs and their limits.
+
+1. As a database administrator, run [`fabric/oncall.kql`](../fabric/oncall.kql)
+   in the same KQL database configured for the app. It creates or extends only
+   `OnCallRoster`; it does not load fictional people.
+2. Keep the existing public Entra/Kusto settings described above, and provide
+   database read access plus **Table Ingestor on `OnCallRoster`** to the intended
+   app users or an explicitly approved Entra group. Table Ingestor is sufficient
+   for appending profile revisions; do not grant database administrator just
+   for registration. Role grants are an administrator decision and are not
+   automatically expanded by the app.
+   To configure just this deployment, run
+   `python scripts/configure-mock-live.py --apps rti-aiops` from the repository
+   root. This reuses or creates the secretless SPA registration, registers the
+   actual hosting callback, and preserves existing Rayfin settings. It does
+   not change other apps, grant data roles, or grant tenant-wide consent.
+3. Build from `apps/rti-aiops/packages/frontend` with `npm run build`, then deploy
+   static content from `apps/rti-aiops` with
+   `npx @microsoft/rayfin-cli up staticapp deploy --skip-build`. Use the existing
+   deployment record. If the item has no deployed Functions (the alert panel
+   reports this explicitly), first run
+   `npm --prefix apps/rti-aiops/packages/functions test` from the repository
+   root, then `npx @microsoft/rayfin-cli up functions deploy` from
+   `apps/rti-aiops`. The standalone Functions entry point is compiled under
+   `dist/rti-aiops/`, not the comparison app's `dist/rti-oncall/` directory.
+4. Open the protected app and select **Connect live data**. This explicitly
+   authorizes the Eventhouse account used for the roster and telemetry.
+   `current_principal_details()` supplies the tenant/object ID, display name,
+   and sign-in address; the app never accepts a fictional persona or a supplied
+   email as proof of identity. Service principals cannot register as people.
+
+Signing in saves a profile revision, then reads it back before showing the app.
+`UserId` is `<tenant-id>:<object-id>`; `UpdatedAt` identifies the latest revision.
+Returning users keep their existing `Teams`, `Preferences`, and `TimeZone`.
+New users have no team/shift assignment, use the browser's time zone, and
+default to immediate email preferences, without inventing phone numbers.
+**Teams > People** lists the registered users, the header shows the current
+user, and Settings shows their persisted profile. The roster refreshes every
+30 seconds while visible. A denied or failed write is an error, not a local
+success or a return to the fictional roster.
+
+Verify persistence in a Fabric KQL queryset:
+
+```kusto
+OnCallRoster
+| summarize arg_max(UpdatedAt, *) by UserId
+| project UserId, Name, Email, TimeZone, Teams, Preferences, UpdatedAt
+| order by Name asc
+```
+
+An administrator can append a new revision with reviewed team IDs (`checkout`,
+`payments`, `fulfillment`, `platform`) and notification preferences. Membership
+is used for roster display and team targets, not authorization. The shipped
+schedule layers have no real users assigned: configure a real schedule source
+before operational paging; the app does not map real users onto fictional
+rotations or grant them team-admin status.
+
+This is a trusted-workspace sample, not a row-isolated identity directory.
+Table Ingestors can append rows outside the app too, including other user IDs;
+do not grant that role to untrusted callers. Introduce a server-validated,
+row-authorized registration service before using the roster as a security
+boundary. Names and sign-in addresses are personal data: obtain the necessary
+organizational approval and set appropriate table access, retention, and
+deletion procedures. Profile revisions are append-only and must always be
+queried with `arg_max`; they are not hard upserts.
+
+Page actions are isolated in browser storage by the current tenant/object ID.
+They still **do not** persist `OnCallPages`/`OnCallPageEvents`, send
+notifications, or control a real Power Automate flow. Invented manual pages and
+simulated human acknowledgments are disabled in this standalone app. Published
+Activator alerts remain the separate execution path described below.
+
 Routes are aligned, and each view links to its counterpart in the other app:
 
 | Datadog mock | `rti-oncall` |

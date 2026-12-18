@@ -22,6 +22,31 @@ producer after proving the complete ingestion and query path in your tenant.
 6. Validate failure behavior as well as successful ingestion before operational
    adoption. Decide acceptable data loss, buffering, retention, and recovery.
 
+## Existing telemetry inputs for RTI AIOps
+
+The standalone [`rti-aiops`](../apps/rti-aiops/) app uses the existing ingestion
+path rather than introducing a second producer or query identity:
+
+| Input | Contract and use |
+| --- | --- |
+| `OTELTraces` | Server spans with `StartTime`, `EndTime`, `SpanStatus`, stable `ResourceAttributes['service.name']`, and W3C trace/span IDs. Seven days of five-minute server-span history drive error-rate, p95-latency, request-rate, and missing-data monitors. |
+| `OTELLogs` | `Timestamp`, severity, body, service attributes, and trace/span IDs provide bounded page evidence. Matching trace IDs correlate logs across service boundaries. |
+| `OTELMetrics` | Timestamped scalar metric values, names, types, units, and bounded service dimensions provide supporting page evidence. The UI labels the latest sampled point; it does not treat arbitrary metrics as counters or histogram distributions. |
+| `OnCallRoster` | Signed-in Entra users, independently registered from telemetry. See [real-user roster setup](mock-apps.md#rti-aiops-real-user-roster). |
+
+The overview exposes input counts and the query refresh time. Each page exposes
+bounded trace, log, and metric samples from the loaded 60-minute detail window,
+including five minutes before the alert. Older alerts may have no detail in
+that window; an empty sample is not a healthy signal. Telemetry queries remain
+read-only, and query failures remain visible rather than becoming successful
+zero-valued results. Snapshot-only operation cannot enable a real-user roster.
+
+The built-in services, thresholds, team templates, and routing remain sample
+configuration. Before adding another workload, update the service/routing
+contract and validate its data semantics as described above. Registering a
+person does not enroll them in a team or shift, deploy a paging flow, or make
+the browser-local page timeline an operational audit log.
+
 ## Add capabilities when the scenario needs them
 
 | Need | Potential next step |

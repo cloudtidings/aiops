@@ -40,15 +40,15 @@ def update_env(path, values):
     path.write_text("\n".join(updated) + "\n")
 
 
-def redirect_uris(root, callback_path):
+def redirect_uris(root, callback_path, apps=APPS):
     if not callback_path.startswith("/") or "?" in callback_path or "#" in callback_path:
         raise ValueError("The callback must be an absolute path without query or fragment.")
     uris = []
-    for app in APPS:
+    for app in apps:
         path = root / "apps" / app / "rayfin/.deployments.json"
         if not path.is_file():
             raise ValueError(
-                f"{app} has no Rayfin deployment metadata. Deploy all four apps first: "
+                f"{app} has no Rayfin deployment metadata. Deploy the selected apps first: "
                 f"from apps/{app}, run npx @microsoft/rayfin-cli up --workspace-id <workspace-id>. "
                 "Then rerun this script and redeploy to publish the live configuration. "
                 "For localhost development, use npm run api and a dev frontend instead; "
@@ -79,7 +79,7 @@ def configure(args):
             or parsed.username or parsed.password or parsed.query or parsed.fragment
             or parsed.port not in (None, 443) or parsed.path not in ("", "/")):
         raise ValueError("Expected a Fabric Eventhouse HTTPS query endpoint.")
-    uris = redirect_uris(ROOT, args.callback_path)
+    uris = redirect_uris(ROOT, args.callback_path, args.apps)
     account = azure("account", "show")
     resources = azure("ad", "sp", "list", "--filter",
                       f"servicePrincipalNames/any(x:x eq '{RESOURCE}')")
@@ -127,9 +127,9 @@ def configure(args):
         "VITE_KUSTO_DATABASE": target["databaseName"],
         "VITE_TELEMETRY_MODE": "live",
     }
-    for name in APPS:
+    for name in args.apps:
         update_env(ROOT / "apps" / name / "packages/frontend/.env.local", values)
-    print("Configured delegated, secretless live telemetry for all four mock apps.")
+    print(f"Configured delegated, secretless live telemetry for: {', '.join(args.apps)}.")
     print("Users sign in and consent from each app; this command does not grant tenant-wide consent.")
 
 
@@ -137,6 +137,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--callback-path", default="/auth-redirect.html",
                         help="MSAL callback page path shared by all four frontends.")
+    parser.add_argument("--apps", nargs="+", choices=(*APPS, "rti-aiops"), default=APPS,
+                        help="Configure only these deployed apps (defaults to the four comparison apps).")
     args = parser.parse_args()
     try:
         configure(args)

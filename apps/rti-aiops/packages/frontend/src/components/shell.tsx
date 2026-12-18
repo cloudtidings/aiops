@@ -157,7 +157,7 @@ function ItemHeader() {
         </span>
         <div>
           <div className="item-head__name">On-Call</div>
-          <div className="item-head__type">Real-Time Intelligence app · Eventhouse, Activator and Power Automate</div>
+          <div className="item-head__type">Live Eventhouse profiles and published Activator alerts · page workflows simulated</div>
         </div>
       </div>
       {onCall && count > 0 && (
@@ -245,7 +245,7 @@ export function Shell({ route, path, children }: { route: Route; path: string; c
           <main id="main" className="view" tabIndex={-1}>
             {children}
           </main>
-          <footer className="app__foot">Unofficial demo. Fictional people; alert data comes from the AKS OpenTelemetry workload in the Fabric Eventhouse. Not a Microsoft product UI.</footer>
+          <footer className="app__foot">Unofficial sample. Real signed-in Entra profiles and AKS OpenTelemetry data; page workflows are simulated. Not a Microsoft product UI.</footer>
         </div>
       </div>
     </div>

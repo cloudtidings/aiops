@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -66,3 +67,50 @@ class MockLiveConfigTests(unittest.TestCase):
         for value in ("https://example.test", "/callback#token", "/callback?token=example"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 configure.redirect_uris(Path("/nonexistent"), value)
+
+    def test_standalone_configuration_only_updates_the_selected_app(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            deployment = root / "apps/rti-aiops/rayfin/.deployments.json"
+            deployment.parent.mkdir(parents=True)
+            deployment.write_text(json.dumps({
+                "active": "demo", "deployments": {"demo": {
+                    "hostingUrl": "https://standalone.webapp.fabricapps.net",
+                }},
+            }))
+            env = root / "apps/rti-aiops/packages/frontend/.env.local"
+            env.parent.mkdir(parents=True)
+            env.write_text("VITE_RAYFIN_API_URL=https://existing.test\n")
+            target = root / "output/fabric.local.json"
+            target.parent.mkdir()
+            target.write_text(json.dumps({
+                "queryServiceUri": "https://demo.z1.kusto.fabric.microsoft.com",
+                "databaseName": "observability",
+            }))
+            responses = [
+                {"tenantId": "test-tenant"},
+                [{"appId": "kusto-resource", "oauth2PermissionScopes": [{
+                    "value": "user_impersonation", "isEnabled": True, "type": "User", "id": "scope",
+                }]}],
+                [{"id": "existing-registration", "appId": "public-client",
+                  "signInAudience": "AzureADMyOrg",
+                  "spa": {"redirectUris": ["https://other.webapp.fabricapps.net/auth-redirect.html"]}}],
+                None,
+            ]
+            with patch.object(configure, "ROOT", root), patch.object(
+                configure, "azure", side_effect=responses,
+            ) as azure:
+                configure.configure(SimpleNamespace(
+                    apps=["rti-aiops"], callback_path="/auth-redirect.html",
+                ))
+            values = env.read_text()
+            self.assertIn("VITE_RAYFIN_API_URL=https://existing.test", values)
+            self.assertIn("VITE_ENTRA_CLIENT_ID=public-client", values)
+            self.assertIn("VITE_TELEMETRY_MODE=live", values)
+            self.assertFalse((root / "apps/datadog-mock").exists())
+            request = azure.call_args.args
+            body = json.loads(request[request.index("--body") + 1])
+            self.assertEqual(body["spa"]["redirectUris"], [
+                "https://other.webapp.fabricapps.net/auth-redirect.html",
+                "https://standalone.webapp.fabricapps.net/auth-redirect.html",
+            ])

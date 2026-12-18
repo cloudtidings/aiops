@@ -32,11 +32,40 @@ import {
   ViewHeader,
 } from '../components/ui';
 import { conditionKql, firingRuleName, flowName, pageTimelineKql, ruleKql, teamRule, utc } from '../lib/fabric';
-import { useOnCall } from '../lib/oncall';
+import { pageEvidence } from '../lib/evidence';
+import { useData, useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
 import { useToast } from '../lib/toast';
 
 type DialogKind = 'reassign' | 'snooze' | 'incident' | 'comment' | null;
+
+function TelemetryEvidence({ page }: { page: Page }) {
+  const { bundle } = useData();
+  if (!bundle) return null;
+  const evidence = pageEvidence(bundle, page);
+  return (
+    <Card title="Workload evidence" subtitle={`OTELTraces, OTELLogs and OTELMetrics · loaded ${bundle.windowMinutes}-minute window`}>
+      <p className="muted small">Bounded samples around this alert, including five minutes before it fired. Logs also correlate across services by trace ID. Missing evidence is not a healthy signal; older alerts can fall outside this window.</p>
+      <Disclosure summary={`Traces (${evidence.traces.length}, at most 5)`}>
+        {evidence.traces.length ? <ul className="stack">{evidence.traces.map((trace) => (
+          <li key={trace.traceId}><strong>{trace.rootService}: {trace.rootName}</strong> · {trace.durationMs.toFixed(1)} ms · {trace.status}<br /><code>{trace.traceId}</code></li>
+        ))}</ul> : <p className="muted">No matching traces in the loaded sample.</p>}
+      </Disclosure>
+      <Disclosure summary={`Logs (${evidence.logs.length}, at most 10)`}>
+        {evidence.logs.length ? <ul className="stack">{evidence.logs.map((log) => (
+          <li key={log.id}><strong>{log.severity} · {log.service}</strong> · {log.ts}<p>{log.body}</p><code>{log.traceId || 'No trace ID'}</code></li>
+        ))}</ul> : <p className="muted">No matching logs in the loaded sample.</p>}
+      </Disclosure>
+      <Disclosure summary={`Metric series (${evidence.metrics.length})`}>
+        {evidence.metrics.length ? <ul className="stack">{evidence.metrics.map((metric) => (
+          <li key={metric.name}><strong>{metric.name}</strong> · {metric.point.value} {metric.unit}<br />
+            <span className="muted small">Latest sampled point: {metric.point.t} · {metric.point.service} · {metric.type}, {metric.aggregation} buckets. Not a complete counter or histogram model.</span>
+          </li>
+        ))}</ul> : <p className="muted">No matching metric points in the loaded sample.</p>}
+      </Disclosure>
+    </Card>
+  );
+}
 
 interface NextInfo {
   tone: 'danger' | 'warning' | 'success' | 'neutral';
@@ -204,11 +233,11 @@ export function PageDetail({ id }: { id: number }) {
   const team = lk.teams.get(page.teamId);
   const ack = () => {
     act({ kind: 'ack', pageId: page.id });
-    notify(`Acknowledged #${page.id}`, 'Written to OnCallPageEvents; the flow stops escalating.');
+    notify(`Acknowledged #${page.id}`, 'Recorded in this browser as your signed-in identity. No external paging flow was changed.');
   };
   const resolve = () => {
     act({ kind: 'resolve', pageId: page.id });
-    notify(`Resolved #${page.id}`, 'Written to OnCallPageEvents; the flow run completes.');
+    notify(`Resolved #${page.id}`, 'Recorded in this browser as your signed-in identity. No external paging flow was changed.');
   };
   const open = page.status !== 'resolved';
   const end = page.resolvedAt ?? Math.max(now, page.triggeredAt);
@@ -252,6 +281,7 @@ export function PageDetail({ id }: { id: number }) {
       </CommandBar>
 
       {page.description && <p className="lede">{page.description}</p>}
+      <p className="muted small">This page timeline is simulated from telemetry and browser-local actions. It does not confirm notification delivery or a running Power Automate flow.</p>
 
       <div className="grid grid--main">
         <div className="stack">
@@ -279,6 +309,7 @@ export function PageDetail({ id }: { id: number }) {
           <Disclosure summary="Timeline as KQL" id="page-kql">
             <CodeBlock code={pageTimelineKql(page.id)} title="KQL queryset · oncall" />
           </Disclosure>
+          <TelemetryEvidence page={page} />
         </div>
         <div className="stack">
           <Card title="Escalation progress" icon={Workflow}>
