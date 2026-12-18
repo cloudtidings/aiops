@@ -93,7 +93,8 @@ export function Overview() {
         Activator alerts, schedules and escalation flows over Eventhouse data. As of {clock(now)} UTC ({mode === 'live' ? 'live' : 'snapshot'}).
       </ViewHeader>
       <CommandBar label="Overview commands" end={<Command icon={RefreshCw} label="Refresh" onClick={refresh} />}>
-        <Command icon={Plus} label="New page" primary onClick={() => setCreating(true)} />
+        <Command icon={Plus} label="New page" primary disabled={!model.teams.length} onClick={() => setCreating(true)} />
+        {!model.teams.length && <Command icon={Users} label="Set up teams" href={href(paths.teamSetup())} />}
         <Command icon={Bell} label="All pages" href={href(paths.pages())} />
         <Command icon={CalendarClock} label="Schedules" href={href(paths.schedules())} />
       </CommandBar>

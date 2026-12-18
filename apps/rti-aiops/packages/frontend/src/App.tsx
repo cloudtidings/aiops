@@ -16,6 +16,7 @@ import { RuleDetail, RulesList } from './views/Rules';
 import { ScheduleDetail, SchedulesList } from './views/Schedules';
 import { Settings } from './views/Settings';
 import { TeamDetail, TeamsList } from './views/Teams';
+import { TeamSetup } from './views/TeamSetup';
 
 const APP_TITLE = 'On-Call · Fabric Real-Time Intelligence';
 
@@ -32,6 +33,8 @@ function useRouteTitle(route: Route): string {
     }
     case 'teams':
       return 'Teams';
+    case 'teamSetup':
+      return 'Team setup';
     case 'team':
       return lk.teams.get(route.id)?.name ?? 'Team';
     case 'schedules':
@@ -75,6 +78,8 @@ function View({ route }: { route: Route }) {
       return <PageDetail key={route.id} id={route.id} />;
     case 'teams':
       return <TeamsList />;
+    case 'teamSetup':
+      return <TeamSetup />;
     case 'team':
       return <TeamDetail key={route.id} id={route.id} />;
     case 'schedules':

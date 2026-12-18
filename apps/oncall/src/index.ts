@@ -3,6 +3,8 @@ export { MINUTE, HOUR, DAY, zoned, inWindow } from './time.ts';
 export { buildSeed } from './seed.ts';
 export { buildRosterSeed, registerRoster, rosterRegistrationKql, rosterUser, ROSTER_PRINCIPAL_KQL, ROSTER_QUERY_KQL } from './roster.ts';
 export type { Roster, RosterClient } from './roster.ts';
+export { loadTeams, saveTeam, teamFromRecord, teamRecord, validateTeam, TEAMS_QUERY_KQL, TEAMS_SCHEMA_KQL } from './teams.ts';
+export type { TeamRecord } from './teams.ts';
 export { onCallAt, scheduleView, shiftAround, shiftsFor } from './schedule.ts';
 export { ruleQuery, routeFor, contextFor } from './routing.ts';
 export { crosses, evaluateMonitors, monitorSeries } from './monitors.ts';

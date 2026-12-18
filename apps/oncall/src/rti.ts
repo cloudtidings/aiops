@@ -340,7 +340,7 @@ function formatThreshold(monitor: Monitor, value: number): string {
 }
 
 /** Eventhouse tables that hold the on-call state when this design runs in production. */
-export const ONCALL_TABLES_KQL = `.create-merge table OnCallTeams (TeamId: string, Name: string, Handle: string, EscalationPolicyId: string, ChatChannel: string)
+export const ONCALL_TABLES_KQL = `.create-merge table OnCallTeams (TeamId: string, Name: string, Handle: string, EscalationPolicyId: string, ChatChannel: string, Services: dynamic, MemberIds: dynamic, UpdatedAt: datetime)
 .create-merge table OnCallRoster (UserId: string, Name: string, Email: string, TimeZone: string, Teams: dynamic, Preferences: dynamic, UpdatedAt: datetime)
 .create-merge table OnCallShifts (ScheduleId: string, Layer: string, UserId: string, StartTime: datetime, EndTime: datetime, Precedence: int)
 .create-merge table OnCallRouting (TeamId: string, RuleOrder: int, Conditions: dynamic, SupportHours: dynamic, Actions: dynamic)

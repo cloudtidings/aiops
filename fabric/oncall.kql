@@ -1,3 +1,5 @@
 // Run once as a database user/admin before enabling the RTI AIOps real-user roster.
 // Additional rows are profile revisions; consumers must select arg_max(UpdatedAt, *) by UserId.
 .create-merge table OnCallRoster (UserId: string, Name: string, Email: string, TimeZone: string, Teams: dynamic, Preferences: dynamic, UpdatedAt: datetime)
+
+.create-merge table OnCallTeams (TeamId: string, Name: string, Handle: string, EscalationPolicyId: string, ChatChannel: string, Services: dynamic, MemberIds: dynamic, UpdatedAt: datetime)

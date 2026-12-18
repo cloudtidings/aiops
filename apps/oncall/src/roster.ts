@@ -1,5 +1,5 @@
 import { buildSeed } from './seed.ts';
-import type { NotificationRule, OnCallSeed, User } from './types.ts';
+import type { NotificationRule, OnCallSeed, Team, User } from './types.ts';
 
 type Row = Record<string, unknown>;
 const GUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -86,14 +86,16 @@ export async function registerRoster(client: RosterClient, timezone: string): Pr
 }
 
 /** Never infer operational assignments from a fictional person's position in the seed. */
-export function buildRosterSeed(now: number, roster: Roster): OnCallSeed {
+export function buildRosterSeed(now: number, roster: Roster, teams?: Team[]): OnCallSeed {
   const seed = buildSeed(now);
   if (!roster.users.some((user) => user.id === roster.currentUserId)) throw new Error('The signed-in user is missing from OnCallRoster.');
   const ids = new Set(roster.users.map((user) => user.id));
   return {
-    ...seed, users: roster.users, currentUserId: roster.currentUserId,
-    teams: seed.teams.map((team) => ({ ...team, memberIds: roster.users.filter((user) => user.teamIds.includes(team.id)).map((user) => user.id), adminIds: [] })),
-    schedules: seed.schedules.map((schedule) => ({
+    ...seed, users: roster.users.map((user) => ({
+      ...user, teamIds: teams ? teams.filter((team) => team.memberIds.includes(user.id)).map((team) => team.id) : user.teamIds,
+    })), currentUserId: roster.currentUserId,
+    teams: teams ?? seed.teams.map((team) => ({ ...team, memberIds: roster.users.filter((user) => user.teamIds.includes(team.id)).map((user) => user.id), adminIds: [] })),
+    schedules: seed.schedules.filter((schedule) => !teams || teams.some((team) => team.id === schedule.teamId)).map((schedule) => ({
       ...schedule, layers: schedule.layers.map((layer) => ({ ...layer, memberIds: layer.memberIds.filter((id) => ids.has(id)) })),
       overrides: schedule.overrides.filter((override) => ids.has(override.userId)),
     })),

@@ -87,7 +87,7 @@ function createBrowserRequest(
         referrerPolicy: 'no-referrer',
       });
       if (response.status === 401 && attempt === 0) continue;
-      if (management && response.status === 403) throw new Error('Roster registration requires Table Ingestor permission on OnCallRoster as well as database read access. Ask your Fabric administrator.');
+      if (management && response.status === 403) throw new Error('Eventhouse management access denied. Profile/team saves require Table Ingestor on OnCallRoster/OnCallTeams plus database read access; table initialization requires Database User/Admin.');
       if (!response.ok) throw new KustoHttpError(response.status);
       return parseKustoRows(await response.json());
     }

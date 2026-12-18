@@ -9,12 +9,16 @@ import { ArtifactCallout, Button, Dialog, Field, Segmented } from './ui';
 export function NewPageDialog({ onClose, teamId }: { onClose: () => void; teamId?: string }) {
   const { model, createPage, lk } = useOnCall();
   const notify = useToast();
-  const [team, setTeam] = useState(teamId ?? model.teams[0].id);
+  const [team, setTeam] = useState(teamId ?? model.teams[0]?.id ?? '');
   const [urgency, setUrgency] = useState<Urgency>('high');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [error, setError] = useState('');
   const submit = () => {
+    if (!lk.teams.has(team)) {
+      setError('Configure and select a real team before creating a page.');
+      return;
+    }
     if (!title.trim()) {
       setError('Add a title so responders know what is wrong.');
       return;

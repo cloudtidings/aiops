@@ -5,6 +5,7 @@ export type Route =
   | { name: 'pages'; q: string }
   | { name: 'page'; id: number }
   | { name: 'teams' }
+  | { name: 'teamSetup' }
   | { name: 'team'; id: string }
   | { name: 'schedules' }
   | { name: 'schedule'; id: string }
@@ -41,6 +42,7 @@ export function parseHash(hash: string): ParsedRoute {
         if (id === undefined) return { name: 'pages', q: params.get('q') ?? '' };
         return numeric !== null ? { name: 'page', id: numeric } : { name: 'notFound', path };
       case 'teams':
+        if (id === 'setup' && sub === undefined) return { name: 'teamSetup' };
         return id ? { name: 'team', id } : { name: 'teams' };
       case 'schedules':
         return id ? { name: 'schedule', id } : { name: 'schedules' };
@@ -75,6 +77,7 @@ export function sectionOf(route: Route): Section | null {
     case 'page':
       return 'pages';
     case 'teams':
+    case 'teamSetup':
     case 'team':
       return 'teams';
     case 'schedules':
@@ -115,6 +118,7 @@ export const paths = {
   pages: (q = '') => `/pages${q ? `?q=${encodeURIComponent(q)}` : ''}`,
   page: (id: number) => `/pages/${id}`,
   teams: () => '/teams',
+  teamSetup: () => '/teams/setup',
   team: (id: string) => `/teams/${encodeURIComponent(id)}`,
   schedules: () => '/schedules',
   schedule: (id: string) => `/schedules/${encodeURIComponent(id)}`,

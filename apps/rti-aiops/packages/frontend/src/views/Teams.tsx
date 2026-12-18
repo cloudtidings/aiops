@@ -39,9 +39,11 @@ export function TeamsList() {
         Teams own Activator rules, routing rules in OnCallRouting, schedules and an escalation flow.
       </ViewHeader>
       <CommandBar label="Team commands">
-        <Command icon={Plus} label="Page a team" primary onClick={() => setCreating(true)} />
+        <Command icon={Plus} label="Set up teams" primary href={href(paths.teamSetup())} />
+        <Command icon={Plus} label="Page a team" disabled={!model.teams.length} onClick={() => setCreating(true)} />
         <Command icon={Workflow} label="Escalation flows" href={href(paths.escalations())} />
       </CommandBar>
+      {!model.teams.length && <p className="muted">No real teams are configured. Open Set up teams to initialize OnCallTeams and create your first team.</p>}
       <Card flush>
         <div className="table-wrap">
           <table className="table table--cards">

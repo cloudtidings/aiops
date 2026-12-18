@@ -146,10 +146,11 @@ function TopBar({ onMenu, menuOpen }: { onMenu: () => void; menuOpen: boolean })
 }
 
 function ItemHeader() {
-  const { onCall } = useData();
+  const { onCall, teamDirectory } = useData();
   const notify = useToast();
   const count = onCall?.actions.length ?? 0;
   return (
+    <>
     <div className="item-head">
       <div className="item-head__id">
         <span className="item-icon" aria-hidden>
@@ -159,6 +160,9 @@ function ItemHeader() {
           <div className="item-head__name">On-Call</div>
           <div className="item-head__type">Live Eventhouse profiles and published Activator alerts · page workflows simulated</div>
         </div>
+        {teamDirectory.error && <p role="alert" className="field__error">Team configuration: {teamDirectory.error} <a href={href(paths.teamSetup())}>Open setup</a></p>}
+        {!teamDirectory.loading && !teamDirectory.error && !teamDirectory.initialized && onCall && <p className="muted">OnCallTeams is not initialized. <a href={href(paths.teamSetup())}>Set up real teams</a>.</p>}
+        </>
       </div>
       {onCall && count > 0 && (
         <button

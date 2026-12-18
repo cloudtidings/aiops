@@ -171,7 +171,8 @@ function ownerOf(service: string, teams: Team[]): string | null {
 }
 
 export function RuleBuilder({ editId, fromId }: { editId?: number; fromId?: number | null }) {
-  const { rules, liveAlerts } = useOnCall();
+  const { model, rules, liveAlerts } = useOnCall();
+  if (!model.teams.length) return <EmptyState title="Set up a team first"><a href={href(paths.teamSetup())}>Configure OnCallTeams</a> before authoring an alert.</EmptyState>;
   if (editId !== undefined && !rules.some((rule) => rule.id === editId)) {
     return <><LiveAlertsConnection /><EmptyState title={liveAlerts.loading ? 'Loading the alert from Fabric' : 'Connect to load this alert'}>
       Sign in and refresh Fabric rules. <a href={href(paths.rules())}>Back to rules</a>
