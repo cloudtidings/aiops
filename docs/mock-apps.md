@@ -258,7 +258,7 @@ describes the existing OpenTelemetry inputs and their limits.
 
 1. As a database administrator, run [`fabric/oncall.kql`](../fabric/oncall.kql)
    in the same KQL database configured for the app. It creates or extends
-   `OnCallRoster` and `OnCallTeams`; it does not load fictional records.
+   `OnCallRoster`, `OnCallTeams` and `OnCallEscalationPolicies`; it does not load fictional records.
 2. Keep the existing public Entra/Kusto settings described above, and provide
    database read access plus **Table Ingestor on `OnCallRoster`** to the intended
    app users or an explicitly approved Entra group. Table Ingestor is sufficient
@@ -322,7 +322,7 @@ Open **Teams > Set up teams** (`#/teams/setup`) to configure real teams:
 1. Select **Initialize / upgrade OnCallTeams** to create or extend the table.
    This explicit operation needs Database User/Admin; it inserts no sample rows.
 2. Provide a stable lowercase team ID, name, on-call handle, optional chat
-   channel, owned services, optional escalation-policy template, and members
+   channel, owned services, an optional saved escalation policy, and members
    selected from the real signed-in-user roster.
    **Owned services** is an editable comma/newline-separated list of exact
    `service.name` values, including custom services (1-128 characters, without
@@ -351,11 +351,49 @@ Saves append revisions with last-save-wins semantics, not transactional
 compare-and-swap; coordinate concurrent edits. Deleting teams is not supported.
 
 Team setup does not deploy flows, assign shifts, change existing alert owners,
-or grant team-admin status. Policy options remain simulation templates; configure
+or grant team-admin status. Policy options come from `OnCallEscalationPolicies`; configure
 a real schedule source and operational workflow before paging. Team membership
 and native alert team IDs are display/routing metadata, not authorization.
 The backend accepts validated custom team IDs for native alerts, but does not
 use team metadata to authorize workspace access or publish simulated paging.
+
+Open **Escalations > Create / edit policies** (`#/escalations/setup`) or follow
+**Create or edit escalation policies** in team setup:
+
+1. Explicitly initialize/upgrade `OnCallEscalationPolicies` (Database User/Admin).
+   No fictional policies are imported. Create a team with no policy first if
+   no real teams exist.
+2. Enter an immutable policy ID, name and owning team. Add, remove and reorder
+   escalation steps. Each step selects current roster people, saved teams or
+   available schedule templates, a positive whole-minute escalation wait, and
+   notify-all or round-robin assignment. Schedule templates still have no
+   assigned shifts; they are not an operational schedule source.
+3. Configure additional repeat cycles (0 runs the steps once) and whether the
+   simulated page resolves after exhaustion. Save and read back the ordered
+   configuration, using database read access plus Table Ingestor on the policy
+   table. Select **Edit policy** in the escalation table to change a saved row.
+4. Select the saved policy in team setup and save that team to link it. Saving
+   a policy does not automatically rewrite team records or other policies.
+
+The policy table stores `PolicyId:string`, `Name:string`, `TeamId:string`,
+`Steps:dynamic`, `Repeat:int`, `ResolveAfterExhausted:bool` and
+`UpdatedAt:datetime`. Each ordered step contains `id`, `escalateAfterMinutes`,
+`assignment` and `targets` (`{kind: "user"|"team"|"schedule", id: "..."}`).
+Read the latest revision with:
+
+```kusto
+OnCallEscalationPolicies
+| summarize arg_max(UpdatedAt, *) by PolicyId
+| project PolicyId, Name, TeamId, Steps, Repeat, ResolveAfterExhausted
+```
+
+Policy reads refresh every 30 seconds while visible. Missing tables, invalid
+rows and read/write errors are explicit, not a fallback to seeded policies.
+IDs cannot be renamed and deletion is not supported. Revisions use the same
+last-save-wins semantics as teams, not transactional compare-and-swap.
+**Persisting policies does not deploy or run Power Automate flows, send
+notifications, assign shifts, or change existing native Activator actions.**
+Policy target resolution and page execution remain simulations.
 
 This is a trusted-workspace sample, not a row-isolated identity directory.
 Table Ingestors can append rows outside the app too, including other user IDs;

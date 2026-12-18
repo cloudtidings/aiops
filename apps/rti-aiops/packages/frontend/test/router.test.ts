@@ -21,3 +21,11 @@ test('team setup is reachable before the generic team-detail route', () => {
   assert.equal(sectionOf(route), 'teams');
   assert.deepEqual(parseHash('#/teams/real-team').route, { name: 'team', id: 'real-team' });
 });
+
+test('policy setup and direct editing resolve before generic escalation details', () => {
+  assert.deepEqual(parseHash(`#${paths.policySetup()}`).route, { name: 'policySetup', id: null });
+  const { route } = parseHash(`#${paths.policySetup('real-policy')}`);
+  assert.deepEqual(route, { name: 'policySetup', id: 'real-policy' });
+  assert.equal(sectionOf(route), 'escalations');
+  assert.deepEqual(parseHash('#/escalations/real-policy').route, { name: 'escalation', id: 'real-policy' });
+});

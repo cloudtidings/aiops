@@ -5,7 +5,6 @@ import { NewPageDialog } from '../components/dialogs';
 import { EscalationFlow, targetSummary } from '../components/flow';
 import { PageTable, PagingFlowSteps } from '../components/oncall';
 import { AvatarStack, Card, CapabilityList, Command, CommandBar, Crumbs, Disclosure, EmptyState, ViewHeader } from '../components/ui';
-import { flowName } from '../lib/fabric';
 import { useData, useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
 
@@ -21,7 +20,7 @@ export function EscalationsList() {
         <Command icon={Plus} label="Create / edit policies" primary href={href(paths.policySetup())} />
       </CommandBar>
       {policyDirectory.error && <p role="alert" className="field__error">{policyDirectory.error}</p>}
-      {!policyDirectory.loading && !model.policies.length && <p className="muted">{policyDirectory.initialized ? 'No escalation policies have been saved.' : 'The policy table is not initialized. Open policy setup to initialize it.'}</p>}
+      {!policyDirectory.loading && !policyDirectory.error && !model.policies.length && <p className="muted">{policyDirectory.initialized ? 'No escalation policies have been saved.' : 'The policy table is not initialized. Open policy setup to initialize it.'}</p>}
       <Card flush>
         <div className="table-wrap">
           <table className="table table--cards">
@@ -32,7 +31,7 @@ export function EscalationsList() {
                 <th scope="col">Edit</th>
                 <th scope="col">Team</th>
                 <th scope="col">Steps</th>
-                <th scope="col">Step 1 resolves now to</th>
+                <th scope="col">Preview: step 1 targets</th>
                 <th scope="col" className="num">
                   Pages, 7 days
                 </th>
@@ -125,7 +124,7 @@ export function EscalationDetail({ id }: { id: string }) {
       </CommandBar>
 
       <div className="grid grid--main">
-        <Card title="Flow" icon={Workflow} subtitle={live ? `Highlighting the live run for page #${live.id}` : 'Targets resolved at the current time'}>
+        <Card title="Simulated escalation" icon={Workflow} subtitle={live ? `Highlighting the simulated run for page #${live.id}` : 'Preview targets resolved at the current time'}>
           <EscalationFlow policy={policy} lk={lk} now={now} currentStep={live?.currentStep} pageId={live?.id ?? 0} />
         </Card>
         <div className="stack">
@@ -144,7 +143,7 @@ export function EscalationDetail({ id }: { id: string }) {
               {!pages.length && <li className="muted">No pages yet</li>}
             </ul>
           </Card>
-          <Card title="How this is built" icon={Workflow}>
+          <Card title="Proposed external execution (not deployed)" icon={Workflow}>
             <CapabilityList ids={['escalation', 'assignment', 'repeat', 'ack-timeout']} />
             <Disclosure summary="The paging flow, step by step" icon={Workflow}>
               <PagingFlowSteps />
@@ -153,8 +152,8 @@ export function EscalationDetail({ id }: { id: string }) {
         </div>
       </div>
       {live && (
-        <Card title="Live run" icon={CircleAlert} flush>
-          <PageTable pages={[live]} caption="Live run" />
+        <Card title="Simulated run" icon={CircleAlert} flush>
+          <PageTable pages={[live]} caption="Simulated run" />
         </Card>
       )}
       {creating && <NewPageDialog teamId={policy.teamId} onClose={() => setCreating(false)} />}

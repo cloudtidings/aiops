@@ -13,10 +13,9 @@ const slug = (value: unknown): value is string => typeof value === 'string' && S
 type PolicyTargets = Pick<OnCallSeed, 'users' | 'teams' | 'schedules'>;
 
 function targetRecord(value: unknown): TargetRef {
-  if (!object(value) || !['user', 'team', 'schedule'].includes(String(value.kind)) || typeof value.id !== 'string' || !value.id.trim()) {
+  if (!object(value) || (value.kind !== 'user' && value.kind !== 'team' && value.kind !== 'schedule') || typeof value.id !== 'string' || !value.id.trim()) {
     throw new Error('Each escalation target must identify a person, team or schedule.');
   }
-  if (value.kind !== 'user' && value.kind !== 'team' && value.kind !== 'schedule') throw new Error('Choose a supported escalation target.');
   return { kind: value.kind, id: value.id };
 }
 

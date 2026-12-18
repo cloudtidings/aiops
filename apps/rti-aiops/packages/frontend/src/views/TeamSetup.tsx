@@ -11,7 +11,7 @@ const blank = (): TeamRecord => ({ id: '', name: '', handle: '', chatChannel: ''
 
 export function TeamSetup() {
   const { model } = useOnCall();
-  const { teamDirectory } = useData();
+  const { teamDirectory, policyDirectory } = useData();
   const [form, setForm] = useState<TeamRecord>(blank);
   const [servicesText, setServicesText] = useState('');
   const [editing, setEditing] = useState(false);
@@ -82,6 +82,7 @@ export function TeamSetup() {
               </select>
             </Field>
             <a href={href(paths.policySetup())}>Create or edit escalation policies</a>
+            {!policyDirectory.loading && !policyDirectory.initialized && !policyDirectory.error && <p className="muted small">The policy table is not initialized. You can save the team with no policy and configure one next.</p>}
             <Field label="Owned services" htmlFor="ts-services" hint="Editable service.name values, separated by commas or new lines. Clear the list to remove ownership. This does not extend the built-in alert signal catalog.">
               <textarea id="ts-services" className="textarea" rows={3} value={servicesText} disabled={busy} placeholder="checkout, payment, catalog-api" onChange={(event) => setServicesText(event.target.value)} />
             </Field>
