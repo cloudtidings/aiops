@@ -281,7 +281,9 @@ describes the existing OpenTelemetry inputs and their limits.
    `dist/rti-aiops/`, not the comparison app's `dist/rti-oncall/` directory.
    The standalone backend uses Functions SDK 2.1.0 with CLI 2.1.0. CLI 2.x writes
    runtime metadata that the older 1.36.2 worker cannot read; upgrade and restore
-   the standalone Functions package before deploying it with CLI 2.x.
+   the standalone Functions package before deploying it with CLI 2.x. Keep its
+   checked-in `host.json`: CLI 2.x requires this Azure Functions host
+   configuration before it will publish the backend.
 4. Open the protected app and select **Connect live data**. This explicitly
    authorizes the Eventhouse account used for the roster and telemetry.
    `current_principal_details()` supplies the tenant/object ID, display name,
