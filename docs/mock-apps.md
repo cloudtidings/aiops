@@ -276,11 +276,12 @@ describes the existing OpenTelemetry inputs and their limits.
    deployment record. If the item has no deployed Functions (the alert panel
    reports this explicitly), first run
    `npm --prefix apps/rti-aiops/packages/functions test` from the repository
-   root, then `npx @microsoft/rayfin-cli@1.36.2 up functions deploy` from
+   root, then `npx @microsoft/rayfin-cli@2.1.0 up functions deploy` from
    `apps/rti-aiops`. The standalone Functions entry point is compiled under
    `dist/rti-aiops/`, not the comparison app's `dist/rti-oncall/` directory.
-   Use the CLI matching the installed Functions SDK: CLI 2.x writes runtime
-   metadata that the 1.36.2 worker cannot read.
+   The standalone backend uses Functions SDK 2.1.0 with CLI 2.1.0. CLI 2.x writes
+   runtime metadata that the older 1.36.2 worker cannot read; upgrade and restore
+   the standalone Functions package before deploying it with CLI 2.x.
 4. Open the protected app and select **Connect live data**. This explicitly
    authorizes the Eventhouse account used for the roster and telemetry.
    `current_principal_details()` supplies the tenant/object ID, display name,
