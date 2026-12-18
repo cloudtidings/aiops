@@ -8,6 +8,7 @@ export type Route =
   | { name: 'teamSetup' }
   | { name: 'team'; id: string }
   | { name: 'schedules' }
+  | { name: 'scheduleSetup'; id: string | null }
   | { name: 'schedule'; id: string }
   | { name: 'escalations' }
   | { name: 'policySetup'; id: string | null }
@@ -46,6 +47,7 @@ export function parseHash(hash: string): ParsedRoute {
         if (id === 'setup' && sub === undefined) return { name: 'teamSetup' };
         return id ? { name: 'team', id } : { name: 'teams' };
       case 'schedules':
+        if (id === 'setup' && sub === undefined) return { name: 'scheduleSetup', id: params.get('schedule') || null };
         return id ? { name: 'schedule', id } : { name: 'schedules' };
       case 'escalations':
         if (id === 'setup' && sub === undefined) return { name: 'policySetup', id: params.get('policy') || null };
@@ -83,6 +85,7 @@ export function sectionOf(route: Route): Section | null {
     case 'team':
       return 'teams';
     case 'schedules':
+    case 'scheduleSetup':
     case 'schedule':
       return 'schedules';
     case 'escalations':
@@ -124,6 +127,7 @@ export const paths = {
   teamSetup: () => '/teams/setup',
   team: (id: string) => `/teams/${encodeURIComponent(id)}`,
   schedules: () => '/schedules',
+  scheduleSetup: (id?: string) => `/schedules/setup${id ? `?schedule=${encodeURIComponent(id)}` : ''}`,
   schedule: (id: string) => `/schedules/${encodeURIComponent(id)}`,
   escalations: () => '/escalations',
   policySetup: (id?: string) => `/escalations/setup${id ? `?policy=${encodeURIComponent(id)}` : ''}`,

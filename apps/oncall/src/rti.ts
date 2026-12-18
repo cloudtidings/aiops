@@ -343,6 +343,7 @@ function formatThreshold(monitor: Monitor, value: number): string {
 export const ONCALL_TABLES_KQL = `.create-merge table OnCallTeams (TeamId: string, Name: string, Handle: string, EscalationPolicyId: string, ChatChannel: string, Services: dynamic, MemberIds: dynamic, UpdatedAt: datetime)
 .create-merge table OnCallRoster (UserId: string, Name: string, Email: string, TimeZone: string, Teams: dynamic, Preferences: dynamic, UpdatedAt: datetime)
 .create-merge table OnCallEscalationPolicies (PolicyId: string, Name: string, TeamId: string, Steps: dynamic, Repeat: int, ResolveAfterExhausted: bool, UpdatedAt: datetime)
+.create-merge table OnCallSchedules (ScheduleId: string, Name: string, TeamId: string, TimeZone: string, Layers: dynamic, Overrides: dynamic, UpdatedAt: datetime)
 .create-merge table OnCallShifts (ScheduleId: string, Layer: string, UserId: string, StartTime: datetime, EndTime: datetime, Precedence: int)
 .create-merge table OnCallRouting (TeamId: string, RuleOrder: int, Conditions: dynamic, SupportHours: dynamic, Actions: dynamic)
 .create-merge table OnCallPages (PageId: long, Title: string, TeamId: string, Service: string, Urgency: string, MonitorId: long, TriggeredAt: datetime)

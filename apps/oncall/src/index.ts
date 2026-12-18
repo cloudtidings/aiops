@@ -7,6 +7,7 @@ export { loadTeams, parseTeamServices, saveTeam, teamFromRecord, teamRecord, val
 export type { TeamRecord } from './teams.ts';
 export { loadPolicies, policyRecord, savePolicy, validatePolicy, POLICIES_QUERY_KQL, POLICIES_SCHEMA_KQL } from './policies.ts';
 export { onCallAt, scheduleView, shiftAround, shiftsFor } from './schedule.ts';
+export { loadSchedules, saveSchedule, scheduleRecord, validateSchedule, SCHEDULES_QUERY_KQL, SCHEDULES_SCHEMA_KQL } from './schedule-directory.ts';
 export { ruleQuery, routeFor, contextFor } from './routing.ts';
 export { crosses, evaluateMonitors, monitorSeries } from './monitors.ts';
 export type { History, HistoryPoint } from './monitors.ts';

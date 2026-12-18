@@ -42,7 +42,7 @@ function PolicyEditor({ initial }: { initial?: EscalationPolicy }) {
   const targets: { target: TargetRef; label: string }[] = [
     ...model.users.map((user) => ({ target: { kind: 'user' as const, id: user.id }, label: `${user.name} (${user.email})` })),
     ...model.teams.map((team) => ({ target: { kind: 'team' as const, id: team.id }, label: `Team: ${team.name}` })),
-    ...model.schedules.map((schedule) => ({ target: { kind: 'schedule' as const, id: schedule.id }, label: `Schedule template: ${schedule.name} (no assigned shifts)` })),
+    ...model.schedules.map((schedule) => ({ target: { kind: 'schedule' as const, id: schedule.id }, label: `Saved schedule: ${schedule.name}` })),
   ];
   const run = async (operation: () => Promise<void>) => {
     setBusy(true);
@@ -107,7 +107,8 @@ function PolicyEditor({ initial }: { initial?: EscalationPolicy }) {
           </Field>
           <label><input type="checkbox" checked={form.resolveAfterExhausted} disabled={busy} onChange={(event) => update({ resolveAfterExhausted: event.target.checked })} /> Resolve when all steps and repeats are exhausted (simulation behavior)</label>
           <h3>Ordered escalation steps</h3>
-          <p className="muted small">Each step starts immediately when reached, then waits before escalating. Schedule options are unassigned templates, not an operational schedule source.</p>
+          <p className="muted small">Each step starts immediately when reached, then waits before escalating. Schedule targets use saved OnCallSchedules definitions and explicit assignments; external policy execution remains simulated.</p>
+          <a href={href(paths.scheduleSetup())}>Create or edit schedule targets</a>
           {form.steps.map((step, index) => <fieldset key={step.id} disabled={busy} className="stack">
             <legend>Step {index + 1}</legend>
             <div className="flex">

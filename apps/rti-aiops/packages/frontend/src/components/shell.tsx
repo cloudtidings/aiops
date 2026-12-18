@@ -146,7 +146,7 @@ function TopBar({ onMenu, menuOpen }: { onMenu: () => void; menuOpen: boolean })
 }
 
 function ItemHeader() {
-  const { onCall, teamDirectory, policyDirectory } = useData();
+  const { onCall, teamDirectory, policyDirectory, scheduleDirectory } = useData();
   const notify = useToast();
   const count = onCall?.actions.length ?? 0;
   return (
@@ -177,6 +177,7 @@ function ItemHeader() {
     </div>
     {teamDirectory.error && <p role="alert" className="field__error">Team configuration: {teamDirectory.error} <a href={href(paths.teamSetup())}>Open setup</a></p>}
     {policyDirectory.error && <p role="alert" className="field__error">Escalation policy configuration: {policyDirectory.error} <a href={href(paths.policySetup())}>Open policy setup</a></p>}
+    {scheduleDirectory.error && <p role="alert" className="field__error">Schedule configuration: {scheduleDirectory.error} <a href={href(paths.scheduleSetup())}>Open schedule setup</a></p>}
     {!teamDirectory.loading && !teamDirectory.error && !teamDirectory.initialized && onCall && <p className="muted">OnCallTeams is not initialized. <a href={href(paths.teamSetup())}>Set up real teams</a>.</p>}
     </>
   );

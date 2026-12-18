@@ -4,7 +4,7 @@ import { DAY, dateTime, HOUR, ONCALL_TABLES_KQL, scheduleView, shiftAround, toIc
 import { Gantt } from '../components/gantt';
 import { AvatarStack, Button, Card, CapabilityList, CodeBlock, Command, CommandBar, Crumbs, Disclosure, EmptyState, Person, Segmented, ViewHeader, toneOf } from '../components/ui';
 import { downloadFile, utc } from '../lib/fabric';
-import { useOnCall } from '../lib/oncall';
+import { useData, useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
 import { daysText } from './Teams';
 
@@ -31,19 +31,22 @@ function WeekStrip({ schedule, now, lk }: { schedule: Schedule; now: number; lk:
 
 export function SchedulesList() {
   const { model, lk, now } = useOnCall();
+  const { scheduleDirectory } = useData();
   const firstSchedule = model.schedules[0];
   return (
     <>
-      <ViewHeader eyebrow="Schedule previews" title="Schedules">
-        Schedule previews for configured teams. Live shift persistence is not connected; Fabric has no native on-call scheduler.
+      <ViewHeader eyebrow="OnCallSchedules table" title="Schedules">
+        Real saved definitions with explicit roster assignments. Shift timelines are computed in the browser; external shift generation and notifications are not deployed.
       </ViewHeader>
       <CommandBar label="Schedule commands">
+        <Command icon={CalendarClock} label="Create / edit schedules" primary href={href(paths.scheduleSetup())} />
         {firstSchedule && <Command icon={CalendarRange} label="Open first schedule" primary href={href(paths.schedule(firstSchedule.id))} />}
         <Command icon={UserCog} label="Teams" href={href(paths.teams())} />
       </CommandBar>
       {!firstSchedule && <EmptyState icon={CalendarClock} title="No schedules configured">
-        Your real teams do not have schedule configuration loaded. Creating a team does not automatically assign sample rotations or people to shifts.
+        Open Create / edit schedules to initialize OnCallSchedules and save your team's rotations. Creating a team does not automatically assign people to shifts.
       </EmptyState>}
+      {!scheduleDirectory.loading && !scheduleDirectory.initialized && !scheduleDirectory.error && <p className="muted">OnCallSchedules is not initialized. Open schedule setup to create the table.</p>}
       {firstSchedule && <Card flush>
         <div className="table-wrap">
           <table className="table table--cards">
@@ -126,10 +129,10 @@ export function ScheduleDetail({ id }: { id: string }) {
     const view = scheduleView(schedule, startOfDay(now), startOfDay(now) + 14 * DAY);
     downloadFile(`${schedule.id}.ics`, toIcs(schedule, view.final, model.users, model.now), 'text/calendar');
   };
-  const shiftsKql = `OnCallShifts
-| where ScheduleId == '${schedule.id}' and EndTime > now() and StartTime < now() + 14d
-| summarize arg_max(Precedence, UserId) by StartTime, EndTime
-| order by StartTime asc`;
+  const shiftsKql = `OnCallSchedules
+| where ScheduleId == '${schedule.id}'
+| summarize arg_max(UpdatedAt, *) by ScheduleId
+| project ScheduleId, Name, TeamId, TimeZone, Layers, Overrides`;
 
   return (
     <>
@@ -155,6 +158,7 @@ export function ScheduleDetail({ id }: { id: string }) {
           />
         }
       >
+        <Command icon={CalendarClock} label="Edit schedule" href={href(paths.scheduleSetup(schedule.id))} />
         <Command icon={Download} label="Export .ics" primary onClick={exportIcs} title="Final schedule for the next 14 days" />
         <Command icon={UserCog} label="Team" href={href(paths.team(schedule.teamId))} />
       </CommandBar>
@@ -212,7 +216,7 @@ export function ScheduleDetail({ id }: { id: string }) {
             ))}
           </ol>
         </Card>
-        <Card title="Overrides" icon={UserCog} subtitle="Rows with the highest precedence in OnCallShifts">
+        <Card title="Overrides" icon={UserCog} subtitle="Explicit overrides in OnCallSchedules take precedence over rotation layers">
           {schedule.overrides.length ? (
             <ul className="people">
               {schedule.overrides.map((item) => (
@@ -223,17 +227,16 @@ export function ScheduleDetail({ id }: { id: string }) {
               ))}
             </ul>
           ) : (
-            <EmptyState title="No overrides">Covering for someone writes an override row.</EmptyState>
+            <EmptyState title="No overrides">Add an explicitly assigned override in schedule setup.</EmptyState>
           )}
         </Card>
       </div>
 
-      <Card title="Backed by an Eventhouse table" icon={CalendarClock} subtitle="This app writes the computed shifts; the paging flow reads them">
-        <CodeBlock code={shiftsKql} title="KQL queryset · shifts for this schedule" />
+      <Card title="Saved schedule configuration" icon={CalendarClock} subtitle="Definitions persist in OnCallSchedules. Previews and calendar exports are computed locally; no OnCallShifts materialization or notification flow is deployed.">
+        <CodeBlock code={shiftsKql} title="KQL queryset · saved schedule" />
         <Disclosure summary="Eventhouse table definitions">
           <CodeBlock code={ONCALL_TABLES_KQL} title="KQL database · oncall" note="Run once in the KQL database to create the on-call tables." />
         </Disclosure>
-        <CapabilityList ids={['schedules', 'overrides', 'calendar', 'handover']} />
       </Card>
     </>
   );

@@ -87,7 +87,7 @@ function createBrowserRequest(
         referrerPolicy: 'no-referrer',
       });
       if (response.status === 401 && attempt === 0) continue;
-      if (management && response.status === 403) throw new Error('Eventhouse management access denied. Profile, team and policy saves require Table Ingestor on the target table plus database read access; table initialization requires Database User/Admin.');
+      if (management && response.status === 403) throw new Error('Eventhouse management access denied. Profile, team, policy and schedule saves require Table Ingestor on the target table plus database read access; table initialization requires Database User/Admin.');
       if (!response.ok) throw new KustoHttpError(response.status);
       return parseKustoRows(await response.json());
     }

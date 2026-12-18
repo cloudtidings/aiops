@@ -14,6 +14,7 @@ import { PagesList } from './views/Pages';
 import { RuleBuilder } from './views/RuleBuilder';
 import { RuleDetail, RulesList } from './views/Rules';
 import { ScheduleDetail, SchedulesList } from './views/Schedules';
+import { ScheduleSetup } from './views/ScheduleSetup';
 import { Settings } from './views/Settings';
 import { TeamDetail, TeamsList } from './views/Teams';
 import { TeamSetup } from './views/TeamSetup';
@@ -40,6 +41,8 @@ function useRouteTitle(route: Route): string {
       return lk.teams.get(route.id)?.name ?? 'Team';
     case 'schedules':
       return 'Schedules';
+    case 'scheduleSetup':
+      return 'Schedule setup';
     case 'schedule':
       return lk.schedules.get(route.id)?.name ?? 'Schedule';
     case 'escalations':
@@ -87,6 +90,8 @@ function View({ route }: { route: Route }) {
       return <TeamDetail key={route.id} id={route.id} />;
     case 'schedules':
       return <SchedulesList />;
+    case 'scheduleSetup':
+      return <ScheduleSetup key={route.id ?? 'new-schedule'} id={route.id} />;
     case 'schedule':
       return <ScheduleDetail key={route.id} id={route.id} />;
     case 'escalations':

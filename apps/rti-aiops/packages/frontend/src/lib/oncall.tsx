@@ -15,6 +15,8 @@ import {
   historyOf,
   lookup,
   loadPolicies,
+  loadSchedules,
+  type Schedule,
   type EscalationPolicy,
   nextManualPageId,
   type History,
@@ -75,6 +77,7 @@ export interface DataState extends TelemetryState {
   directory: ReturnType<typeof useRoster>;
   teamDirectory: ReturnType<typeof useTeams>;
   policyDirectory: ReturnType<typeof useDirectory<EscalationPolicy>>;
+  scheduleDirectory: ReturnType<typeof useDirectory<Schedule>>;
 }
 
 const DataContext = createContext<DataState | null>(null);
@@ -84,6 +87,7 @@ export function OnCallProvider({ children }: { children: ReactNode }) {
   const directory = useRoster(telemetry);
   const teamDirectory = useTeams(telemetry);
   const policyDirectory = useDirectory(telemetry, loadPolicies);
+  const scheduleDirectory = useDirectory(telemetry, loadSchedules);
   const roster = directory.roster;
   const store = useMemo(() => createActionStore(`rti.aiops.actions.${roster?.currentUserId ?? 'signed-out'}`), [roster?.currentUserId]);
   const actions = useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -102,8 +106,8 @@ export function OnCallProvider({ children }: { children: ReactNode }) {
   }, [rules, liveAlerts.remove]);
   const history = useMemo(() => (telemetry.bundle ? historyOf(telemetry.bundle) : null), [telemetry.bundle]);
   const base = useMemo(() => (telemetry.bundle && roster ? buildOnCall(telemetry.bundle, {
-    rules, seed: buildRosterSeed(Date.parse(telemetry.bundle.generatedAt), roster, teamDirectory.teams, policyDirectory.records), demo: false,
-  }) : null), [telemetry.bundle, rules, roster, teamDirectory.teams, policyDirectory.records]);
+    rules, seed: buildRosterSeed(Date.parse(telemetry.bundle.generatedAt), roster, teamDirectory.teams, policyDirectory.records, scheduleDirectory.records), demo: false,
+  }) : null), [telemetry.bundle, rules, roster, teamDirectory.teams, policyDirectory.records, scheduleDirectory.records]);
   // Keyed on the instant, not the model, so saving a rule does not restart the demo clock.
   const baseNow = base?.now ?? null;
   const clock = useMemo(() => (baseNow !== null ? createClock(baseNow) : () => Date.now()), [baseNow]);
@@ -151,8 +155,8 @@ export function OnCallProvider({ children }: { children: ReactNode }) {
   }, [model, lk, now, actions, act, createPage, clock, byViewer, rules, history, saveRule, deleteRule, liveAlerts, localRules.length, store]);
 
   const value = useMemo<DataState>(
-    () => ({ ...telemetry, onCall, directory, teamDirectory, policyDirectory }),
-    [telemetry, onCall, directory, teamDirectory, policyDirectory],
+    () => ({ ...telemetry, onCall, directory, teamDirectory, policyDirectory, scheduleDirectory }),
+    [telemetry, onCall, directory, teamDirectory, policyDirectory, scheduleDirectory],
   );
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
