@@ -53,15 +53,33 @@ export function createBrowserQuery(
   fetcher: typeof fetch = fetch,
   signal?: AbortSignal,
 ) {
+  return createBrowserRequest(token, fetcher, signal, false);
+}
+
+/** Management requests are separate so telemetry queries always remain read-only. */
+export function createBrowserCommand(
+  token: (forceRefresh?: boolean) => Promise<string>,
+  fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
+) {
+  return createBrowserRequest(token, fetcher, signal, true);
+}
+
+function createBrowserRequest(
+  token: (forceRefresh?: boolean) => Promise<string>,
+  fetcher: typeof fetch,
+  signal: AbortSignal | undefined,
+  management: boolean,
+) {
   return async (csl: string, input: { uri: string; database: string }): Promise<Record<string, unknown>[]> => {
     const target = validateTarget(input.uri, input.database);
     for (let attempt = 0; attempt < 2; attempt++) {
-      const response = await fetcher(`${target.uri}/v1/rest/query`, {
+      const response = await fetcher(`${target.uri}/v1/rest/${management ? 'mgmt' : 'query'}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${await token(attempt > 0)}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           db: target.database, csl,
-          properties: { Options: { request_readonly: true, servertimeout: '00:00:20' } },
+          properties: { Options: { request_readonly: !management, servertimeout: '00:00:20' } },
         }),
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(25_000)]) : AbortSignal.timeout(25_000),
         cache: 'no-store',
@@ -69,6 +87,7 @@ export function createBrowserQuery(
         referrerPolicy: 'no-referrer',
       });
       if (response.status === 401 && attempt === 0) continue;
+      if (management && response.status === 403) throw new Error('Roster registration requires Table Ingestor permission on OnCallRoster as well as database read access. Ask your Fabric administrator.');
       if (!response.ok) throw new KustoHttpError(response.status);
       return parseKustoRows(await response.json());
     }

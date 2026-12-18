@@ -136,7 +136,7 @@ function TopBar({ onMenu, menuOpen }: { onMenu: () => void; menuOpen: boolean })
           <Settings size={18} />
         </a>
         {onCall && (
-          <span className="topbar__me" title={`${onCall.me.name}, signed in (demo persona)`}>
+          <span className="topbar__me" title={`${onCall.me.name}, signed in as ${onCall.me.email}`}>
             <Avatar user={onCall.me} size={28} label />
           </span>
         )}

@@ -103,8 +103,23 @@ function View({ route }: { route: Route }) {
 }
 
 function Gate({ children }: { children: ReactNode }) {
-  const { onCall, loading, error, refresh } = useData();
+  const { onCall, loading, error, refresh, directory, needsConnect, liveConfigured, connecting, connect, mode } = useData();
   if (onCall) return <>{children}</>;
+  if (needsConnect || (!loading && mode !== 'live') || directory.error) {
+    return (
+      <div className="gate" role="alert">
+        <CloudOff size={28} aria-hidden />
+        <h1>{directory.error ? 'On-call roster is not available' : 'Connect your Fabric identity'}</h1>
+        <p className="muted">{directory.error ?? error ?? 'Live Eventhouse authentication is required. Signing in saves your name and sign-in address in OnCallRoster; fictional people are not used.'}</p>
+        {liveConfigured && needsConnect ? (
+          <Button variant="primary" disabled={connecting} onClick={() => void connect()}>Connect live data</Button>
+        ) : (
+          <Button variant="primary" onClick={() => { directory.refresh(); refresh(); }}>Try again</Button>
+        )}
+        {!liveConfigured && <p className="muted">Configure the public Entra and Eventhouse settings for this deployment to enable the real-user roster.</p>}
+      </div>
+    );
+  }
   if (error && !loading) {
     return (
       <div className="gate" role="alert">

@@ -4,7 +4,7 @@ import { evaluateMonitors, type History } from './monitors.ts';
 import { contextFor, routeFor } from './routing.ts';
 import { buildSeed } from './seed.ts';
 import { HOUR, MINUTE, pageIdFor } from './time.ts';
-import type { AlertEpisode, Monitor, OnCallModel, Page, PageEvent, Urgency, UserAction } from './types.ts';
+import type { AlertEpisode, Monitor, OnCallModel, OnCallSeed, Page, PageEvent, Urgency, UserAction } from './types.ts';
 
 export { pageIdFor };
 
@@ -90,7 +90,7 @@ export function ruleMessages(monitor: Monitor, episode: AlertEpisode, teamId: st
   return events;
 }
 
-function pageFromEpisode(episode: AlertEpisode, monitor: Monitor, id: number, now: number, lk: Lookup): Page | null {
+function pageFromEpisode(episode: AlertEpisode, monitor: Monitor, id: number, now: number, lk: Lookup, demo: boolean): Page | null {
   const paging = monitor.authored ? monitor.authored.actions.page : { urgency: 'routing' as const };
   if (!paging) return null;
   const team = lk.teams.get(monitor.teamId);
@@ -117,6 +117,7 @@ function pageFromEpisode(episode: AlertEpisode, monitor: Monitor, id: number, no
       policy,
       ackTimeoutMinutes: escalation?.ackTimeoutMinutes ?? null,
       now,
+      respond: demo,
     },
     lk,
   );
@@ -199,13 +200,16 @@ const AUTHORED_LAST_SLOT = 13;
 
 export interface BuildOptions {
   now?: number;
+  seed?: OnCallSeed;
+  /** Disable invented manual pages and simulated human acknowledgments for real rosters. */
+  demo?: boolean;
   /** Rules created in the app's rule builder. Stopped rules are listed but not evaluated. */
   rules?: Monitor[];
 }
 
 export function buildOnCall(input: OnCallInput, options: BuildOptions = {}): OnCallModel {
   const now = options.now ?? Date.parse(input.generatedAt);
-  const seed = buildSeed(now);
+  const seed = options.seed ?? buildSeed(now);
   const authored = (options.rules ?? []).filter((rule) => rule.authored);
   const lk = lookup(seed);
   const history = historyOf(input);
@@ -233,12 +237,12 @@ export function buildOnCall(input: OnCallInput, options: BuildOptions = {}): OnC
   const pages = episodes
     .map((episode) => {
       const monitor = monitors.get(episode.monitorId)!;
-      return monitor.authored && !monitor.authored.actions.page ? null : pageFromEpisode(episode, monitor, pageId(episode, monitor), now, lk);
+      return monitor.authored && !monitor.authored.actions.page ? null : pageFromEpisode(episode, monitor, pageId(episode, monitor), now, lk, options.demo !== false);
     })
     .filter((page): page is Page => page !== null)
     .sort((a, b) => b.triggeredAt - a.triggeredAt || b.id - a.id);
   const times = history.points.map((point) => Date.parse(point.t));
-  return manualPages({
+  const model: OnCallModel = {
     ...seed,
     monitors: [...seed.monitors, ...authored],
     now,
@@ -248,5 +252,6 @@ export function buildOnCall(input: OnCallInput, options: BuildOptions = {}): OnC
     monitorStatus: status,
     episodes,
     pages,
-  });
+  };
+  return options.demo === false ? model : manualPages(model);
 }

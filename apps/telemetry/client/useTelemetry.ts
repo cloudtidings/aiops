@@ -19,7 +19,7 @@ const setup = readLiveConfig(import.meta.env);
 const transport = telemetryTransport(import.meta.env, Boolean(setup.config), Boolean(setup.error));
 const snapshotUrl = `${import.meta.env.BASE_URL}telemetry.snapshot.json`;
 let browserClient: ReturnType<typeof createLiveClient> | null = null;
-function client() {
+export function getLiveClient() {
   if (!setup.config) throw new Error('Live telemetry is not configured.');
   browserClient ??= createLiveClient(setup.config, new URL('/auth-redirect.html', window.location.origin).href);
   return browserClient;
@@ -69,7 +69,7 @@ export function useTelemetry(options: { minutes?: number; refreshMs?: number } =
       if (transport !== 'snapshot') {
         try {
           const bundle = transport === 'browser'
-            ? await client().load(minutes, controller.signal)
+            ? await getLiveClient().load(minutes, controller.signal)
             : await getJson(`/api/telemetry?minutes=${encodeURIComponent(minutes)}`, controller.signal);
           apply(liveSuccess(bundle, new Date().toISOString()), active);
           return;
@@ -123,7 +123,7 @@ export function useTelemetry(options: { minutes?: number; refreshMs?: number } =
     connectingRef.current = true;
     setConnecting(true);
     try {
-      await client().connect();
+      await getLiveClient().connect();
       if (mounted.current) setSession((value) => value + 1);
     } catch {
       if (mounted.current) {

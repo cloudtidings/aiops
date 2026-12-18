@@ -1,7 +1,7 @@
 import { InteractionRequiredAuthError, PublicClientApplication } from '@azure/msal-browser';
 import { createTelemetryQueries } from '../query-bundle.mjs';
 import { KUSTO_SCOPE, type LiveConfig } from './live-config';
-import { ConnectRequiredError, createBrowserQuery } from './kusto-browser';
+import { ConnectRequiredError, createBrowserCommand, createBrowserQuery } from './kusto-browser';
 import { createHistoryCache } from './refresh-state';
 
 export function createLiveClient(config: LiveConfig, redirectUri: string) {
@@ -33,6 +33,12 @@ export function createLiveClient(config: LiveConfig, redirectUri: string) {
   const queries = createTelemetryQueries(createBrowserQuery(token));
   const history = createHistoryCache(() => queries.fetchHistory({ target: config.target }));
   return {
+    query(csl: string, signal?: AbortSignal) {
+      return createBrowserQuery(token, fetch, signal)(csl, config.target);
+    },
+    command(csl: string, signal?: AbortSignal) {
+      return createBrowserCommand(token, fetch, signal)(csl, config.target);
+    },
     async connect() {
       await ready;
       // Only called by the explicit button, never by polling or an effect.

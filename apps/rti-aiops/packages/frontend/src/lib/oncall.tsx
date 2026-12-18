@@ -1,9 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTelemetry, type TelemetryState } from '@telemetry';
 import { useLiveAlerts } from './liveAlerts';
+import { useRoster } from './useRoster';
 import {
   applyActions,
   buildOnCall,
+  buildRosterSeed,
   createActionStore,
   createClock,
   createRuleStore,
@@ -20,7 +22,6 @@ import {
   type UserAction,
 } from '@oncall';
 
-const store = createActionStore('rti.oncall.actions');
 const ruleStore = createRuleStore('rti.oncall.rules');
 
 type Distribute<T> = T extends UserAction ? Omit<T, 'at' | 'by'> : never;
@@ -67,12 +68,16 @@ function spanOf(history: History, now: number): string {
 
 export interface DataState extends TelemetryState {
   onCall: OnCall | null;
+  directory: ReturnType<typeof useRoster>;
 }
 
 const DataContext = createContext<DataState | null>(null);
 
 export function OnCallProvider({ children }: { children: ReactNode }) {
   const telemetry = useTelemetry({ minutes: 60, refreshMs: 30_000 });
+  const directory = useRoster(telemetry);
+  const roster = directory.roster;
+  const store = useMemo(() => createActionStore(`rti.aiops.actions.${roster?.currentUserId ?? 'signed-out'}`), [roster?.currentUserId]);
   const actions = useSyncExternalStore(store.subscribe, store.get, store.get);
   const localRules = useSyncExternalStore(ruleStore.subscribe, ruleStore.get, ruleStore.get);
   const liveAlerts = useLiveAlerts();
@@ -88,7 +93,9 @@ export function OnCallProvider({ children }: { children: ReactNode }) {
     else ruleStore.remove(id);
   }, [rules, liveAlerts.remove]);
   const history = useMemo(() => (telemetry.bundle ? historyOf(telemetry.bundle) : null), [telemetry.bundle]);
-  const base = useMemo(() => (telemetry.bundle ? buildOnCall(telemetry.bundle, { rules }) : null), [telemetry.bundle, rules]);
+  const base = useMemo(() => (telemetry.bundle && roster ? buildOnCall(telemetry.bundle, {
+    rules, seed: buildRosterSeed(Date.parse(telemetry.bundle.generatedAt), roster), demo: false,
+  }) : null), [telemetry.bundle, rules, roster]);
   // Keyed on the instant, not the model, so saving a rule does not restart the demo clock.
   const baseNow = base?.now ?? null;
   const clock = useMemo(() => (baseNow !== null ? createClock(baseNow) : () => Date.now()), [baseNow]);
@@ -109,7 +116,7 @@ export function OnCallProvider({ children }: { children: ReactNode }) {
       if (!base) return;
       store.add({ ...action, at: clock(), by: base.currentUserId } as UserAction);
     },
-    [base, clock],
+    [base, clock, store],
   );
 
   const createPage = useCallback(
@@ -120,7 +127,7 @@ export function OnCallProvider({ children }: { children: ReactNode }) {
       store.add({ kind: 'manual', pageId, at, by: base.currentUserId, ...input });
       return pageId;
     },
-    [base, clock],
+    [base, clock, store],
   );
 
   const byViewer = useCallback(
@@ -130,13 +137,14 @@ export function OnCallProvider({ children }: { children: ReactNode }) {
 
   const onCall = useMemo<OnCall | null>(() => {
     if (!model || !lk || !history) return null;
-    const me = lk.users.get(model.currentUserId) ?? model.users[0];
+    const me = lk.users.get(model.currentUserId);
+    if (!me) throw new Error('The signed-in user is missing from OnCallRoster.');
     return { model, lk, now, me, actions, act, createPage, reset: store.clear, clock, byViewer, rules, saveRule, deleteRule, resetRules: ruleStore.clear, liveAlerts, localRuleCount: localRules.length, history, span: spanOf(history, now) };
-  }, [model, lk, now, actions, act, createPage, clock, byViewer, rules, history, saveRule, deleteRule, liveAlerts, localRules.length]);
+  }, [model, lk, now, actions, act, createPage, clock, byViewer, rules, history, saveRule, deleteRule, liveAlerts, localRules.length, store]);
 
   const value = useMemo<DataState>(
-    () => ({ ...telemetry, onCall }),
-    [telemetry, onCall],
+    () => ({ ...telemetry, onCall, directory }),
+    [telemetry, onCall, directory],
   );
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;

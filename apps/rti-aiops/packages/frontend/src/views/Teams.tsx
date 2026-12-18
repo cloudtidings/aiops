@@ -102,6 +102,11 @@ export function TeamsList() {
           </table>
         </div>
       </Card>
+      <Card title="People" icon={Users} subtitle="Real Entra users registered in OnCallRoster; signing in does not assign a team or shift.">
+        <div className="stack">
+          {model.users.map((user) => <Person key={user.id} user={user} sub={`${user.email} · ${user.teamIds.map((id) => lk.teams.get(id)?.name ?? id).join(', ') || 'No team assigned'}`} />)}
+        </div>
+      </Card>
       <Card title="How teams work in Fabric" icon={ShieldCheck}>
         <CapabilityList ids={['teams', 'access', 'cross-org']} />
       </Card>

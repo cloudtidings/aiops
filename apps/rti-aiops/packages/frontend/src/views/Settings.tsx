@@ -95,8 +95,8 @@ export function Settings() {
               <li>
                 <Smartphone size={14} aria-hidden />
                 <span>
-                  <strong>{me.phone}</strong>
-                  <span className="muted small">SMS and voice through Azure Communication Services</span>
+                  <strong>{me.phone || 'Not configured'}</strong>
+                  <span className="muted small">SMS and voice require a separately configured contact and delivery integration</span>
                 </span>
               </li>
               <li>
@@ -108,7 +108,7 @@ export function Settings() {
               </li>
             </ul>
             <p className="small">
-              Member of{' '}
+              {me.teamIds.length ? 'Member of ' : 'No team assigned. Signing in does not assign an on-call shift.'}
               {me.teamIds.map((teamId, index) => (
                 <span key={teamId}>
                   {index > 0 && ', '}
@@ -125,7 +125,7 @@ export function Settings() {
           </Card>
           <Card title="Demo" icon={RotateCcw}>
             <p className="small">
-              Data: {mode === 'live' ? 'live from the local API' : fellBack ? 'bundled snapshot (API unreachable)' : 'bundled snapshot'}. {actions.length} demo action{actions.length === 1 ? '' : 's'} stored in this browser.
+              Data: {mode === 'live' ? 'live from Eventhouse' : fellBack ? 'bundled snapshot (live connection unavailable)' : 'bundled snapshot'}. {actions.length} demo action{actions.length === 1 ? '' : 's'} stored in this browser. Profiles are persisted in OnCallRoster; page actions remain browser-local simulations and do not deliver notifications.
             </p>
             <Button
               icon={<RotateCcw size={14} aria-hidden />}

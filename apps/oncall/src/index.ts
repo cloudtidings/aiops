@@ -1,6 +1,8 @@
 export * from './types.ts';
 export { MINUTE, HOUR, DAY, zoned, inWindow } from './time.ts';
 export { buildSeed } from './seed.ts';
+export { buildRosterSeed, registerRoster, rosterRegistrationKql, rosterUser, ROSTER_PRINCIPAL_KQL, ROSTER_QUERY_KQL } from './roster.ts';
+export type { Roster, RosterClient } from './roster.ts';
 export { onCallAt, scheduleView, shiftAround, shiftsFor } from './schedule.ts';
 export { ruleQuery, routeFor, contextFor } from './routing.ts';
 export { crosses, evaluateMonitors, monitorSeries } from './monitors.ts';
