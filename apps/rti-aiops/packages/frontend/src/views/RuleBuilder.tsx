@@ -15,6 +15,7 @@ import {
   RULE_WINDOWS,
   SERVICES,
   validateDraft,
+  withViewerRecipients,
   type AlertEpisode,
   type DraftErrors,
   type History,
@@ -120,7 +121,7 @@ function toForm(draft: RuleDraft, viewerEmail: string): Form {
     teams: Boolean(draft.actions.teams),
     teamsTo: (draft.actions.teams?.recipients ?? [viewerEmail]).filter((email) => email && !email.endsWith('.example')),
     email: Boolean(draft.actions.email),
-    emailTo: (draft.actions.email?.to ?? []).filter((email) => !email.endsWith('.example')),
+    emailTo: (draft.actions.email?.to ?? [viewerEmail]).filter((email) => email && !email.endsWith('.example')),
   };
 }
 
@@ -188,10 +189,10 @@ function RuleBuilderForm({ editId, fromId }: { editId?: number; fromId?: number 
   const editing = editId !== undefined ? rules.find((rule) => rule.id === editId) : undefined;
   const source = fromId ? model.monitors.find((item) => item.id === fromId) : undefined;
   const [form, setForm] = useState<Form>(() => {
-    if (editing) return toForm(monitorToDraft(editing), liveAlerts.email);
-    if (source) return toForm({ ...monitorToDraft(source), name: `${source.name} (copy)` }, liveAlerts.email);
+    if (editing) return toForm(monitorToDraft(editing), me.email);
+    if (source) return toForm(withViewerRecipients({ ...monitorToDraft(source), name: `${source.name} (copy)` }, me.email), me.email);
     const team = me.teamIds.find((id) => lk.teams.has(id)) ?? model.teams[0].id;
-    const start = toForm(emptyDraft(team, liveAlerts.email), liveAlerts.email);
+    const start = toForm(withViewerRecipients(emptyDraft(team, me.email), me.email), me.email);
     const service = lk.teams.get(team)?.services[0] ?? start.service;
     const seeded = { ...start, service };
     return { ...seeded, ...suggest(seeded, history, now) };
@@ -363,11 +364,11 @@ function RuleBuilderForm({ editId, fromId }: { editId?: number; fromId?: number 
               <div className="rb__actions" role="group" aria-label="Actions" aria-describedby={shown('actions') ? 'rb-actions-error' : undefined}>
                 <ActionRow id="rb-teams-on" icon={MessageSquare} title="Send a Teams message" detail="Activator's built-in Teams action messages each recipient directly." checked={form.teams} onToggle={(teams) => update({ teams })}>
                   <Recipients id="rb-teams" label="Teams recipients" value={form.teamsTo} onChange={(teamsTo) => update({ teamsTo })} members={members} lookup={lk.users} error={shown('teams')} />
-                  {liveAlerts.email && <Button size="sm" onClick={() => update({ teamsTo: [...new Set([...form.teamsTo, liveAlerts.email])] })}>Use my signed-in address</Button>}
+                  <Button size="sm" onClick={() => update({ teamsTo: [...new Set([...form.teamsTo, me.email])] })}>Use my signed-in address</Button>
                 </ActionRow>
                 <ActionRow id="rb-email-on" icon={Mail} title="Send an email" detail="Activator's built-in email action, sent from Fabric." checked={form.email} onToggle={(email) => update({ email })}>
                   <Recipients id="rb-email" label="Email recipients" value={form.emailTo} onChange={(emailTo) => update({ emailTo })} members={members} lookup={lk.users} error={shown('email')} />
-                  {liveAlerts.email && <Button size="sm" onClick={() => update({ emailTo: [...new Set([...form.emailTo, liveAlerts.email])] })}>Use my signed-in address</Button>}
+                  <Button size="sm" onClick={() => update({ emailTo: [...new Set([...form.emailTo, me.email])] })}>Use my signed-in address</Button>
                 </ActionRow>
                 <p className="small muted">These actions send real notifications. The app's demo paging, SMS and escalation simulation is not part of this live alert.</p>
                 {shown('actions') && (

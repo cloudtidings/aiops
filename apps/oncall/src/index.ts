@@ -13,6 +13,7 @@ export { buildOnCall, describe, formatMonitorValue, historyOf, pageIdFor, ruleMe
 export type { BuildOptions, OnCallInput } from './engine.ts';
 export { createRuleStore, DISPLAY_UNIT, draftToMonitor, emptyDraft, FIRST_RULE_ID, fromDisplay, monitorToDraft, nextRuleId, parseRecipients, RULE_WINDOWS, SERVICES, SIGNAL_UNIT, toDisplay, validateDraft } from './rules.ts';
 export type { DraftErrors, RuleDraft, RuleStore } from './rules.ts';
+export { withViewerRecipients } from './rules.ts';
 export { activatorSourceKql, createCommand, reflexDefinition } from './activator.ts';
 export type { ExportedRule, ExportOptions, FabricTarget, ReflexExport } from './activator.ts';
 export type { AlertRequest, AlertResponse } from './live.ts';

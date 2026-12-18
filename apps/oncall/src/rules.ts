@@ -80,6 +80,15 @@ export function monitorToDraft(monitor: Monitor): RuleDraft {
   };
 }
 
+/** New live alerts notify their creator; editing an existing alert must keep its saved recipients. */
+export function withViewerRecipients(draft: RuleDraft, viewerEmail: string): RuleDraft {
+  if (!EMAIL.test(viewerEmail)) throw new Error('Your signed-in profile needs a valid email address before creating an alert.');
+  return {
+    ...draft,
+    actions: { page: null, teams: { recipients: [viewerEmail] }, email: { to: [viewerEmail] } },
+  };
+}
+
 export function parseRecipients(text: string): string[] {
   return [...new Set(text.split(/[\s,;]+/).map((part) => part.trim()).filter(Boolean))];
 }

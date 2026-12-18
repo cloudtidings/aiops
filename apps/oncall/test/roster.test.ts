@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildOnCall, buildRosterSeed, registerRoster, rosterRegistrationKql, rosterUser, ROSTER_PRINCIPAL_KQL } from '../src/index.ts';
+import { buildOnCall, buildRosterSeed, emptyDraft, registerRoster, rosterRegistrationKql, rosterUser, ROSTER_PRINCIPAL_KQL, withViewerRecipients } from '../src/index.ts';
 
 const id = '11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222';
 const row = () => ({
@@ -8,6 +8,17 @@ const row = () => ({
   Preferences: { high: [{ channel: 'email', delayMinutes: 0 }], low: [] },
 });
 const principal = { UserId: id, Name: row().Name, Email: row().Email, Type: 'AadUser' };
+
+test('new live alerts use the signed-in profile instead of copied or demo recipients', () => {
+  const source = emptyDraft('checkout', 'old@contoso.com');
+  source.actions.email = { to: ['another@contoso.com'] };
+  const draft = withViewerRecipients(source, row().Email);
+  assert.deepEqual(draft.actions, {
+    page: null, teams: { recipients: [row().Email] }, email: { to: [row().Email] },
+  });
+  assert.deepEqual(source.actions.email.to, ['another@contoso.com']);
+  assert.throws(() => withViewerRecipients(source, ''), /signed-in profile/);
+});
 
 test('registers the authenticated principal and verifies persistence before exposing a roster', async () => {
   const calls: string[] = [];

@@ -300,6 +300,11 @@ user, and Settings shows their persisted profile. The roster refreshes every
 30 seconds while visible. A denied or failed write is an error, not a local
 success or a return to the fictional roster.
 
+New and copied live alert drafts default both native email and Teams recipients
+to the signed-in roster user's email, even before the separate alert backend
+sign-in completes. Editing an existing alert preserves its saved recipients;
+the builder still allows an explicit recipient change before publishing.
+
 Verify persistence in a Fabric KQL queryset:
 
 ```kusto
