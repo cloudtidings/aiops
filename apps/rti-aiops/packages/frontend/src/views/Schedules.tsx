@@ -31,15 +31,20 @@ function WeekStrip({ schedule, now, lk }: { schedule: Schedule; now: number; lk:
 
 export function SchedulesList() {
   const { model, lk, now } = useOnCall();
+  const firstSchedule = model.schedules[0];
   return (
     <>
-      <ViewHeader eyebrow="OnCallShifts table" title="Schedules">
-        Rotations are computed by this app and stored as shift rows in the Eventhouse. Fabric has no native on-call scheduler.
+      <ViewHeader eyebrow="Schedule previews" title="Schedules">
+        Schedule previews for configured teams. Live shift persistence is not connected; Fabric has no native on-call scheduler.
       </ViewHeader>
       <CommandBar label="Schedule commands">
-        <Command icon={CalendarRange} label="Open first schedule" primary href={href(paths.schedule(model.schedules[0].id))} />
+        {firstSchedule && <Command icon={CalendarRange} label="Open first schedule" primary href={href(paths.schedule(firstSchedule.id))} />}
+        <Command icon={UserCog} label="Teams" href={href(paths.teams())} />
       </CommandBar>
-      <Card flush>
+      {!firstSchedule && <EmptyState icon={CalendarClock} title="No schedules configured">
+        Your real teams do not have schedule configuration loaded. Creating a team does not automatically assign sample rotations or people to shifts.
+      </EmptyState>}
+      {firstSchedule && <Card flush>
         <div className="table-wrap">
           <table className="table table--cards">
             <caption className="sr-only">Schedules</caption>
@@ -83,8 +88,8 @@ export function SchedulesList() {
             </tbody>
           </table>
         </div>
-      </Card>
-      <Card title="How schedules work in Fabric" icon={CalendarClock}>
+      </Card>}
+      <Card title="Proposed scheduling integration (not deployed)" icon={CalendarClock}>
         <CapabilityList ids={['schedules', 'overrides', 'calendar', 'handover']} />
       </Card>
     </>

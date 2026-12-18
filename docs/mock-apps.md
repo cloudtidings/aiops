@@ -357,6 +357,11 @@ and native alert team IDs are display/routing metadata, not authorization.
 The backend accepts validated custom team IDs for native alerts, but does not
 use team metadata to authorize workspace access or publish simulated paging.
 
+The Schedules page shows **No schedules configured** when no schedule
+configuration is loaded for the real teams. Creating a team does not assign
+sample rotations or people to shifts, and the app does not yet load live
+schedule configuration from Eventhouse.
+
 Open **Escalations > Create / edit policies** (`#/escalations/setup`) or follow
 **Create or edit escalation policies** in team setup:
 
