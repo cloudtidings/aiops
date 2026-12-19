@@ -345,8 +345,10 @@ if not az_command:
 def az(profile, *args):
     env = {**os.environ, "AZURE_CONFIG_DIR": profile}
     result = subprocess.run(
-        [az_command, *args], env=env, text=True, capture_output=True, check=True
+        [az_command, *args], env=env, text=True, capture_output=True
     )
+    if result.returncode:
+        raise SystemExit(f"Azure CLI {args[0]} failed (exit {result.returncode}): {result.stderr.strip()}")
     return result.stdout.strip()
 
 sp_profile = os.environ["FABRIC_SP_PROFILE"]
