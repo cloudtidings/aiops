@@ -115,7 +115,8 @@ class DeploymentIdentityTests(unittest.TestCase):
         assignment = next(call for call in az.calls if call[:3] == ("role", "assignment", "create"))
         self.assertEqual(assignment[assignment.index("--scope") + 1], SOURCE)
         listing = next(call for call in az.calls if call[:3] == ("role", "assignment", "list"))
-        self.assertIn("--all", listing)
+        self.assertEqual(listing[listing.index("--scope") + 1], SOURCE)
+        self.assertNotIn("--all", listing)
         self.assertFalse(any("credential" in call for call in az.calls))
 
     def test_reuses_explicit_identity_and_existing_grants(self):

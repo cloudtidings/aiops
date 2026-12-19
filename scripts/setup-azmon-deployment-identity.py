@@ -165,7 +165,7 @@ def configure(args, client):
         role_id = verify_role(create_role(definition), definition)
     assignments = azure(
         "role", "assignment", "list", "--assignee-object-id", principal_id,
-        "--scope", source_id, "--role", role_id, "--all", "--fill-principal-name", "false",
+        "--scope", source_id, "--role", role_id, "--fill-principal-name", "false",
     )
     existing_assignments = [
         item for item in assignments

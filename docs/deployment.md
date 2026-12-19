@@ -203,7 +203,7 @@ export KUSTO_DATABASE="$(python3 -c \
 Use `queryServiceUri` for the collector and Grafana. The exporter SDK discovers
 ingestion endpoints; do not substitute `ingestionServiceUri`.
 
-### Optional: identity for Azure Monitor mirroring
+### identity for Azure Monitor mirroring
 
 To deploy mirrored Azure Monitor items, use a separate service principal; this is
 not the collector's managed identity. The following setup requires permission to
@@ -228,7 +228,7 @@ export LOG_ANALYTICS_WORKSPACE='<source workspace name>'
 export FABRIC_WORKSPACE_ID="$(python3 -c \
   'import json; print(json.load(open("output/fabric.local.json"))["workspaceId"])')"
 
-# Preview; add --app-id <client UUID> to reuse an existing single-tenant app.
+# add --app-id <client UUID> to reuse an existing single-tenant app.
 python3 scripts/setup-azmon-deployment-identity.py \
   --subscription "$AZURE_SUBSCRIPTION_ID" \
   --resource-group "$LOG_ANALYTICS_RESOURCE_GROUP" \
@@ -246,6 +246,41 @@ automatically. Provision and protect authentication separately; Azure
 Monitor service-principal connections require a client secret, preferably stored
 in Azure Key Vault. No mirrored catalog or Operations Agent is created by this
 script; creating an Operations Agent requires a user identity.
+
+To sign in as the deployment service principal using a secret already stored in
+Key Vault, run the following in Bash. The initial user must be able to read that
+secret. The isolated Azure CLI profile avoids replacing an existing shared login;
+keep its directory private and remove it when it is no longer needed.
+
+```bash
+export AZURE_DEPLOYMENT_APP_ID='<deployment service principal client UUID>'
+export AZURE_KEY_VAULT_NAME='<key vault name>'
+export AZURE_KEY_VAULT_SECRET_NAME='<secret name>'
+export AZURE_CONFIG_DIR="$(mktemp -d)"
+
+if az login --tenant "$AZURE_TENANT_ID" --output none &&
+   az account set --subscription "$AZURE_SUBSCRIPTION_ID" &&
+   SP_SECRET="$(az keyvault secret show \
+     --vault-name "$AZURE_KEY_VAULT_NAME" \
+     --name "$AZURE_KEY_VAULT_SECRET_NAME" --query value -o tsv)" &&
+   [ -n "$SP_SECRET" ]; then
+  if az login --service-principal \
+    --username "$AZURE_DEPLOYMENT_APP_ID" --password "$SP_SECRET" \
+    --tenant "$AZURE_TENANT_ID" --allow-no-subscriptions --output none; then
+    az account show --query '{identity:user.name,tenant:tenantId}' -o table
+    printf 'Azure CLI profile: %s\n' "$AZURE_CONFIG_DIR"
+  else
+    echo 'Service principal sign-in failed.' >&2
+  fi
+else
+  echo 'User sign-in or Key Vault secret retrieval failed.' >&2
+fi
+unset SP_SECRET
+```
+
+The secret may briefly be visible in process arguments to other users on the
+machine; run this only in a trusted environment. `--allow-no-subscriptions`
+permits sign-in without subscription-level access; it does not grant access.
 
 Remove the role assignment, custom role definition if unused, Fabric workspace
 role, and app registration separately when no longer needed. Deleting the resource
