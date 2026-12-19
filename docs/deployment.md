@@ -282,6 +282,148 @@ The secret may briefly be visible in process arguments to other users on the
 machine; run this only in a trusted environment. `--allow-no-subscriptions`
 permits sign-in without subscription-level access; it does not grant access.
 
+#### Create the Azure Monitor connection
+
+The identity setup and login above do not create a connection. Before continuing,
+check for a matching connection visible to the service principal; a connection
+may exist but be invisible until the principal is granted a connection role.
+Avoid creating a duplicate. The Fabric tenant must also allow service principals
+to create connections. See the [connection API prerequisites](https://learn.microsoft.com/en-us/rest/api/fabric/core/connections/create-connection).
+
+The following example creates a connection using the
+[Create Connection API](https://learn.microsoft.com/en-us/rest/api/fabric/core/connections/create-connection).
+It uses a separate Azure CLI profile for a user who can read the Key Vault secret,
+and the service-principal profile from the preceding login for the Fabric request.
+The secret and access token are held in memory, not printed or passed as command
+arguments. Run only on a trusted machine. The Azure Monitor connection type and
+its parameters should be checked against the tenant's
+[supported connection types](https://learn.microsoft.com/en-us/rest/api/fabric/core/connections/list-supported-connection-types);
+the example has not been validated against every tenant.
+
+The defaults below target the `frti-platform-tdasunpi6nlva` deployment. Change
+them for another environment. `FABRIC_SP_PROFILE` defaults to the current
+`AZURE_CONFIG_DIR`; set it explicitly if the service-principal profile is
+elsewhere. `KEY_VAULT_READER_PROFILE` defaults to the current user's Azure CLI
+profile and must be signed in as an identity that can read the secret. Existing
+environment variables override these defaults.
+
+```bash
+python3 - <<'PY'
+import json
+import os
+import shutil
+import subprocess
+import urllib.error
+import urllib.request
+
+defaults = {
+    "AZURE_TENANT_ID": "0e3a70ba-c59d-43d2-b4d0-91f9cb142532",
+    "AZURE_SUBSCRIPTION_ID": "c291f59f-68e3-4b6c-9081-84af376d50d1",
+    "LOG_ANALYTICS_RESOURCE_GROUP": "rg-aiops-demo",
+    "LOG_ANALYTICS_WORKSPACE": "frti-platform-tdasunpi6nlva",
+    "AZURE_DEPLOYMENT_APP_ID": "4e319d9a-1e92-47a6-9660-feacd92f87a9",
+    "AZURE_KEY_VAULT_NAME": "kv-aiops-vault",
+    "AZURE_KEY_VAULT_SECRET_NAME": "rti-aiops-deployment-client-secret",
+    "FABRIC_SP_PROFILE": os.environ.get("AZURE_CONFIG_DIR", ""),
+    "KEY_VAULT_READER_PROFILE": os.path.expanduser("~/.azure"),
+    "AZMON_CONNECTION_NAME": "azmon-frti-platform",
+}
+for name, value in defaults.items():
+    os.environ.setdefault(name, value)
+if not os.environ["FABRIC_SP_PROFILE"]:
+    raise SystemExit("Set FABRIC_SP_PROFILE to the signed-in service-principal Azure CLI profile.")
+
+az_command = shutil.which("az")
+if not az_command:
+    raise SystemExit("Azure CLI was not found on PATH.")
+
+def az(profile, *args):
+    env = {**os.environ, "AZURE_CONFIG_DIR": profile}
+    result = subprocess.run(
+        [az_command, *args], env=env, text=True, capture_output=True, check=True
+    )
+    return result.stdout.strip()
+
+sp_profile = os.environ["FABRIC_SP_PROFILE"]
+identity = json.loads(az(sp_profile, "account", "show", "-o", "json"))
+if (identity["user"]["type"] != "servicePrincipal"
+        or identity["user"]["name"].lower() != os.environ["AZURE_DEPLOYMENT_APP_ID"].lower()
+        or identity["tenantId"].lower() != os.environ["AZURE_TENANT_ID"].lower()):
+    raise SystemExit("The Fabric profile is not signed in as the expected service principal.")
+
+workspace_id = az(
+    sp_profile, "monitor", "log-analytics", "workspace", "show",
+    "--subscription", os.environ["AZURE_SUBSCRIPTION_ID"],
+    "--resource-group", os.environ["LOG_ANALYTICS_RESOURCE_GROUP"],
+    "--workspace-name", os.environ["LOG_ANALYTICS_WORKSPACE"],
+    "--query", "customerId", "-o", "tsv",
+)
+if not workspace_id:
+    raise SystemExit("The Log Analytics workspace ID was not returned.")
+
+secret = az(
+    os.environ["KEY_VAULT_READER_PROFILE"], "keyvault", "secret", "show",
+    "--vault-name", os.environ["AZURE_KEY_VAULT_NAME"],
+    "--name", os.environ["AZURE_KEY_VAULT_SECRET_NAME"], "--query", "value", "-o", "tsv",
+)
+if not secret:
+    raise SystemExit("The Key Vault secret was empty.")
+token = az(
+    sp_profile, "account", "get-access-token", "--resource",
+    "https://api.fabric.microsoft.com", "--query", "accessToken", "-o", "tsv",
+)
+body = {
+    "connectivityType": "ShareableCloud",
+    "displayName": os.environ["AZMON_CONNECTION_NAME"],
+    "connectionDetails": {
+        "type": "AzureMonitorMirroredCatalog",
+        "creationMethod": "AzureMonitorMirroredCatalog.Contents",
+        "parameters": [{"name": "workspaceId", "dataType": "Text", "value": workspace_id}],
+    },
+    "privacyLevel": "Organizational",
+    "credentialDetails": {
+        "singleSignOnType": "None", "connectionEncryption": "NotEncrypted",
+        "skipTestConnection": False,
+        "credentials": {
+            "credentialType": "ServicePrincipal", "tenantId": os.environ["AZURE_TENANT_ID"],
+            "servicePrincipalClientId": os.environ["AZURE_DEPLOYMENT_APP_ID"],
+            "servicePrincipalSecret": secret,
+        },
+    },
+}
+request = urllib.request.Request(
+    "https://api.fabric.microsoft.com/v1/connections",
+    data=json.dumps(body).encode("utf-8"),
+    headers={
+        "Authorization": "Bearer " + token, "Content-Type": "application/json",
+        "x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli",
+    },
+    method="POST",
+)
+try:
+    with urllib.request.urlopen(request, timeout=60) as response:
+        connection = json.load(response)
+except urllib.error.HTTPError as error:
+    try:
+        details = json.load(error)
+    except (ValueError, UnicodeDecodeError):
+        details = {}
+    if not isinstance(details, dict):
+        details = {}
+    raise SystemExit(
+        f"Connection creation failed: HTTP {error.code}, "
+        f"code {details.get('errorCode', 'unknown')}, request ID {details.get('requestId', 'unknown')}."
+    )
+print(f"Connection created: {connection['displayName']} ({connection['id']})")
+PY
+```
+
+The API request contains the secret; do not enable HTTP request logging or share
+request bodies. Azure Monitor is not currently listed among the
+[connectors documented for Key Vault references](https://learn.microsoft.com/en-us/fabric/data-factory/azure-key-vault-reference-configure#supported-connectors-and-authentication-types),
+so the example does not assume that a Fabric Key Vault reference is supported.
+Connection creation alone does not create a mirrored item or enable an agent.
+
 Remove the role assignment, custom role definition if unused, Fabric workspace
 role, and app registration separately when no longer needed. Deleting the resource
 group alone does not remove the Fabric role or Entra application.
