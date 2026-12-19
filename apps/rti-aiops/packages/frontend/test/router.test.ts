@@ -15,6 +15,12 @@ test('on-call pages and rule editing remain available', () => {
   assert.deepEqual(parseHash('#/rules/456/edit').route, { name: 'ruleEdit', id: 456 });
 });
 
+test('AI chat has its own navigation route', () => {
+  const { route } = parseHash(`#${paths.assistant()}`);
+  assert.deepEqual(route, { name: 'assistant' });
+  assert.equal(sectionOf(route), 'assistant');
+});
+
 test('team setup is reachable before the generic team-detail route', () => {
   const { route } = parseHash(`#${paths.teamSetup()}`);
   assert.deepEqual(route, { name: 'teamSetup' });

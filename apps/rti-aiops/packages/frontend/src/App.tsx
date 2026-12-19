@@ -2,10 +2,11 @@ import { useEffect, type ReactNode } from 'react';
 import { CloudOff, RefreshCw } from 'lucide-react';
 import { Shell } from './components/shell';
 import { Button } from './components/ui';
-import { OnCallProvider, useData, useOnCall } from './lib/oncall';
+import { OnCallProvider, useData } from './lib/oncall';
 import { parseHash, useHash, type Route } from './lib/router';
 import { ToastProvider } from './lib/toast';
 import { Analytics } from './views/Analytics';
+import { Assistant } from './views/Assistant';
 import { EscalationDetail, EscalationsList } from './views/Escalations';
 import { NotFound } from './views/NotFound';
 import { Overview } from './views/Overview';
@@ -23,7 +24,10 @@ import { PolicySetup } from './views/PolicySetup';
 const APP_TITLE = 'On-Call · Fabric Real-Time Intelligence';
 
 function useRouteTitle(route: Route): string {
-  const { model, lk } = useOnCall();
+  const { onCall } = useData();
+  if (route.name === 'assistant') return 'AI chat';
+  if (!onCall) throw new Error('Route title used before the on-call model loaded');
+  const { model, lk } = onCall;
   switch (route.name) {
     case 'overview':
       return 'Overview';
@@ -110,6 +114,8 @@ function View({ route }: { route: Route }) {
       return <RuleBuilder key={`edit-${route.id}`} editId={route.id} />;
     case 'analytics':
       return <Analytics />;
+    case 'assistant':
+      return <Assistant />;
     case 'settings':
       return <Settings />;
     case 'notFound':
@@ -172,9 +178,7 @@ function Routed() {
 
   return (
     <Shell route={route} path={path}>
-      <Gate>
-        <View route={route} />
-      </Gate>
+      {route.name === 'assistant' ? <View route={route} /> : <Gate><View route={route} /></Gate>}
     </Shell>
   );
 }

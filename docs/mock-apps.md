@@ -256,6 +256,11 @@ actual Entra users. The comparison apps retain their original fictional roster.
 The [extension guide](extending.md#existing-telemetry-inputs-for-rti-aiops)
 describes the existing OpenTelemetry inputs and their limits.
 
+The standalone app also has an **AI chat** page. It is disabled: a Foundry
+model and a verified, read-only Operations Agent integration using each
+operator's permissions are not yet configured. The page sends no messages or
+telemetry and does not establish mirrored-catalog queryability.
+
 1. As a database administrator, run [`fabric/oncall.kql`](../fabric/oncall.kql)
    in the same KQL database configured for the app. It creates or extends
    `OnCallRoster`, `OnCallTeams`, `OnCallEscalationPolicies` and `OnCallSchedules`; it does not load fictional records.

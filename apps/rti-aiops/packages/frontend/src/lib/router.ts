@@ -18,10 +18,11 @@ export type Route =
   | { name: 'ruleNew'; from: number | null }
   | { name: 'ruleEdit'; id: number }
   | { name: 'analytics' }
+  | { name: 'assistant' }
   | { name: 'settings' }
   | { name: 'notFound'; path: string };
 
-export type Section = 'overview' | 'pages' | 'teams' | 'schedules' | 'escalations' | 'rules' | 'analytics' | 'settings';
+export type Section = 'overview' | 'pages' | 'teams' | 'schedules' | 'escalations' | 'rules' | 'analytics' | 'assistant' | 'settings';
 
 export interface ParsedRoute {
   route: Route;
@@ -64,6 +65,8 @@ export function parseHash(hash: string): ParsedRoute {
       }
       case 'analytics':
         return { name: 'analytics' };
+      case 'assistant':
+        return { name: 'assistant' };
       case 'settings':
         return { name: 'settings' };
       default:
@@ -99,6 +102,8 @@ export function sectionOf(route: Route): Section | null {
       return 'rules';
     case 'analytics':
       return 'analytics';
+    case 'assistant':
+      return 'assistant';
     case 'settings':
       return 'settings';
     case 'notFound':
@@ -137,6 +142,7 @@ export const paths = {
   ruleNew: (from?: number) => `/rules/new${from ? `?from=${from}` : ''}`,
   ruleEdit: (id: number) => `/rules/${id}/edit`,
   analytics: () => '/analytics',
+  assistant: () => '/assistant',
   settings: () => '/settings',
 };
 
