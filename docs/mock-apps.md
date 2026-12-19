@@ -259,7 +259,7 @@ describes the existing OpenTelemetry inputs and their limits.
 The standalone app also has an **AI chat** page. It is disabled: a Foundry
 model and a verified, read-only Operations Agent integration using each
 operator's permissions are not yet configured. The page sends no messages or
-telemetry and does not establish mirrored-catalog queryability.
+telemetry to an AI service and does not establish mirrored-catalog queryability.
 
 1. As a database administrator, run [`fabric/oncall.kql`](../fabric/oncall.kql)
    in the same KQL database configured for the app. It creates or extends

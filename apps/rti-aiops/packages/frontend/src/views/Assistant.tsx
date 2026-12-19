@@ -13,7 +13,7 @@ export function Assistant() {
           Operations Agent using each operator&apos;s permissions are required.
         </p>
         <p className="muted small">
-          No messages or telemetry are sent from this page. Mirrored-catalog access has not been verified.
+          No messages or telemetry are sent to an AI service from this page. Mirrored-catalog access has not been verified.
         </p>
         <label className="field" htmlFor="assistant-message">
           <span>Message</span>
