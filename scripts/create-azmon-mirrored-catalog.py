@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Create or reuse an Azure Monitor mirrored catalog using an Azure CLI login."""
+
+import argparse
+import base64
+import binascii
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import urllib.parse
+
+
+SPEC = importlib.util.spec_from_file_location(
+    "bootstrap_fabric", Path(__file__).with_name("bootstrap-fabric.py")
+)
+bootstrap = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(bootstrap)
+
+SKILL_HEADER = {"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli"}
+SOURCE_TYPE = "AzureMonitorMirroredCatalog"
+SCHEMA = (
+    "https://developer.microsoft.com/json-schemas/fabric/item/mirroredCatalog/"
+    "definition/mirroredCatalogDefinition/1.0.0/schema.json"
+)
+
+
+def verify_identity(app_id, tenant_id):
+    executable = shutil.which("az")
+    if not executable:
+        raise bootstrap.FabricError("Azure CLI was not found on PATH.")
+    try:
+        result = subprocess.run(
+            [executable, "account", "show", "--output", "json", "--only-show-errors"],
+            check=True, capture_output=True, text=True,
+        )
+        account = json.loads(result.stdout)
+    except OSError as exc:
+        raise bootstrap.FabricError("Cannot start Azure CLI.") from exc
+    except subprocess.CalledProcessError as exc:
+        raise bootstrap.FabricError(
+            "Azure CLI could not identify the signed-in account; sign in using the deployment service principal."
+        ) from exc
+    except ValueError as exc:
+        raise bootstrap.FabricError("Azure CLI returned invalid account information.") from exc
+    if (account.get("user", {}).get("type") != "servicePrincipal"
+            or account.get("user", {}).get("name", "").lower() != app_id.lower()
+            or account.get("tenantId", "").lower() != tenant_id.lower()):
+        raise bootstrap.FabricError("Azure CLI is not signed in as the expected service principal and tenant.")
+
+
+def list_pages(client, path):
+    items = []
+    current = path
+    seen = set()
+    while current:
+        url = bootstrap.validate_api_url(current)
+        if url in seen:
+            raise bootstrap.FabricError("Fabric returned a repeated pagination URL.")
+        seen.add(url)
+        _, _, page = client.request("GET", url)
+        if not isinstance(page.get("value"), list):
+            raise bootstrap.FabricError("Fabric returned an invalid list response.")
+        items.extend(page["value"])
+        continuation = page.get("continuationUri")
+        token = page.get("continuationToken")
+        if continuation:
+            current = bootstrap.validate_api_url(continuation)
+        elif token:
+            separator = "&" if "?" in path else "?"
+            current = path + separator + urllib.parse.urlencode({"continuationToken": token})
+        else:
+            current = None
+    return items
+
+
+def catalog_definition(connection_id):
+    definition = {
+        "$schema": SCHEMA,
+        "properties": {
+            "source": {
+                "type": SOURCE_TYPE,
+                "typeProperties": {"connectionId": connection_id, "scope": []},
+            }
+        },
+    }
+    return {
+        "format": "MirroredCatalogDefinition",
+        "parts": [bootstrap.definition_part("MirroredCatalogDefinition.json", json.dumps(definition))],
+    }
+
+
+def read_definition(client, catalog_path):
+    response = client.mutate("POST", catalog_path + "/getDefinition", None, result=True)
+    parts = response.get("definition", {}).get("parts", [])
+    matches = [part for part in parts if part.get("path") == "MirroredCatalogDefinition.json"]
+    if len(matches) != 1 or matches[0].get("payloadType") != "InlineBase64":
+        raise bootstrap.FabricError("The existing mirrored catalog has an unsupported definition.")
+    try:
+        definition = json.loads(base64.b64decode(matches[0]["payload"], validate=True))
+    except (KeyError, ValueError, binascii.Error) as exc:
+        raise bootstrap.FabricError("The mirrored catalog definition could not be decoded.") from exc
+    if not isinstance(definition, dict):
+        raise bootstrap.FabricError("The mirrored catalog definition is invalid.")
+    return definition
+
+
+def matches_root(definition, connection_id):
+    properties = definition.get("properties", {})
+    source = properties.get("source", {})
+    details = source.get("typeProperties", {})
+    return (
+        source.get("type") == SOURCE_TYPE
+        and str(details.get("connectionId", "")).lower() == connection_id.lower()
+        and details.get("scope") == []
+        and "mountedTables" not in properties
+    )
+
+
+def deploy(args, client):
+    workspace_path = f"/workspaces/{args.workspace_id}"
+    _, _, workspace = client.request("GET", workspace_path)
+    if not workspace.get("capacityId"):
+        raise bootstrap.FabricError("The Fabric workspace is not assigned to a capacity.")
+    _, _, connection = client.request("GET", f"/connections/{args.connection_id}")
+    details = connection.get("connectionDetails", {})
+    if (details.get("type") != SOURCE_TYPE
+            or details.get("path", "").split(";", 1)[0].lower() != args.source_workspace_id.lower()
+            or connection.get("credentialDetails", {}).get("credentialType") != "ServicePrincipal"
+            or connection.get("myRole") not in ("User", "UserWithReshare", "Owner")):
+        raise bootstrap.FabricError("The connection does not match the source, credential, or required access.")
+
+    catalogs_path = workspace_path + "/mirroredCatalogs"
+    catalogs = list_pages(client, catalogs_path)
+    matching = []
+    for catalog in catalogs:
+        properties = catalog.get("properties") or {}
+        name_matches = str(catalog.get("displayName", "")).casefold() == args.name.casefold()
+        listed_connection = properties.get("connectionId")
+        if (not name_matches and listed_connection
+                and str(listed_connection).lower() != args.connection_id.lower()):
+            continue
+        catalog_id = bootstrap.uuid_argument(catalog["id"])
+        definition = read_definition(client, f"{catalogs_path}/{catalog_id}")
+        is_match = matches_root(definition, args.connection_id)
+        if name_matches and not is_match:
+            raise bootstrap.FabricError("An item with the requested name has a different source or scope.")
+        if is_match:
+            matching.append(catalog)
+    if len(matching) > 1:
+        raise bootstrap.FabricError("Multiple mirrored catalogs match the connection and root scope; review them manually.")
+    if matching:
+        print(f"Existing mirrored catalog confirmed: {matching[0]['displayName']} ({matching[0]['id']})")
+        return
+
+    connection_query = urllib.parse.urlencode({"connectionId": args.connection_id, "recursive": "true"})
+    scopes = list_pages(client, workspace_path + "/catalogmirroring/scopes?" + connection_query)
+    root = [scope for scope in scopes
+            if scope.get("fullyQualifiedScope") == [] and scope.get("isSelectable") == "Selectable"]
+    if len(root) != 1:
+        raise bootstrap.FabricError("The connection does not expose a selectable root scope.")
+    tables_query = urllib.parse.urlencode({"connectionId": args.connection_id, "scope": ""})
+    tables = list_pages(client, workspace_path + "/catalogmirroring/tables?" + tables_query)
+    if not tables or any(not table.get("name") for table in tables):
+        raise bootstrap.FabricError("No valid source tables were discovered; no catalog was created.")
+    print(json.dumps({
+        "workspace": workspace["displayName"],
+        "connection": connection["displayName"],
+        "catalog": args.name,
+        "scope": "root (all current and future tables)",
+        "discoveredTables": sorted(table["name"] for table in tables),
+        "apply": args.apply,
+    }, indent=2), flush=True)
+    if not args.apply:
+        print("Preview only; rerun with --apply to create the catalog.")
+        return
+
+    created = client.mutate("POST", catalogs_path, {
+        "displayName": args.name, "definition": catalog_definition(args.connection_id),
+    }, result=True)
+    if not created.get("id"):
+        raise bootstrap.FabricError("Fabric did not return the created catalog ID; inspect the workspace before retrying.")
+    catalog_id = bootstrap.uuid_argument(created["id"])
+    catalog_path = f"{catalogs_path}/{catalog_id}"
+    _, _, persisted = client.request("GET", catalog_path)
+    if (persisted.get("id", "").lower() != catalog_id.lower()
+            or persisted.get("displayName") != args.name
+            or not matches_root(read_definition(client, catalog_path), args.connection_id)):
+        raise bootstrap.FabricError("The created catalog could not be verified; inspect it before retrying.")
+    print(f"Mirrored catalog created and verified: {persisted['displayName']} ({catalog_id})")
+    print("New source data may take about 15 minutes to become queryable. The Operations Agent was not enabled.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace-id", type=bootstrap.uuid_argument,
+                        default=os.environ.get("FABRIC_WORKSPACE_ID", "52f07f91-f730-473a-8117-b7bb61ecdcd2"))
+    parser.add_argument("--connection-id", type=bootstrap.uuid_argument,
+                        default=os.environ.get("AZMON_CONNECTION_ID", "43671e9f-32c0-45af-a2ed-2e29e47baa8a"))
+    parser.add_argument("--source-workspace-id", type=bootstrap.uuid_argument,
+                        default=os.environ.get("LOG_ANALYTICS_WORKSPACE_ID", "a1837b7d-3358-4d2d-9f7d-9b478f57b826"))
+    parser.add_argument("--app-id", type=bootstrap.uuid_argument,
+                        default=os.environ.get("AZURE_DEPLOYMENT_APP_ID", "4e319d9a-1e92-47a6-9660-feacd92f87a9"))
+    parser.add_argument("--tenant-id", type=bootstrap.uuid_argument,
+                        default=os.environ.get("AZURE_TENANT_ID", "0e3a70ba-c59d-43d2-b4d0-91f9cb142532"))
+    parser.add_argument("--name", default=os.environ.get("AZMON_CATALOG_NAME", "azmon-frti-platform-mirror"))
+    parser.add_argument("--apply", action="store_true", help="Create the catalog with the full root scope.")
+    args = parser.parse_args()
+    if os.environ.get("FABRIC_SP_PROFILE"):
+        os.environ["AZURE_CONFIG_DIR"] = os.environ["FABRIC_SP_PROFILE"]
+    try:
+        verify_identity(args.app_id, args.tenant_id)
+        deploy(args, bootstrap.FabricClient(request_headers=SKILL_HEADER))
+    except (bootstrap.FabricError, KeyError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

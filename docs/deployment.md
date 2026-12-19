@@ -290,7 +290,7 @@ may exist but be invisible until the principal is granted a connection role.
 Avoid creating a duplicate. The Fabric tenant must also allow service principals
 to create connections. See the [connection API prerequisites](https://learn.microsoft.com/en-us/rest/api/fabric/core/connections/create-connection).
 
-The following example creates a connection using the
+The following [script](../scripts/create-azmon-connection.py) creates a connection using the
 [Create Connection API](https://learn.microsoft.com/en-us/rest/api/fabric/core/connections/create-connection).
 It uses a separate Azure CLI profile for a user who can read the Key Vault secret,
 and the service-principal profile from the preceding login for the Fabric request.
@@ -309,6 +309,7 @@ environment variables override these defaults. The script grants that signed-in
 user the connection **User** role, which permits using the connection. Set
 `AZMON_CONNECTION_ID` to an existing matching connection ID to reuse it and grant
 access without creating another connection.
+On success, the script prints the connection name and ID after access is confirmed.
 
 ```bash
 python3 scripts/create-azmon-connection.py

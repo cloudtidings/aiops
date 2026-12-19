@@ -177,6 +177,7 @@ def main():
             f"Connection {connection_id} exists, but access was not confirmed: {error}\n"
             f"After resolving the error, set AZMON_CONNECTION_ID={connection_id} before retrying."
         )
+    print(f"Connection setup succeeded: {connection['displayName']} ({connection_id})")
 
 
 if __name__ == "__main__":
