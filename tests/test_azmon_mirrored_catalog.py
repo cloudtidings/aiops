@@ -35,10 +35,11 @@ def arguments(apply=False):
 
 
 class Client:
-    def __init__(self, existing=None, source=SOURCE, tables=True):
+    def __init__(self, existing=None, source=SOURCE, tables=True, connections=None):
         self.item = existing
         self.source = source
         self.tables = tables
+        self.connections = connections if connections is not None else [connection()]
         self.creates = []
         self.definitions = {}
         self.requests = []
@@ -54,6 +55,8 @@ class Client:
                 "connectionDetails": {"type": catalog.SOURCE_TYPE, "path": self.source + ";endpoint"},
                 "credentialDetails": {"credentialType": "ServicePrincipal"},
             }
+        elif path == "/connections":
+            payload = {"value": self.connections}
         elif path == f"/workspaces/{WORKSPACE}/mirroredCatalogs":
             payload = {"value": [self.item] if self.item else []}
         elif path == f"/workspaces/{WORKSPACE}/mirroredCatalogs/{ITEM}":
@@ -80,6 +83,14 @@ class Client:
     def assert_result_requested(result):
         if not result:
             raise AssertionError("Long-running operation result must be requested.")
+
+
+def connection(connection_id=CONNECTION, source=SOURCE, credential="ServicePrincipal", role="Owner"):
+    return {
+        "id": connection_id, "displayName": "source-connection", "myRole": role,
+        "connectionDetails": {"type": catalog.SOURCE_TYPE, "path": source + ";endpoint"},
+        "credentialDetails": {"credentialType": credential},
+    }
 
 
 class CatalogTests(unittest.TestCase):
@@ -166,6 +177,106 @@ class CatalogTests(unittest.TestCase):
 
         self.assertEqual(catalog.list_pages(Pages(), "/connections?filter=x"), ["first", "second"])
 
+    def test_workspace_lookup_uses_source_subscription_and_resource_group(self):
+        response = subprocess.CompletedProcess([], 0, stdout=SOURCE + "\n")
+        with patch.object(catalog.shutil, "which", return_value="az"), \
+                patch.object(catalog.subprocess, "run", return_value=response) as run:
+            self.assertEqual(catalog.resolve_source_workspace("other-law", "other-rg", "subscription"), SOURCE)
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("--workspace-name") + 1], "other-law")
+        self.assertEqual(command[command.index("--resource-group") + 1], "other-rg")
+        self.assertEqual(command[command.index("--subscription") + 1], "subscription")
+
+    def test_connection_lookup_requires_one_visible_matching_service_principal(self):
+        other = "55555555-5555-4555-8555-555555555555"
+        candidates = [
+            connection(other, source=other),
+            connection(other, credential="OAuth2"),
+            connection(other, role="PendingOwner"),
+            connection(),
+        ]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(catalog.find_connection(Client(connections=candidates), SOURCE), CONNECTION)
+        with self.assertRaisesRegex(catalog.bootstrap.FabricError, "may not exist"):
+            catalog.find_connection(Client(connections=candidates[:-1]), SOURCE)
+        with self.assertRaisesRegex(catalog.bootstrap.FabricError, "Multiple matching"):
+            catalog.find_connection(Client(connections=[connection(), connection(other)]), SOURCE)
+
+    def test_workspace_name_finds_connection_without_using_stale_id_environment(self):
+        client = Client()
+        argv = ["create-azmon-mirrored-catalog.py", "--log-analytics-workspace", "other-law",
+                "--resource-group", "other-rg", "--subscription", "subscription",
+                "--workspace-id", WORKSPACE, "--output-to-stderr"]
+        stale = "55555555-5555-4555-8555-555555555555"
+        with patch.object(sys, "argv", argv), \
+                patch.dict(os.environ, {"AZMON_CONNECTION_ID": stale, "LOG_ANALYTICS_WORKSPACE_ID": stale}, clear=True), \
+                patch.object(catalog, "verify_identity"), \
+                patch.object(catalog, "resolve_source_workspace", return_value=SOURCE) as resolve, \
+                patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
+                contextlib.redirect_stdout(io.StringIO()) as output, \
+                contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(catalog.main(), 0)
+        resolve.assert_called_once_with("other-law", "other-rg", "subscription")
+        self.assertIn(("GET", "/connections"), client.requests)
+        self.assertIn(("GET", f"/connections/{CONNECTION}"), client.requests)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("Preview complete: azmon-other-law-mirror was not created", error.getvalue())
+        self.assertFalse(client.creates)
+
+    def test_workspace_name_apply_creates_using_discovered_connection(self):
+        client = Client()
+        argv = ["create-azmon-mirrored-catalog.py", "--log-analytics-workspace", "other-law",
+                "--resource-group", "other-rg", "--subscription", "subscription",
+                "--workspace-id", WORKSPACE, "--apply"]
+        with patch.object(sys, "argv", argv), \
+                patch.dict(os.environ, {}, clear=True), \
+                patch.object(catalog, "verify_identity"), \
+                patch.object(catalog, "resolve_source_workspace", return_value=SOURCE), \
+                patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(catalog.main(), 0)
+        self.assertIn(f"Success: mirrored catalog created and verified: azmon-other-law-mirror ({ITEM})",
+                      output.getvalue())
+        definition = json.loads(base64.b64decode(client.creates[0]["definition"]["parts"][0]["payload"]))
+        self.assertEqual(definition["properties"]["source"]["typeProperties"]["connectionId"], CONNECTION)
+
+    def test_workspace_name_allows_explicit_connection_without_listing(self):
+        client = Client(connections=[connection(), connection("55555555-5555-4555-8555-555555555555")])
+        argv = ["create-azmon-mirrored-catalog.py", "--log-analytics-workspace", "other-law",
+                "--resource-group", "rg", "--subscription", "sub",
+                "--workspace-id", WORKSPACE, "--connection-id", CONNECTION]
+        with patch.object(sys, "argv", argv), \
+                patch.dict(os.environ, {}, clear=True), \
+                patch.object(catalog, "verify_identity"), \
+                patch.object(catalog, "resolve_source_workspace", return_value=SOURCE), \
+                patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(catalog.main(), 0)
+        self.assertNotIn(("GET", "/connections"), client.requests)
+        self.assertIn(("GET", f"/connections/{CONNECTION}"), client.requests)
+        self.assertFalse(client.creates)
+
+    def test_workspace_name_requires_name_resource_group_and_subscription(self):
+        for name, resource_group, subscription in (
+                (" ", "rg", "sub"), ("other-law", None, "sub"), ("other-law", "rg", None)):
+            args = argparse.Namespace(log_analytics_workspace=name, resource_group=resource_group,
+                                      subscription=subscription)
+            with self.subTest(name=name, resource_group=resource_group, subscription=subscription):
+                with self.assertRaises(catalog.bootstrap.FabricError):
+                    catalog.resolve_target(args, Client())
+
+    def test_workspace_name_rejects_mismatched_explicit_source_id(self):
+        args = argparse.Namespace(
+            log_analytics_workspace="other-law", resource_group="rg", subscription="sub",
+            source_workspace_id="55555555-5555-4555-8555-555555555555", connection_id=None, name=None,
+        )
+        client = Client()
+        with patch.object(catalog, "resolve_source_workspace", return_value=SOURCE), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(catalog.bootstrap.FabricError, "does not match"):
+                catalog.resolve_target(args, client)
+        self.assertFalse(client.requests)
+
     def test_identity_validation_rejects_another_service_principal(self):
         account = {
             "user": {"type": "servicePrincipal", "name": "other-app"},
@@ -187,6 +298,36 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("Checking Azure CLI service principal sign-in...", output.getvalue())
         self.assertIn("Sign-in failed", error.getvalue())
         self.assertNotIn("Success:", output.getvalue())
+
+    def test_output_to_stderr_reports_success_without_stdout(self):
+        client = Client({"id": ITEM, "displayName": "mirror", "properties": {"connectionId": CONNECTION}})
+        client.definitions[ITEM] = catalog.catalog_definition(CONNECTION)
+        argv = ["create-azmon-mirrored-catalog.py", "--output-to-stderr",
+                "--workspace-id", WORKSPACE, "--connection-id", CONNECTION,
+                "--source-workspace-id", SOURCE, "--name", "mirror"]
+        with patch.object(sys, "argv", argv), \
+                patch.dict(os.environ, {}, clear=True), \
+                patch.object(catalog, "verify_identity"), \
+                patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
+                contextlib.redirect_stdout(io.StringIO()) as output, \
+                contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(catalog.main(), 0)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("Checking Azure CLI service principal sign-in...", error.getvalue())
+        self.assertIn(f"Success: existing mirrored catalog verified: mirror ({ITEM})", error.getvalue())
+        self.assertFalse(client.creates)
+
+    def test_output_to_stderr_preserves_errors(self):
+        with patch.object(sys, "argv", ["create-azmon-mirrored-catalog.py", "--output-to-stderr"]), \
+                patch.dict(os.environ, {}, clear=True), \
+                patch.object(catalog, "verify_identity", side_effect=catalog.bootstrap.FabricError("Sign-in failed")), \
+                contextlib.redirect_stdout(io.StringIO()) as output, \
+                contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(catalog.main(), 1)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("Checking Azure CLI service principal sign-in...", error.getvalue())
+        self.assertIn("Error: Sign-in failed", error.getvalue())
+        self.assertNotIn("Success:", error.getvalue())
 
 
 if __name__ == "__main__":

@@ -346,12 +346,37 @@ python3 scripts/create-azmon-mirrored-catalog.py
 python3 scripts/create-azmon-mirrored-catalog.py --apply
 ```
 
+For another Log Analytics workspace, supply its name, resource group, and
+subscription. The signed-in service principal must be able to read that
+workspace and have a role on its existing Azure Monitor connection:
+
+```bash
+python3 scripts/create-azmon-mirrored-catalog.py \
+  --log-analytics-workspace '<workspace-name>' \
+  --resource-group '<resource-group>' \
+  --subscription '<subscription-id>'
+```
+
+The script resolves the workspace ID and finds its visible Service Principal
+connection; it does not create one. If none is visible, the connection may not
+exist or the identity may lack access. If more than one matches, pass the desired
+`--connection-id`. In workspace-name mode, the `AZMON_CONNECTION_ID` and
+`LOG_ANALYTICS_WORKSPACE_ID` environment variables are not used; explicit
+`--connection-id` and `--source-workspace-id` values are validated against the
+resolved workspace. The default catalog name is `azmon-<workspace-name>-mirror`;
+override it with `--name` or `AZMON_CATALOG_NAME`. `--resource-group` and
+`--subscription` can instead come from `LOG_ANALYTICS_RESOURCE_GROUP` and
+`AZURE_SUBSCRIPTION_ID`. Review the preview before rerunning with `--apply`.
+
 It prints progress while checking Azure and Fabric, and a success message with the
 catalog name and ID after creation or reuse is verified; a preview explicitly
-reports that nothing was created. It reports
-errors instead of overwriting a different item. New data can take about 15 minutes to become
-queryable; historical data is not backfilled. The script does not create or
-enable an Operations Agent or grant connection access.
+reports that nothing was created. If standard output is hidden in the terminal,
+add `--output-to-stderr` to send progress and results to standard error instead.
+This does not fix the terminal's standard-output configuration. Errors remain on
+standard error. The script reports errors instead of overwriting a different item.
+New data can take about 15 minutes to become queryable; historical data is not
+backfilled. The script does not create or enable an Operations Agent or grant
+connection access.
 
 Remove the role assignment, custom role definition if unused, Fabric workspace
 role, and app registration separately when no longer needed. Deleting the resource

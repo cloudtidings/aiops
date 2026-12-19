@@ -4,6 +4,7 @@
 import argparse
 import base64
 import binascii
+import contextlib
 import importlib.util
 import json
 import os
@@ -52,6 +53,31 @@ def verify_identity(app_id, tenant_id):
         raise bootstrap.FabricError("Azure CLI is not signed in as the expected service principal and tenant.")
 
 
+def resolve_source_workspace(name, resource_group, subscription):
+    executable = shutil.which("az")
+    if not executable:
+        raise bootstrap.FabricError("Azure CLI was not found on PATH.")
+    try:
+        result = subprocess.run(
+            [executable, "monitor", "log-analytics", "workspace", "show",
+             "--workspace-name", name, "--resource-group", resource_group,
+             "--subscription", subscription, "--query", "customerId",
+             "--output", "tsv", "--only-show-errors"],
+            check=True, capture_output=True, text=True,
+        )
+    except OSError as exc:
+        raise bootstrap.FabricError("Cannot start Azure CLI.") from exc
+    except subprocess.CalledProcessError as exc:
+        raise bootstrap.FabricError(
+            f"Azure CLI could not resolve the Log Analytics workspace (exit code {exc.returncode}); "
+            "check its name, resource group, subscription, and access."
+        ) from exc
+    try:
+        return bootstrap.uuid_argument(result.stdout.strip())
+    except argparse.ArgumentTypeError as exc:
+        raise bootstrap.FabricError("Azure CLI did not return a valid Log Analytics workspace ID.") from exc
+
+
 def list_pages(client, path):
     items = []
     current = path
@@ -75,6 +101,63 @@ def list_pages(client, path):
         else:
             current = None
     return items
+
+
+def find_connection(client, source_workspace_id):
+    matches = []
+    for connection in list_pages(client, "/connections"):
+        details = connection.get("connectionDetails", {})
+        if (details.get("type") == SOURCE_TYPE
+                and details.get("path", "").split(";", 1)[0].lower() == source_workspace_id.lower()
+                and connection.get("credentialDetails", {}).get("credentialType") == "ServicePrincipal"
+                and connection.get("myRole") in ("User", "UserWithReshare", "Owner")):
+            matches.append(connection)
+    if not matches:
+        raise bootstrap.FabricError(
+            "No matching service-principal connection is visible to the signed-in identity. "
+            "It may not exist, or the identity may lack a connection role."
+        )
+    if len(matches) > 1:
+        raise bootstrap.FabricError(
+            "Multiple matching connections are visible; specify the desired one with --connection-id."
+        )
+    connection = matches[0]
+    try:
+        connection_id = bootstrap.uuid_argument(connection["id"])
+    except (KeyError, argparse.ArgumentTypeError) as exc:
+        raise bootstrap.FabricError("The matching connection has no valid ID.") from exc
+    print(f"Found connection: {connection['displayName']} ({connection_id})", flush=True)
+    return connection_id
+
+
+def resolve_target(args, client):
+    if args.log_analytics_workspace is not None:
+        if not args.log_analytics_workspace.strip():
+            raise bootstrap.FabricError("The Log Analytics workspace name cannot be empty.")
+        if not args.resource_group or not args.subscription:
+            raise bootstrap.FabricError(
+                "Workspace-name lookup requires --resource-group and --subscription "
+                "(or LOG_ANALYTICS_RESOURCE_GROUP and AZURE_SUBSCRIPTION_ID)."
+            )
+        print("Resolving Log Analytics workspace...", flush=True)
+        source_id = resolve_source_workspace(
+            args.log_analytics_workspace, args.resource_group, args.subscription
+        )
+        if args.source_workspace_id and args.source_workspace_id.lower() != source_id.lower():
+            raise bootstrap.FabricError("The supplied source workspace ID does not match the workspace name.")
+        args.source_workspace_id = source_id
+        if not args.connection_id:
+            print("Finding an existing Azure Monitor connection...", flush=True)
+            args.connection_id = find_connection(client, source_id)
+        args.name = args.name or os.environ.get("AZMON_CATALOG_NAME") or f"azmon-{args.log_analytics_workspace}-mirror"
+    else:
+        args.source_workspace_id = args.source_workspace_id or bootstrap.uuid_argument(
+            os.environ.get("LOG_ANALYTICS_WORKSPACE_ID", "a1837b7d-3358-4d2d-9f7d-9b478f57b826")
+        )
+        args.connection_id = args.connection_id or bootstrap.uuid_argument(
+            os.environ.get("AZMON_CONNECTION_ID", "43671e9f-32c0-45af-a2ed-2e29e47baa8a")
+        )
+        args.name = args.name or os.environ.get("AZMON_CATALOG_NAME", "azmon-frti-platform-mirror")
 
 
 def catalog_definition(connection_id):
@@ -217,22 +300,33 @@ def main():
     parser.add_argument("--workspace-id", type=bootstrap.uuid_argument,
                         default=os.environ.get("FABRIC_WORKSPACE_ID", "52f07f91-f730-473a-8117-b7bb61ecdcd2"))
     parser.add_argument("--connection-id", type=bootstrap.uuid_argument,
-                        default=os.environ.get("AZMON_CONNECTION_ID", "43671e9f-32c0-45af-a2ed-2e29e47baa8a"))
+                        help="Existing connection ID; resolves ambiguity when looking up a workspace by name.")
     parser.add_argument("--source-workspace-id", type=bootstrap.uuid_argument,
-                        default=os.environ.get("LOG_ANALYTICS_WORKSPACE_ID", "a1837b7d-3358-4d2d-9f7d-9b478f57b826"))
+                        help="Log Analytics workspace ID; validated against the name when both are supplied.")
+    parser.add_argument("--log-analytics-workspace", help="Resolve this Log Analytics workspace by name.")
+    parser.add_argument("--resource-group", default=os.environ.get("LOG_ANALYTICS_RESOURCE_GROUP"),
+                        help="Source resource group, required for workspace-name lookup.")
+    parser.add_argument("--subscription", default=os.environ.get("AZURE_SUBSCRIPTION_ID"),
+                        help="Source subscription ID or name, required for workspace-name lookup.")
     parser.add_argument("--app-id", type=bootstrap.uuid_argument,
                         default=os.environ.get("AZURE_DEPLOYMENT_APP_ID", "4e319d9a-1e92-47a6-9660-feacd92f87a9"))
     parser.add_argument("--tenant-id", type=bootstrap.uuid_argument,
                         default=os.environ.get("AZURE_TENANT_ID", "0e3a70ba-c59d-43d2-b4d0-91f9cb142532"))
-    parser.add_argument("--name", default=os.environ.get("AZMON_CATALOG_NAME", "azmon-frti-platform-mirror"))
+    parser.add_argument("--name", help="Mirrored catalog name.")
     parser.add_argument("--apply", action="store_true", help="Create the catalog with the full root scope.")
+    parser.add_argument("--output-to-stderr", action="store_true",
+                        help="Write progress and results to standard error instead of standard output.")
     args = parser.parse_args()
     if os.environ.get("FABRIC_SP_PROFILE"):
         os.environ["AZURE_CONFIG_DIR"] = os.environ["FABRIC_SP_PROFILE"]
     try:
-        print("Checking Azure CLI service principal sign-in...", flush=True)
-        verify_identity(args.app_id, args.tenant_id)
-        deploy(args, bootstrap.FabricClient(request_headers=SKILL_HEADER))
+        output = contextlib.redirect_stdout(sys.stderr) if args.output_to_stderr else contextlib.nullcontext()
+        with output:
+            print("Checking Azure CLI service principal sign-in...", flush=True)
+            verify_identity(args.app_id, args.tenant_id)
+            client = bootstrap.FabricClient(request_headers=SKILL_HEADER)
+            resolve_target(args, client)
+            deploy(args, client)
     except (bootstrap.FabricError, argparse.ArgumentTypeError, KeyError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
