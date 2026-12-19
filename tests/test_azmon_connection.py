@@ -21,7 +21,8 @@ WORKSPACE = "55555555-5555-4555-8555-555555555555"
 
 
 class ConnectionTests(unittest.TestCase):
-    def run_script(self, *, reuse=False, mismatch=False, grant_failure=False):
+    def run_script(self, *, reuse=False, mismatch=False, grant_failure=False,
+                   existing_role="Owner", caller_role="Owner", grant_role="Owner"):
         requests = []
         commands = []
         env = {
@@ -66,10 +67,11 @@ class ConnectionTests(unittest.TestCase):
                     "displayName": "example",
                     "connectionDetails": {"type": "AzureMonitorMirroredCatalog", "path": source + ";endpoint"},
                     "credentialDetails": {"credentialType": "ServicePrincipal"},
-                    "myRole": "Owner",
+                    "myRole": caller_role,
                 }
             elif request.method == "GET" and path == f"connections/{CONNECTION}/roleAssignments":
-                response = ({"value": [{"principal": {"id": USER, "type": "User"}, "role": "User"}]}
+                response = ({"value": [{"id": USER, "principal": {"id": USER, "type": "User"},
+                                        "role": existing_role}]}
                             if reuse else {"value": [], "continuationToken": "next"})
             elif request.method == "GET" and path.endswith("?continuationToken=next"):
                 response = {"value": []}
@@ -79,9 +81,16 @@ class ConnectionTests(unittest.TestCase):
                         request.full_url, 403, "Forbidden", {}, io.BytesIO(b'{"errorCode":"Denied"}')
                     )
                 self.assertEqual(json.loads(request.data), {
-                    "principal": {"id": USER, "type": "User"}, "role": "User",
+                    "principal": {"id": USER, "type": "User"}, "role": "Owner",
                 })
-                response = {"principal": {"id": USER, "type": "User"}, "role": "User"}
+                response = {"principal": {"id": USER, "type": "User"}, "role": grant_role}
+            elif request.method == "PATCH" and path == f"connections/{CONNECTION}/roleAssignments/{USER}":
+                if grant_failure:
+                    raise urllib.error.HTTPError(
+                        request.full_url, 403, "Forbidden", {}, io.BytesIO(b'{"errorCode":"Denied"}')
+                    )
+                self.assertEqual(json.loads(request.data), {"role": "Owner"})
+                response = {"principal": {"id": USER, "type": "User"}, "role": grant_role}
             else:
                 raise AssertionError((request.method, path))
             return io.BytesIO(json.dumps(response).encode())
@@ -104,6 +113,7 @@ class ConnectionTests(unittest.TestCase):
         requests, commands, failure, output = self.run_script()
         self.assertIsNone(failure)
         self.assertIn(f"Connection setup succeeded: example ({CONNECTION})", output)
+        self.assertIn("Connection Owner access granted to admin.", output)
         self.assertIn(("POST", f"connections/{CONNECTION}/roleAssignments"), requests)
         self.assertEqual(next(profile for args, profile in commands if args[1:4] == [
             "keyvault", "secret", "show",
@@ -115,6 +125,29 @@ class ConnectionTests(unittest.TestCase):
         self.assertIn(f"Connection setup succeeded: example ({CONNECTION})", output)
         self.assertFalse(any(method == "POST" for method, _ in requests))
         self.assertFalse(any(args[1:4] == ["keyvault", "secret", "show"] for args, _ in commands))
+
+    def test_upgrades_existing_lower_role_to_owner(self):
+        for role in ("User", "UserWithReshare"):
+            with self.subTest(role=role):
+                requests, _, failure, output = self.run_script(reuse=True, existing_role=role)
+                self.assertIsNone(failure)
+                self.assertIn(("PATCH", f"connections/{CONNECTION}/roleAssignments/{USER}"), requests)
+                self.assertIn("Connection Owner access granted to admin.", output)
+
+    def test_rejects_pending_owner_without_success(self):
+        for options in ({"reuse": True, "existing_role": "PendingOwner"}, {"grant_role": "PendingOwner"}):
+            with self.subTest(options=options):
+                _, _, failure, output = self.run_script(**options)
+                self.assertIn("ownership is pending", failure)
+                self.assertNotIn("Connection setup succeeded:", output)
+
+    def test_caller_must_be_owner_to_upgrade_role(self):
+        requests, _, failure, output = self.run_script(
+            reuse=True, existing_role="User", caller_role="UserWithReshare"
+        )
+        self.assertIn("service principal must be a connection Owner", failure)
+        self.assertNotIn("Connection setup succeeded:", output)
+        self.assertFalse(any(method == "PATCH" for method, _ in requests))
 
     def test_rejects_mismatched_existing_connection(self):
         requests, _, failure, output = self.run_script(mismatch=True)
