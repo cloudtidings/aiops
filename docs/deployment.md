@@ -305,7 +305,10 @@ them for another environment. `FABRIC_SP_PROFILE` defaults to the current
 `AZURE_CONFIG_DIR`; set it explicitly if the service-principal profile is
 elsewhere. `KEY_VAULT_READER_PROFILE` defaults to the current user's Azure CLI
 profile and must be signed in as an identity that can read the secret. Existing
-environment variables override these defaults.
+environment variables override these defaults. The script grants that signed-in
+user the connection **User** role, which permits using the connection. Set
+`AZMON_CONNECTION_ID` to an existing matching connection ID to reuse it and grant
+access without creating another connection.
 
 ```bash
 python3 - <<'PY'
@@ -314,7 +317,9 @@ import os
 import shutil
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
 
 defaults = {
     "AZURE_TENANT_ID": "0e3a70ba-c59d-43d2-b4d0-91f9cb142532",
@@ -361,60 +366,124 @@ workspace_id = az(
 if not workspace_id:
     raise SystemExit("The Log Analytics workspace ID was not returned.")
 
-secret = az(
-    os.environ["KEY_VAULT_READER_PROFILE"], "keyvault", "secret", "show",
-    "--vault-name", os.environ["AZURE_KEY_VAULT_NAME"],
-    "--name", os.environ["AZURE_KEY_VAULT_SECRET_NAME"], "--query", "value", "-o", "tsv",
-)
-if not secret:
-    raise SystemExit("The Key Vault secret was empty.")
+reader_profile = os.environ["KEY_VAULT_READER_PROFILE"]
+reader = json.loads(az(reader_profile, "account", "show", "-o", "json"))
+if reader["user"]["type"] != "user":
+    raise SystemExit("The Key Vault reader profile must be signed in as the user to grant access.")
+try:
+    reader_id = str(uuid.UUID(az(reader_profile, "ad", "signed-in-user", "show", "--query", "id", "-o", "tsv")))
+except ValueError:
+    raise SystemExit("The signed-in user's object ID is not a valid UUID.")
+
 token = az(
     sp_profile, "account", "get-access-token", "--resource",
     "https://api.fabric.microsoft.com", "--query", "accessToken", "-o", "tsv",
 )
-body = {
-    "connectivityType": "ShareableCloud",
-    "displayName": os.environ["AZMON_CONNECTION_NAME"],
-    "connectionDetails": {
-        "type": "AzureMonitorMirroredCatalog",
-        "creationMethod": "AzureMonitorMirroredCatalog.Contents",
-        "parameters": [{"name": "workspaceId", "dataType": "Text", "value": workspace_id}],
-    },
-    "privacyLevel": "Organizational",
-    "credentialDetails": {
-        "singleSignOnType": "None", "connectionEncryption": "NotEncrypted",
-        "skipTestConnection": False,
-        "credentials": {
-            "credentialType": "ServicePrincipal", "tenantId": os.environ["AZURE_TENANT_ID"],
-            "servicePrincipalClientId": os.environ["AZURE_DEPLOYMENT_APP_ID"],
-            "servicePrincipalSecret": secret,
+
+def fabric(method, path, body=None):
+    request = urllib.request.Request(
+        "https://api.fabric.microsoft.com/v1/" + path,
+        data=json.dumps(body).encode("utf-8") if body is not None else None,
+        headers={
+            "Authorization": "Bearer " + token, "Content-Type": "application/json",
+            "x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli",
         },
-    },
-}
-request = urllib.request.Request(
-    "https://api.fabric.microsoft.com/v1/connections",
-    data=json.dumps(body).encode("utf-8"),
-    headers={
-        "Authorization": "Bearer " + token, "Content-Type": "application/json",
-        "x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli",
-    },
-    method="POST",
-)
-try:
-    with urllib.request.urlopen(request, timeout=60) as response:
-        connection = json.load(response)
-except urllib.error.HTTPError as error:
-    try:
-        details = json.load(error)
-    except (ValueError, UnicodeDecodeError):
-        details = {}
-    if not isinstance(details, dict):
-        details = {}
-    raise SystemExit(
-        f"Connection creation failed: HTTP {error.code}, "
-        f"code {details.get('errorCode', 'unknown')}, request ID {details.get('requestId', 'unknown')}."
+        method=method,
     )
-print(f"Connection created: {connection['displayName']} ({connection['id']})")
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        try:
+            details = json.load(error)
+        except (ValueError, UnicodeDecodeError):
+            details = {}
+        if not isinstance(details, dict):
+            details = {}
+        raise SystemExit(
+            f"Fabric request failed: HTTP {error.code}, "
+            f"code {details.get('errorCode', 'unknown')}, request ID {details.get('requestId', 'unknown')}."
+        )
+
+existing_id = os.environ.get("AZMON_CONNECTION_ID", "")
+if existing_id:
+    try:
+        connection_id = str(uuid.UUID(existing_id))
+    except ValueError:
+        raise SystemExit("AZMON_CONNECTION_ID must be a valid UUID.")
+    connection = fabric("GET", "connections/" + connection_id)
+    if (connection["connectionDetails"]["type"] != "AzureMonitorMirroredCatalog"
+            or connection["connectionDetails"]["path"].split(";", 1)[0].lower() != workspace_id.lower()
+            or connection["credentialDetails"]["credentialType"] != "ServicePrincipal"
+            or connection.get("myRole") not in ("Owner", "UserWithReshare")):
+        raise SystemExit("The existing connection does not match the source, credential, or required sharing role.")
+    print(f"Using existing connection: {connection['displayName']} ({connection_id})", flush=True)
+else:
+    secret = az(
+        reader_profile, "keyvault", "secret", "show",
+        "--vault-name", os.environ["AZURE_KEY_VAULT_NAME"],
+        "--name", os.environ["AZURE_KEY_VAULT_SECRET_NAME"], "--query", "value", "-o", "tsv",
+    )
+    if not secret:
+        raise SystemExit("The Key Vault secret was empty.")
+    body = {
+        "connectivityType": "ShareableCloud",
+        "displayName": os.environ["AZMON_CONNECTION_NAME"],
+        "connectionDetails": {
+            "type": "AzureMonitorMirroredCatalog",
+            "creationMethod": "AzureMonitorMirroredCatalog.Contents",
+            "parameters": [{"name": "workspaceId", "dataType": "Text", "value": workspace_id}],
+        },
+        "privacyLevel": "Organizational",
+        "credentialDetails": {
+            "singleSignOnType": "None", "connectionEncryption": "NotEncrypted",
+            "skipTestConnection": False,
+            "credentials": {
+                "credentialType": "ServicePrincipal", "tenantId": os.environ["AZURE_TENANT_ID"],
+                "servicePrincipalClientId": os.environ["AZURE_DEPLOYMENT_APP_ID"],
+                "servicePrincipalSecret": secret,
+            },
+        },
+    }
+    connection = fabric("POST", "connections", body)
+    connection_id = str(uuid.UUID(connection["id"]))
+    print(f"Connection created: {connection['displayName']} ({connection_id})", flush=True)
+
+try:
+    path = f"connections/{connection_id}/roleAssignments"
+    continuation = None
+    seen = set()
+    existing_role = None
+    while True:
+        page = fabric("GET", path + ("?" + urllib.parse.urlencode({"continuationToken": continuation}) if continuation else ""))
+        for assignment in page["value"]:
+            principal = assignment["principal"]
+            if principal.get("type") == "User" and principal.get("id", "").lower() == reader_id.lower():
+                existing_role = assignment["role"]
+                break
+        if existing_role:
+            break
+        continuation = page.get("continuationToken")
+        if not continuation:
+            break
+        if continuation in seen:
+            raise SystemExit("Connection role listing repeated a continuation token.")
+        seen.add(continuation)
+    if existing_role in ("User", "UserWithReshare", "Owner"):
+        print(f"Existing connection role retained for {reader['user']['name']}: {existing_role}.")
+    elif existing_role:
+        raise SystemExit(f"The user has connection role {existing_role}; review it before retrying.")
+    else:
+        grant = fabric("POST", path, {"principal": {"id": reader_id, "type": "User"}, "role": "User"})
+        if (grant.get("principal", {}).get("id", "").lower() != reader_id.lower()
+                or grant.get("principal", {}).get("type") != "User" or grant.get("role") != "User"):
+            raise SystemExit("Fabric did not confirm the requested connection role.")
+        print(f"Connection User access granted to {reader['user']['name']}.")
+except (SystemExit, urllib.error.URLError, OSError) as error:
+    raise SystemExit(
+        f"Connection {connection_id} exists, but access was not confirmed: {error}\n"
+        f"After resolving the error, set AZMON_CONNECTION_ID={connection_id} before retrying."
+    )
 PY
 ```
 
