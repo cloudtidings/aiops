@@ -102,8 +102,9 @@ def kusto_management_url(query_service_uri):
 
 class FabricClient:
     def __init__(self, token_provider=azure_cli_token, opener=None, sleep=time.sleep, clock=time.monotonic,
-                 kusto_token_provider=None):
+                 kusto_token_provider=None, request_headers=None):
         self.token_provider = token_provider
+        self.request_headers = dict(request_headers or {})
         self.kusto_token_provider = kusto_token_provider or (
             lambda: azure_cli_token("https://kusto.kusto.windows.net")
         )
@@ -137,6 +138,7 @@ class FabricClient:
         data = json.dumps(body).encode() if body is not None else None
         for attempt in range(5):
             request = urllib.request.Request(url, data=data, method=method, headers={
+                **self.request_headers,
                 "Authorization": "Bearer " + self.token_provider(),
                 "Content-Type": "application/json",
             })

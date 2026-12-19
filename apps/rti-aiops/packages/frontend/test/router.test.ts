@@ -29,3 +29,11 @@ test('policy setup and direct editing resolve before generic escalation details'
   assert.equal(sectionOf(route), 'escalations');
   assert.deepEqual(parseHash('#/escalations/real-policy').route, { name: 'escalation', id: 'real-policy' });
 });
+
+test('schedule setup and direct editing resolve before generic schedule details', () => {
+  assert.deepEqual(parseHash(`#${paths.scheduleSetup()}`).route, { name: 'scheduleSetup', id: null });
+  const { route } = parseHash(`#${paths.scheduleSetup('real-schedule')}`);
+  assert.deepEqual(route, { name: 'scheduleSetup', id: 'real-schedule' });
+  assert.equal(sectionOf(route), 'schedules');
+  assert.deepEqual(parseHash('#/schedules/real-schedule').route, { name: 'schedule', id: 'real-schedule' });
+});

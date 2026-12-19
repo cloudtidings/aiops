@@ -35,6 +35,7 @@ path rather than introducing a second producer or query identity:
 | `OnCallRoster` | Signed-in Entra users, independently registered from telemetry. See [real-user roster setup](mock-apps.md#rti-aiops-real-user-roster). |
 | `OnCallTeams` | Persisted team configuration and real roster membership, maintained through **Teams > Set up teams**. This does not deploy flows or assign shifts. |
 | `OnCallEscalationPolicies` | Persisted policies and ordered escalation steps, maintained through **Escalations > Create / edit policies**. External escalation execution remains simulated. |
+| `OnCallSchedules` | Saved schedule definitions, ordered rotation layers and explicitly assigned real roster members/overrides, maintained through **Schedules > Create / edit schedules**. Shift previews are computed locally; this does not materialize `OnCallShifts` or deploy notification flows. |
 
 The overview exposes input counts and the query refresh time. Each page exposes
 bounded trace, log, and metric samples from the loaded 60-minute detail window,
@@ -44,8 +45,8 @@ read-only, and query failures remain visible rather than becoming successful
 zero-valued results. Snapshot-only operation cannot enable a real-user roster.
 
 The built-in services, thresholds and simulated routing remain sample
-configuration; standalone teams and policies come from `OnCallTeams` and
-`OnCallEscalationPolicies`.
+configuration; standalone teams, policies and schedule definitions come from
+`OnCallTeams`, `OnCallEscalationPolicies` and `OnCallSchedules`.
 Before adding another workload, update the service/routing
 contract and validate its data semantics as described above. Registering a
 person does not enroll them in a team or shift, deploy a paging flow, or make

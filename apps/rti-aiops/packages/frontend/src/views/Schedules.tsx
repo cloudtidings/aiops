@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { CalendarClock, CalendarRange, ChevronLeft, ChevronRight, Download, Layers, RotateCcw, UserCog } from 'lucide-react';
 import { DAY, dateTime, HOUR, ONCALL_TABLES_KQL, scheduleView, shiftAround, toIcs, type Layer, type Lookup, type Schedule } from '@oncall';
 import { Gantt } from '../components/gantt';
-import { AvatarStack, Button, Card, CapabilityList, CodeBlock, Command, CommandBar, Crumbs, Disclosure, EmptyState, Person, Segmented, ViewHeader, toneOf } from '../components/ui';
+import { AvatarStack, Button, Card, CodeBlock, Command, CommandBar, Crumbs, Disclosure, EmptyState, Person, Segmented, ViewHeader, toneOf } from '../components/ui';
 import { downloadFile, utc } from '../lib/fabric';
 import { useData, useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';

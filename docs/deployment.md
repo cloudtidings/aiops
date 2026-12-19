@@ -203,6 +203,54 @@ export KUSTO_DATABASE="$(python3 -c \
 Use `queryServiceUri` for the collector and Grafana. The exporter SDK discovers
 ingestion endpoints; do not substitute `ingestionServiceUri`.
 
+### Optional: identity for Azure Monitor mirroring
+
+To deploy mirrored Azure Monitor items, use a separate service principal; this is
+not the collector's managed identity. The following setup requires permission to
+create Entra app registrations and service principals, create custom Azure roles
+at the source resource-group scope, assign roles on the Log Analytics workspace,
+and grant Contributor in the Fabric workspace. Fabric tenant settings must allow
+the service principal to use Fabric APIs. Review the
+[Microsoft mirroring tutorial](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial)
+and use only a Log Analytics workspace you are authorized to expose.
+
+The script grants Fabric **Contributor** and a custom Azure role with only
+workspace read, query read, and role-assignment write actions. The role definition
+is available within the source resource group, but the role assignment is scoped
+to the single specified Log Analytics workspace. **Role-assignment write is
+privileged:** it can grant other access at that scope. Azure Monitor table-level
+restrictions do not automatically carry over to Fabric; review access to the
+Fabric workspace and mirrored data before proceeding.
+
+```bash
+export LOG_ANALYTICS_RESOURCE_GROUP='<source resource group>'
+export LOG_ANALYTICS_WORKSPACE='<source workspace name>'
+export FABRIC_WORKSPACE_ID="$(python3 -c \
+  'import json; print(json.load(open("output/fabric.local.json"))["workspaceId"])')"
+
+# Preview; add --app-id <client UUID> to reuse an existing single-tenant app.
+python3 scripts/setup-azmon-deployment-identity.py \
+  --subscription "$AZURE_SUBSCRIPTION_ID" \
+  --resource-group "$LOG_ANALYTICS_RESOURCE_GROUP" \
+  --log-analytics-workspace "$LOG_ANALYTICS_WORKSPACE" \
+  --fabric-workspace-id "$FABRIC_WORKSPACE_ID"
+
+# After reviewing the scope and permissions above, rerun with --apply.
+```
+
+For a new identity, the script prints its client ID immediately; if a later step
+fails, rerun with `--app-id <client UUID> --apply`. It refuses to reuse an app
+based only on its name or alter an existing mismatched custom role. It creates no
+secret or certificate. Existing lower Fabric workspace roles are not upgraded
+automatically. Provision and protect authentication separately; Azure
+Monitor service-principal connections require a client secret, preferably stored
+in Azure Key Vault. No mirrored catalog or Operations Agent is created by this
+script; creating an Operations Agent requires a user identity.
+
+Remove the role assignment, custom role definition if unused, Fabric workspace
+role, and app registration separately when no longer needed. Deleting the resource
+group alone does not remove the Fabric role or Entra application.
+
 ## 4. Grant the collector permission to ingest
 
 Open the new Eventhouse in Fabric and select the `Observability` database query

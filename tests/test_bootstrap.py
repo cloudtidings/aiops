@@ -139,6 +139,15 @@ class BootstrapTests(unittest.TestCase):
         opener = QueueOpener(responses)
         return bootstrap.FabricClient(token_provider=lambda: "test-token", opener=opener, sleep=lambda seconds: None), opener
 
+    def test_extra_headers_are_sent_on_fabric_requests(self):
+        opener = QueueOpener([Response(200, {})])
+        client = bootstrap.FabricClient(
+            token_provider=lambda: "test-token", opener=opener,
+            request_headers={"x-ms-fabric-skill": "test-skill"},
+        )
+        client.request("GET", "/workspaces")
+        self.assertEqual(opener.requests[0].get_header("X-ms-fabric-skill"), "test-skill")
+
     def test_creation_waits_for_lro_result(self):
         client, opener = self.client([
             Response(202, {}, {"Location": bootstrap.API_ROOT + "/operations/op", "Retry-After": "1"}),

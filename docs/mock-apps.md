@@ -258,7 +258,7 @@ describes the existing OpenTelemetry inputs and their limits.
 
 1. As a database administrator, run [`fabric/oncall.kql`](../fabric/oncall.kql)
    in the same KQL database configured for the app. It creates or extends
-   `OnCallRoster`, `OnCallTeams` and `OnCallEscalationPolicies`; it does not load fictional records.
+   `OnCallRoster`, `OnCallTeams`, `OnCallEscalationPolicies` and `OnCallSchedules`; it does not load fictional records.
 2. Keep the existing public Entra/Kusto settings described above, and provide
    database read access plus **Table Ingestor on `OnCallRoster`** to the intended
    app users or an explicitly approved Entra group. Table Ingestor is sufficient
@@ -357,10 +357,48 @@ and native alert team IDs are display/routing metadata, not authorization.
 The backend accepts validated custom team IDs for native alerts, but does not
 use team metadata to authorize workspace access or publish simulated paging.
 
-The Schedules page shows **No schedules configured** when no schedule
-configuration is loaded for the real teams. Creating a team does not assign
-sample rotations or people to shifts, and the app does not yet load live
-schedule configuration from Eventhouse.
+Open **Schedules > Create / edit schedules** (`#/schedules/setup`):
+
+1. Explicitly initialize/upgrade `OnCallSchedules` (Database User/Admin).
+   No sample schedules or people are imported. Create a saved team first.
+2. Enter an immutable schedule ID, name, owning team and IANA time zone.
+   Add, remove and reorder rotation layers; later layers take precedence.
+3. Give each layer a name, ISO UTC rotation anchor and positive shift duration
+   in half-hour multiples. Select real roster people explicitly, then order
+   them using Move up/down. Empty member lists stay unassigned. The anchor
+   starts member 1's turn in a repeating rotation projected both before and
+   after that anchor; it is not an activation date.
+4. Optionally restrict coverage to weekdays and whole-hour ranges in the
+   schedule's time zone. Use separate layers for overnight ranges. Add
+   explicitly assigned overrides with UTC start/end on half-hour boundaries;
+   overrides take precedence over layers, and later overlapping overrides win.
+5. Save using database read access plus Table Ingestor on `OnCallSchedules`.
+   Success requires exact read-back, including member/layer/override order.
+   Team schedule links derive from the saved owning team without changing
+   team membership. Saved schedules become available as policy targets.
+
+The table stores `ScheduleId:string`, `Name:string`, `TeamId:string`,
+`TimeZone:string`, `Layers:dynamic`, `Overrides:dynamic` and `UpdatedAt:datetime`.
+Layer and override shapes match the shared `Schedule` model in
+[`apps/oncall/src/types.ts`](../apps/oncall/src/types.ts). Read the latest
+revision with:
+
+```kusto
+OnCallSchedules
+| summarize arg_max(UpdatedAt, *) by ScheduleId
+| project ScheduleId, Name, TeamId, TimeZone, Layers, Overrides
+```
+
+Schedule reads refresh every 30 seconds while visible. Missing tables,
+malformed rows and read/write errors are explicit, not seeded-data fallbacks.
+Revisions are append-only and last-save-wins, not transactional compare-and-swap;
+coordinate edits. IDs cannot be renamed and deletion is not supported.
+Timelines, upcoming shifts and ICS exports are computed locally on a 30-minute
+preview grid; local-time coverage edges can be approximate in time zones whose
+offsets are not half-hour aligned. **Saving definitions does not materialize
+`OnCallShifts`, deploy handover/notification jobs, or alter native Activator
+actions.** The Schedules page shows **No schedules configured** until a real
+definition is saved. Creating a team does not assign people to shifts.
 
 Open **Escalations > Create / edit policies** (`#/escalations/setup`) or follow
 **Create or edit escalation policies** in team setup:
@@ -370,9 +408,9 @@ Open **Escalations > Create / edit policies** (`#/escalations/setup`) or follow
    no real teams exist.
 2. Enter an immutable policy ID, name and owning team. Add, remove and reorder
    escalation steps. Each step selects current roster people, saved teams or
-   available schedule templates, a positive whole-minute escalation wait, and
-   notify-all or round-robin assignment. Schedule templates still have no
-   assigned shifts; they are not an operational schedule source.
+   saved schedule definitions, a positive whole-minute escalation wait, and
+   notify-all or round-robin assignment. Schedule targets use their explicit
+   real-person assignments; external policy execution remains simulated.
 3. Configure additional repeat cycles (0 runs the steps once) and whether the
    simulated page resolves after exhaustion. Save and read back the ordered
    configuration, using database read access plus Table Ingestor on the policy
