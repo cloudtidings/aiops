@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create or reuse an Azure Monitor connection and share it with a user."""
+"""Create or reuse an Azure Monitor connection and grant the signed-in user Owner."""
 
 import json
 import os
@@ -146,15 +146,15 @@ def main():
         path = f"connections/{connection_id}/roleAssignments"
         continuation = None
         seen = set()
-        existing_role = None
+        existing_assignment = None
         while True:
             page = fabric("GET", path + ("?" + urllib.parse.urlencode({"continuationToken": continuation}) if continuation else ""))
             for assignment in page["value"]:
                 principal = assignment["principal"]
                 if principal.get("type") == "User" and principal.get("id", "").lower() == reader_id.lower():
-                    existing_role = assignment["role"]
+                    existing_assignment = assignment
                     break
-            if existing_role:
+            if existing_assignment:
                 break
             continuation = page.get("continuationToken")
             if not continuation:
@@ -162,16 +162,33 @@ def main():
             if continuation in seen:
                 raise SystemExit("Connection role listing repeated a continuation token.")
             seen.add(continuation)
-        if existing_role in ("User", "UserWithReshare", "Owner"):
-            print(f"Existing connection role retained for {reader['user']['name']}: {existing_role}.")
-        elif existing_role:
-            raise SystemExit(f"The user has connection role {existing_role}; review it before retrying.")
+        existing_role = existing_assignment["role"] if existing_assignment else None
+        if existing_role == "Owner":
+            print(f"Existing connection Owner access retained for {reader['user']['name']}.")
         else:
-            grant = fabric("POST", path, {"principal": {"id": reader_id, "type": "User"}, "role": "User"})
+            if existing_role == "PendingOwner":
+                raise SystemExit("The user's connection ownership is pending; credentials must be updated before it becomes effective.")
+            if existing_role not in (None, "User", "UserWithReshare"):
+                raise SystemExit(f"The user has connection role {existing_role}; review it before retrying.")
+            caller_role = connection.get("myRole")
+            if caller_role is None:
+                caller_role = fabric("GET", "connections/" + connection_id).get("myRole")
+            if caller_role != "Owner":
+                raise SystemExit("The service principal must be a connection Owner to grant or update Owner access.")
+            if existing_assignment:
+                try:
+                    assignment_id = str(uuid.UUID(existing_assignment["id"]))
+                except (KeyError, ValueError, AttributeError, TypeError):
+                    raise SystemExit("The existing connection role assignment has no valid ID.")
+                grant = fabric("PATCH", f"{path}/{assignment_id}", {"role": "Owner"})
+            else:
+                grant = fabric("POST", path, {"principal": {"id": reader_id, "type": "User"}, "role": "Owner"})
+            if grant.get("role") == "PendingOwner":
+                raise SystemExit("The user's connection ownership is pending; credentials must be updated before it becomes effective.")
             if (grant.get("principal", {}).get("id", "").lower() != reader_id.lower()
-                    or grant.get("principal", {}).get("type") != "User" or grant.get("role") != "User"):
-                raise SystemExit("Fabric did not confirm the requested connection role.")
-            print(f"Connection User access granted to {reader['user']['name']}.")
+                    or grant.get("principal", {}).get("type") != "User" or grant.get("role") != "Owner"):
+                raise SystemExit("Fabric did not confirm the requested connection Owner role.")
+            print(f"Connection Owner access granted to {reader['user']['name']}.")
     except (SystemExit, urllib.error.URLError, OSError, ValueError, KeyError) as error:
         raise SystemExit(
             f"Connection {connection_id} exists, but access was not confirmed: {error}\n"

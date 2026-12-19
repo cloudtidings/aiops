@@ -306,10 +306,15 @@ them for another environment. `FABRIC_SP_PROFILE` defaults to the current
 elsewhere. `KEY_VAULT_READER_PROFILE` defaults to the current user's Azure CLI
 profile and must be signed in as an identity that can read the secret. Existing
 environment variables override these defaults. The script grants that signed-in
-user the connection **User** role, which permits using the connection. Set
-`AZMON_CONNECTION_ID` to an existing matching connection ID to reuse it and grant
-access without creating another connection.
-On success, the script prints the connection name and ID after access is confirmed.
+user the connection **Owner** role, including upgrading an existing User or
+UserWithReshare role. An Owner can manage credentials, share, and delete the
+connection, so make sure the reader profile is signed in as the intended Fabric
+admin. Set `AZMON_CONNECTION_ID` to an existing matching connection ID to reuse
+it without creating another connection. The service principal must be an Owner
+of a reused connection to grant or upgrade ownership. If Fabric reports
+`PendingOwner`, ownership is not yet effective and the script reports failure.
+On success, the script prints the connection name and ID after Owner access is
+confirmed.
 
 ```bash
 python3 scripts/create-azmon-connection.py
