@@ -133,9 +133,11 @@ def matches_root(definition, connection_id):
 
 def deploy(args, client):
     workspace_path = f"/workspaces/{args.workspace_id}"
+    print("Checking Fabric workspace...", flush=True)
     _, _, workspace = client.request("GET", workspace_path)
     if not workspace.get("capacityId"):
         raise bootstrap.FabricError("The Fabric workspace is not assigned to a capacity.")
+    print("Checking Azure Monitor connection...", flush=True)
     _, _, connection = client.request("GET", f"/connections/{args.connection_id}")
     details = connection.get("connectionDetails", {})
     if (details.get("type") != SOURCE_TYPE
@@ -145,6 +147,7 @@ def deploy(args, client):
         raise bootstrap.FabricError("The connection does not match the source, credential, or required access.")
 
     catalogs_path = workspace_path + "/mirroredCatalogs"
+    print("Checking for existing mirrored catalogs...", flush=True)
     catalogs = list_pages(client, catalogs_path)
     matching = []
     for catalog in catalogs:
@@ -168,6 +171,7 @@ def deploy(args, client):
               flush=True)
         return
 
+    print("Discovering source tables...", flush=True)
     connection_query = urllib.parse.urlencode({"connectionId": args.connection_id, "recursive": "true"})
     scopes = list_pages(client, workspace_path + "/catalogmirroring/scopes?" + connection_query)
     root = [scope for scope in scopes
@@ -190,6 +194,7 @@ def deploy(args, client):
         print(f"Preview complete: {args.name} was not created. Rerun with --apply to create it.", flush=True)
         return
 
+    print("Creating mirrored catalog; waiting for Fabric...", flush=True)
     created = client.mutate("POST", catalogs_path, {
         "displayName": args.name, "definition": catalog_definition(args.connection_id),
     }, result=True)
@@ -197,6 +202,7 @@ def deploy(args, client):
         raise bootstrap.FabricError("Fabric did not return the created catalog ID; inspect the workspace before retrying.")
     catalog_id = bootstrap.uuid_argument(created["id"])
     catalog_path = f"{catalogs_path}/{catalog_id}"
+    print("Verifying the created catalog...", flush=True)
     _, _, persisted = client.request("GET", catalog_path)
     if (persisted.get("id", "").lower() != catalog_id.lower()
             or persisted.get("displayName") != args.name
@@ -224,6 +230,7 @@ def main():
     if os.environ.get("FABRIC_SP_PROFILE"):
         os.environ["AZURE_CONFIG_DIR"] = os.environ["FABRIC_SP_PROFILE"]
     try:
+        print("Checking Azure CLI service principal sign-in...", flush=True)
         verify_identity(args.app_id, args.tenant_id)
         deploy(args, bootstrap.FabricClient(request_headers=SKILL_HEADER))
     except (bootstrap.FabricError, argparse.ArgumentTypeError, KeyError, ValueError) as exc:

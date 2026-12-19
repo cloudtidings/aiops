@@ -6,8 +6,10 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 import urllib.parse
 from unittest.mock import patch
@@ -94,6 +96,17 @@ class CatalogTests(unittest.TestCase):
         self.assertNotIn("Success:", output)
         self.assertFalse(client.creates)
 
+    def test_progress_is_printed_before_fabric_request_fails(self):
+        class FailingClient(Client):
+            def request(self, method, path, body=None):
+                raise catalog.bootstrap.FabricError("Fabric unavailable")
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaisesRegex(catalog.bootstrap.FabricError, "Fabric unavailable"):
+                catalog.deploy(arguments(), FailingClient())
+        self.assertIn("Checking Fabric workspace...", output.getvalue())
+        self.assertNotIn("Success:", output.getvalue())
+
     def test_apply_creates_and_verifies_full_root_scope(self):
         client = Client()
         output = self.deploy(arguments(apply=True), client)
@@ -163,6 +176,17 @@ class CatalogTests(unittest.TestCase):
                 patch.object(catalog.subprocess, "run", return_value=response):
             with self.assertRaisesRegex(catalog.bootstrap.FabricError, "expected service principal"):
                 catalog.verify_identity("expected-app", "tenant")
+
+    def test_signin_progress_is_printed_before_identity_check(self):
+        with patch.object(sys, "argv", ["create-azmon-mirrored-catalog.py"]), \
+                patch.dict(os.environ, {}, clear=True), \
+                patch.object(catalog, "verify_identity", side_effect=catalog.bootstrap.FabricError("Sign-in failed")), \
+                contextlib.redirect_stdout(io.StringIO()) as output, \
+                contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(catalog.main(), 1)
+        self.assertIn("Checking Azure CLI service principal sign-in...", output.getvalue())
+        self.assertIn("Sign-in failed", error.getvalue())
+        self.assertNotIn("Success:", output.getvalue())
 
 
 if __name__ == "__main__":
