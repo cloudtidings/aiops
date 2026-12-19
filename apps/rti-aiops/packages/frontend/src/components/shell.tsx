@@ -9,7 +9,6 @@ import {
   Grip,
   House,
   Menu,
-  MessageSquare,
   Monitor,
   Radio,
   RotateCcw,
