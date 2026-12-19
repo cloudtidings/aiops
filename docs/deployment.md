@@ -479,7 +479,7 @@ try:
                 or grant.get("principal", {}).get("type") != "User" or grant.get("role") != "User"):
             raise SystemExit("Fabric did not confirm the requested connection role.")
         print(f"Connection User access granted to {reader['user']['name']}.")
-except (SystemExit, urllib.error.URLError, OSError) as error:
+except (SystemExit, urllib.error.URLError, OSError, ValueError, KeyError) as error:
     raise SystemExit(
         f"Connection {connection_id} exists, but access was not confirmed: {error}\n"
         f"After resolving the error, set AZMON_CONNECTION_ID={connection_id} before retrying."
