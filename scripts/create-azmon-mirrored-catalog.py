@@ -95,7 +95,12 @@ def catalog_definition(connection_id):
 
 def read_definition(client, catalog_path):
     response = client.mutate("POST", catalog_path + "/getDefinition", None, result=True)
-    parts = response.get("definition", {}).get("parts", [])
+    definition_response = response.get("definition")
+    if not isinstance(definition_response, dict) or not isinstance(definition_response.get("parts"), list):
+        raise bootstrap.FabricError("Fabric returned an invalid mirrored catalog definition.")
+    parts = definition_response["parts"]
+    if any(not isinstance(part, dict) for part in parts):
+        raise bootstrap.FabricError("Fabric returned an invalid mirrored catalog definition.")
     matches = [part for part in parts if part.get("path") == "MirroredCatalogDefinition.json"]
     if len(matches) != 1 or matches[0].get("payloadType") != "InlineBase64":
         raise bootstrap.FabricError("The existing mirrored catalog has an unsupported definition.")
@@ -110,8 +115,14 @@ def read_definition(client, catalog_path):
 
 def matches_root(definition, connection_id):
     properties = definition.get("properties", {})
+    if not isinstance(properties, dict):
+        raise bootstrap.FabricError("The mirrored catalog definition has invalid properties.")
     source = properties.get("source", {})
+    if not isinstance(source, dict):
+        raise bootstrap.FabricError("The mirrored catalog definition has an invalid source.")
     details = source.get("typeProperties", {})
+    if not isinstance(details, dict):
+        raise bootstrap.FabricError("The mirrored catalog definition has invalid source properties.")
     return (
         source.get("type") == SOURCE_TYPE
         and str(details.get("connectionId", "")).lower() == connection_id.lower()
@@ -214,7 +225,7 @@ def main():
     try:
         verify_identity(args.app_id, args.tenant_id)
         deploy(args, bootstrap.FabricClient(request_headers=SKILL_HEADER))
-    except (bootstrap.FabricError, KeyError, ValueError) as exc:
+    except (bootstrap.FabricError, argparse.ArgumentTypeError, KeyError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return 0

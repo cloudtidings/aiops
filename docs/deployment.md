@@ -321,6 +321,31 @@ request bodies. Azure Monitor is not currently listed among the
 so the example does not assume that a Fabric Key Vault reference is supported.
 Connection creation alone does not create a mirrored item or enable an agent.
 
+#### Create the mirrored catalog
+
+The [mirrored catalog script](../scripts/create-azmon-mirrored-catalog.py) uses
+the signed-in deployment service principal and the existing Azure Monitor
+connection. It defaults to `fabric-rti-observability`, `azmon-frti-platform`, and
+the catalog name `azmon-frti-platform-mirror`; command-line options and
+environment variables can override these values. `FABRIC_SP_PROFILE`, when set,
+selects the Azure CLI profile; otherwise the current profile is used.
+
+The script previews the discovered tables first. Its root scope includes **all
+current and future tables** in the source, not only the tables displayed in the
+preview. Review the access implications before applying. For unattended runs,
+sign in the deployment service principal separately using a secure credential
+mechanism, then use `--apply` after approving the scope:
+
+```bash
+python3 scripts/create-azmon-mirrored-catalog.py
+python3 scripts/create-azmon-mirrored-catalog.py --apply
+```
+
+It verifies an existing matching catalog before reuse, and reports errors instead
+of overwriting a different item. New data can take about 15 minutes to become
+queryable; historical data is not backfilled. The script does not create or
+enable an Operations Agent or grant connection access.
+
 Remove the role assignment, custom role definition if unused, Fabric workspace
 role, and app registration separately when no longer needed. Deleting the resource
 group alone does not remove the Fabric role or Entra application.
