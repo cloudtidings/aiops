@@ -346,8 +346,9 @@ python3 scripts/create-azmon-mirrored-catalog.py
 python3 scripts/create-azmon-mirrored-catalog.py --apply
 ```
 
-It verifies an existing matching catalog before reuse, and reports errors instead
-of overwriting a different item. New data can take about 15 minutes to become
+It prints a success message with the catalog name and ID after creation or reuse
+is verified; a preview explicitly reports that nothing was created. It reports
+errors instead of overwriting a different item. New data can take about 15 minutes to become
 queryable; historical data is not backfilled. The script does not create or
 enable an Operations Agent or grant connection access.
 

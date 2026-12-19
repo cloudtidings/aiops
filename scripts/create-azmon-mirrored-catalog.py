@@ -164,7 +164,8 @@ def deploy(args, client):
     if len(matching) > 1:
         raise bootstrap.FabricError("Multiple mirrored catalogs match the connection and root scope; review them manually.")
     if matching:
-        print(f"Existing mirrored catalog confirmed: {matching[0]['displayName']} ({matching[0]['id']})")
+        print(f"Success: existing mirrored catalog verified: {matching[0]['displayName']} ({matching[0]['id']})",
+              flush=True)
         return
 
     connection_query = urllib.parse.urlencode({"connectionId": args.connection_id, "recursive": "true"})
@@ -186,7 +187,7 @@ def deploy(args, client):
         "apply": args.apply,
     }, indent=2), flush=True)
     if not args.apply:
-        print("Preview only; rerun with --apply to create the catalog.")
+        print(f"Preview complete: {args.name} was not created. Rerun with --apply to create it.", flush=True)
         return
 
     created = client.mutate("POST", catalogs_path, {
@@ -201,7 +202,7 @@ def deploy(args, client):
             or persisted.get("displayName") != args.name
             or not matches_root(read_definition(client, catalog_path), args.connection_id)):
         raise bootstrap.FabricError("The created catalog could not be verified; inspect it before retrying.")
-    print(f"Mirrored catalog created and verified: {persisted['displayName']} ({catalog_id})")
+    print(f"Success: mirrored catalog created and verified: {persisted['displayName']} ({catalog_id})", flush=True)
     print("New source data may take about 15 minutes to become queryable. The Operations Agent was not enabled.")
 
 

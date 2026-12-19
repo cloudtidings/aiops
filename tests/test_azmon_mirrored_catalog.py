@@ -90,13 +90,14 @@ class CatalogTests(unittest.TestCase):
         client = Client()
         output = self.deploy(arguments(), client)
         self.assertIn("ContainerAppSystemLogs", output)
-        self.assertIn("Preview only", output)
+        self.assertIn("Preview complete: mirror was not created. Rerun with --apply", output)
+        self.assertNotIn("Success:", output)
         self.assertFalse(client.creates)
 
     def test_apply_creates_and_verifies_full_root_scope(self):
         client = Client()
         output = self.deploy(arguments(apply=True), client)
-        self.assertIn("created and verified", output)
+        self.assertIn(f"Success: mirrored catalog created and verified: mirror ({ITEM})", output)
         self.assertEqual(len(client.creates), 1)
         part = client.creates[0]["definition"]["parts"][0]
         definition = json.loads(base64.b64decode(part["payload"]))
@@ -110,7 +111,7 @@ class CatalogTests(unittest.TestCase):
         client = Client({"id": ITEM, "displayName": "mirror", "properties": {"connectionId": CONNECTION}})
         client.definitions[ITEM] = catalog.catalog_definition(CONNECTION)
         output = self.deploy(arguments(apply=True), client)
-        self.assertIn("Existing mirrored catalog confirmed", output)
+        self.assertIn(f"Success: existing mirrored catalog verified: mirror ({ITEM})", output)
         self.assertFalse(client.creates)
 
     def test_created_catalog_must_have_expected_definition(self):
@@ -123,8 +124,10 @@ class CatalogTests(unittest.TestCase):
                     )}
                 return result_body
 
-        with self.assertRaisesRegex(catalog.bootstrap.FabricError, "could not be verified"):
-            self.deploy(arguments(apply=True), WrongDefinitionClient())
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaisesRegex(catalog.bootstrap.FabricError, "could not be verified"):
+                catalog.deploy(arguments(apply=True), WrongDefinitionClient())
+        self.assertNotIn("Success:", output.getvalue())
 
     def test_existing_name_with_different_scope_is_rejected(self):
         client = Client({"id": ITEM, "displayName": "mirror", "properties": {"connectionId": CONNECTION}})
