@@ -6,6 +6,13 @@ Container Apps job, it sends telemetry **continuously** to the same Fabric KQL
 database, so dashboards stay live. It is Terraform-only and off by default
 (`deploy_aks = false`).
 
+The [main Bash entry point](deployment.md#main-deployment-script) also supports
+`ENABLE_AKS=true`. It reuses the same Terraform AKS module through a standalone
+wrapper and places the cluster in `rg-observability-demo-apps` by default,
+separate from the collector and monitoring foundation. Its state is separate
+from the main Terraform deployment described below. Choose one path for each
+cluster; do not apply both to the same resources.
+
 ```mermaid
 flowchart LR
   subgraph AKS["AKS cluster, namespace otel-demo"]

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run with Bash, not "source": failures must stop the deployment.
 set -Eeuo pipefail
+umask 077
 trap 'printf "Setup failed at line %s. Review the error and deployed resources before retrying.\n" "$LINENO" >&2' ERR
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,6 +30,7 @@ ENABLE_AZMON_IDENTITY="${ENABLE_AZMON_IDENTITY:-true}"
 ENABLE_AZMON_CONNECTION="${ENABLE_AZMON_CONNECTION:-true}"
 ENABLE_AZMON_CATALOG="${ENABLE_AZMON_CATALOG:-true}"
 ENABLE_AKS="${ENABLE_AKS:-false}"
+PROVISION_AKS="${PROVISION_AKS:-true}"
 ENABLE_RUM="${ENABLE_RUM:-false}"
 ENABLE_EVENT_HUBS="${ENABLE_EVENT_HUBS:-false}"
 ENABLE_APPS="${ENABLE_APPS:-true}"
@@ -55,7 +57,7 @@ output() {
 }
 
 for flag in DEPLOY_GRAFANA DEPLOY_FABRIC_DASHBOARDS RUN_DEMO UPDATE_SCHEMA \
-  ENABLE_AZMON_IDENTITY ENABLE_AZMON_CONNECTION ENABLE_AZMON_CATALOG ENABLE_AKS \
+  ENABLE_AZMON_IDENTITY ENABLE_AZMON_CONNECTION ENABLE_AZMON_CATALOG ENABLE_AKS PROVISION_AKS \
   ENABLE_RUM ENABLE_EVENT_HUBS ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_AGENT \
   ENABLE_DATA_AGENT ENABLE_OPS_AGENT ENABLE_SRE_GRANTS; do
   [[ "${!flag}" == true || "${!flag}" == false ]] || fail "$flag must be true or false."
@@ -72,7 +74,7 @@ case "${1:---plan}" in
       printf '%s=%s\n' "$flag" "${!flag}"
     done
     printf 'Offline plan only. Existing Fabric capacity required. Run with --apply to create billable resources.\n'
-    printf 'AKS uses a separately provisioned cluster; Event Hubs creates only the broker foundation.\n'
+    printf 'PROVISION_AKS=%s (used only with ENABLE_AKS=true). Event Hubs creates only the broker foundation.\n' "$PROVISION_AKS"
     exit 0 ;;
   --apply) [[ $# == 1 ]] || fail "Usage: bash setup.sh [--plan|--apply]" ;;
   *) fail "Usage: bash setup.sh [--plan|--apply]" ;;
@@ -85,8 +87,13 @@ tool "$PYTHON"
 "$PYTHON" -c 'import sys; assert sys.version_info >= (3,10), "Python 3.10+ is required"'
 if [[ "$DEPLOY_GRAFANA" == true ]]; then require GRAFANA_ADMIN_PRINCIPAL_ID; fi
 if [[ "$ENABLE_AKS" == true ]]; then
-  for name in AKS_CLUSTER AKS_HELM_VALUES KUBECONFIG; do require "$name"; done
-  [[ -f "$AKS_HELM_VALUES" ]] || fail "AKS_HELM_VALUES must be an existing reviewed Helm values file."
+  if [[ "$PROVISION_AKS" == true ]]; then
+    require AKS_ADMIN_PRINCIPAL_ID
+    tool terraform
+  else
+    for name in AKS_CLUSTER AKS_HELM_VALUES; do require "$name"; done
+    [[ -f "$AKS_HELM_VALUES" ]] || fail "AKS_HELM_VALUES must be an existing reviewed Helm values file."
+  fi
   for command in kubectl kubelogin helm; do tool "$command"; done
 fi
 [[ "$ENABLE_RUM" == false || "$ENABLE_AKS" == true ]] || fail "ENABLE_RUM requires ENABLE_AKS and its workload identity."
@@ -118,6 +125,10 @@ if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
   require SRE_LEDGER_CLIENT_ID
   require SRE_AGENT_IDENTITY_CLIENT_ID
 fi
+if [[ "$ENABLE_MONITORING" == true ]]; then
+  require AIOPS_EMAIL
+  require AIOPS_TEAMS
+fi
 
 # Reuse the selected CLI profile; never initiate or replace a shared login.
 az account set --subscription "$AZURE_SUBSCRIPTION_ID"
@@ -136,6 +147,7 @@ for provider in "${providers[@]}"; do
 done
 
 mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 az group create --name "$RESOURCE_GROUP" --location "$LOCATION" --output none
 az group create --name "$DEMO_RESOURCE_GROUP" --location "$LOCATION" --output none
 parameters=("location=$LOCATION" "deployFabricCapacity=false" "deployManagedGrafana=$DEPLOY_GRAFANA" \
@@ -147,6 +159,7 @@ az deployment group create --name "$FOUNDATION_DEPLOYMENT" --resource-group "$RE
 export COLLECTOR_CLIENT_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityClientId)"
 export COLLECTOR_TENANT_ID="$(output "$FOUNDATION_DEPLOYMENT" tenantId)"
 export COLLECTOR_PRINCIPAL_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityPrincipalId)"
+export COLLECTOR_IDENTITY_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityResourceId)"
 
 bootstrap_args=(--capacity-id "$FABRIC_CAPACITY_ID" --workspace-name "$WORKSPACE_NAME" \
   --eventhouse-name "$EVENTHOUSE_NAME" --database-name "$KUSTO_DATABASE")
@@ -229,12 +242,50 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
 fi
 
 if [[ "$ENABLE_AKS" == true ]]; then
-  export KUBECONFIG
+  if [[ "$PROVISION_AKS" == true ]]; then
+    mkdir -p "$OUTPUT_DIR/aks"
+    export AKS_ADMIN_PRINCIPAL_ID
+    "$PYTHON" - "$OUTPUT_DIR/aks/settings.local.tfvars.json" <<'PY'
+import json, os, sys
+from pathlib import Path
+settings = {key: os.environ[name] for key, name in {
+    "subscription_id": "AZURE_SUBSCRIPTION_ID", "tenant_id": "AZURE_TENANT_ID",
+    "resource_group_name": "DEMO_RESOURCE_GROUP", "location": "LOCATION",
+    "collector_identity_id": "COLLECTOR_IDENTITY_ID", "admin_principal_id": "AKS_ADMIN_PRINCIPAL_ID",
+}.items()}
+settings.update(admin_principal_type=os.environ.get("AKS_ADMIN_PRINCIPAL_TYPE", "User"),
+                environment=os.environ.get("AKS_ENVIRONMENT", "demo"),
+                project=os.environ.get("AKS_PROJECT", "observability"),
+                authorized_ip_ranges=json.loads(os.environ.get("AKS_AUTHORIZED_IP_RANGES", "[]")))
+Path(sys.argv[1]).write_text(json.dumps({"settings": settings}))
+PY
+    export TF_DATA_DIR="$OUTPUT_DIR/aks/.terraform"
+    terraform -chdir=infra/optional/aks-demo init -input=false \
+      -backend-config="path=$OUTPUT_DIR/aks/terraform.tfstate"
+    terraform -chdir=infra/optional/aks-demo plan -input=false \
+      -var-file="$OUTPUT_DIR/aks/settings.local.tfvars.json" -out="$OUTPUT_DIR/aks/deploy.tfplan"
+    terraform -chdir=infra/optional/aks-demo show -json "$OUTPUT_DIR/aks/deploy.tfplan" > "$OUTPUT_DIR/aks/plan.local.json"
+    "$PYTHON" -c 'import json,sys; p=json.load(open(sys.argv[1])); assert not any("delete" in r["change"]["actions"] for r in p.get("resource_changes", [])), "AKS plan contains deletion or replacement; review and apply separately"' "$OUTPUT_DIR/aks/plan.local.json"
+    terraform -chdir=infra/optional/aks-demo apply -input=false "$OUTPUT_DIR/aks/deploy.tfplan"
+    AKS_CLUSTER="$(terraform -chdir=infra/optional/aks-demo output -raw cluster_name)"
+    [[ -n "$AKS_CLUSTER" ]] || fail "Terraform returned no AKS cluster name."
+    export AKS_CLUSTER
+    AKS_HELM_VALUES="$OUTPUT_DIR/aks/helm.local.yaml"
+    "$PYTHON" -c 'import json,os; print(json.dumps({"clusterName":os.environ["AKS_CLUSTER"], "kusto":{"clusterUri":os.environ["KUSTO_CLUSTER_URI"],"database":os.environ["KUSTO_DATABASE"]}, "workloadIdentity":{"clientId":os.environ["COLLECTOR_CLIENT_ID"],"tenantId":os.environ["COLLECTOR_TENANT_ID"]}}))' \
+      > "$AKS_HELM_VALUES"
+  fi
+  export AKS_CLUSTER
+  export KUBECONFIG="${KUBECONFIG:-$OUTPUT_DIR/aks-demo.config}"
+  # An existing cluster must already trust this collector identity. Never change
+  # an unrelated cluster's federated credentials through the reuse path.
   az aks get-credentials --resource-group "$DEMO_RESOURCE_GROUP" --name "$AKS_CLUSTER" --file "$KUBECONFIG"
   kubelogin convert-kubeconfig --login azurecli --kubeconfig "$KUBECONFIG"
   kubectl apply -f k8s/namespace.yaml
   helm upgrade --install otel-demo k8s/otel-demo --namespace otel-demo \
-    --values "$AKS_HELM_VALUES" --wait --timeout 10m
+    --values "$AKS_HELM_VALUES" --set-string "clusterName=$AKS_CLUSTER" \
+    --set-string "kusto.clusterUri=$KUSTO_CLUSTER_URI" --set-string "kusto.database=$KUSTO_DATABASE" \
+    --set-string "workloadIdentity.clientId=$COLLECTOR_CLIENT_ID" \
+    --set-string "workloadIdentity.tenantId=$COLLECTOR_TENANT_ID" --wait --timeout 10m
 fi
 if [[ "$ENABLE_RUM" == true ]]; then
   law="$(output "$RUNTIME_DEPLOYMENT" platformLogAnalyticsWorkspaceId)"
@@ -275,11 +326,13 @@ if [[ "$ENABLE_APPS" == true ]]; then
   (cd apps; npm ci --ignore-scripts; npm ci --ignore-scripts --prefix rti-oncall/packages/functions; \
     npm ci --ignore-scripts --prefix rti-aiops/packages/functions)
   for app in rti-oncall rti-aiops; do
-    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up --workspace-id "$FABRIC_WORKSPACE_ID")
+    item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
+    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up --workspace-id "$FABRIC_WORKSPACE_ID" --item-name "$item")
   done
   "$PYTHON" scripts/configure-mock-live.py --apps rti-oncall rti-aiops
   for app in rti-oncall rti-aiops; do
-    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up --workspace-id "$FABRIC_WORKSPACE_ID")
+    item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
+    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up --workspace-id "$FABRIC_WORKSPACE_ID" --item-name "$item")
   done
 fi
 monitoring_args=(--workspace "$WORKSPACE_NAME" --eventhouse "$EVENTHOUSE_NAME" \

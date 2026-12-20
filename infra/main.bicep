@@ -142,6 +142,7 @@ output grafanaEndpoint string = deployManagedGrafana ? grafana!.properties.endpo
 output grafanaPrincipalId string = deployManagedGrafana ? grafana!.identity.principalId : ''
 output collectorIdentityClientId string = collectorIdentity.properties.clientId
 output collectorIdentityPrincipalId string = collectorIdentity.properties.principalId
+output collectorIdentityResourceId string = collectorIdentity.id
 output tenantId string = tenant().tenantId
 output collectorAppName string = deployCollector ? collector!.outputs.collectorAppName : ''
 output collectorInternalEndpoint string = deployCollector ? collector!.outputs.collectorInternalEndpoint : ''

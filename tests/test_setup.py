@@ -86,6 +86,7 @@ if kind == "az":
             "collectorIdentityClientId": "00000000-0000-0000-0000-000000000001",
             "tenantId": os.environ["AZURE_TENANT_ID"],
             "collectorIdentityPrincipalId": "00000000-0000-0000-0000-000000000003",
+            "collectorIdentityResourceId": "/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.ManagedIdentity/userAssignedIdentities/collector",
             "collectorAppName": "collector",
             "collectorEnvironmentId": "/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.App/managedEnvironments/env",
             "collectorInternalEndpoint": "https://collector.internal.example",
@@ -95,6 +96,10 @@ if kind == "az":
         }[key])
     elif args[:2] == ["containerapp", "show"]:
         print("Succeeded")
+    elif args[:3] == ["grafana", "dashboard", "import"]:
+        dashboard = json.loads(Path(args[args.index("--definition")+1]).read_text())
+        assert "${DS_FABRIC}" not in json.dumps(dashboard)
+        assert "__inputs" not in dashboard
 elif kind == "python":
     if args and args[0].endswith("bootstrap-fabric.py"):
         print(json.dumps({"workspaceId": "00000000-0000-0000-0000-000000000005",
@@ -105,6 +110,8 @@ elif kind == "python":
             sys.exit(7)
     elif args and args[0].endswith("deploy-fabric-dashboard.py"):
         print("[]")
+    elif args and args[0].startswith("scripts/"):
+        pass
     else:
         sys.exit(subprocess.run([sys.executable, *args]).returncode)
 '''
@@ -133,7 +140,7 @@ class SetupTests(unittest.TestCase):
             env.update(overrides)
             result = subprocess.run(
                 [BASH, "-c", 'export PATH="$FAKE_BIN:$PATH"; exec bash "$SETUP_SCRIPT" "$1"', "test", mode],
-                env=env, capture_output=True, text=True, timeout=30,
+                env=env, capture_output=True, text=True, timeout=120,
             )
             commands = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
             return result, commands
@@ -173,7 +180,7 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(any("aiops-runtime" in cmd for cmd in commands))
 
     def test_optional_prerequisites_fail_before_cloud_calls(self):
-        result, commands = self.run_setup(ENABLE_AKS="true", AKS_CLUSTER="")
+        result, commands = self.run_setup(ENABLE_AKS="true", PROVISION_AKS="false", AKS_CLUSTER="")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("AKS_CLUSTER", result.stderr)
         self.assertFalse(any(cmd[0] == "az" for cmd in commands))

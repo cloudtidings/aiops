@@ -46,6 +46,13 @@ reach the collector. This is not a claim of VNet isolation or private connectivi
 to Fabric. The job uses HTTPS at the ingress; the ingress forwards to the OTLP
 receiver inside the environment.
 
+The main [`setup.sh`](../setup.sh) deployment keeps the collector, its identity,
+environment and platform diagnostics in the monitoring resource group. The
+synthetic job and optional AKS cluster belong to a separate demo resource group.
+The job still uses the collector's Container Apps environment; resource-group
+separation does not require public collector ingress. The original individual
+Bicep/Terraform paths retain their single-group defaults.
+
 ## One event through the system
 
 ![Telemetry data flow from a finite producer through raw tables, incremental summaries and KQL into a dashboard.](assets/data-flow.png)

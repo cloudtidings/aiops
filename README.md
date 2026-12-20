@@ -102,9 +102,13 @@ output, or customer telemetry.
 
 ## Quick Start: Azure (recommended)
 
-The baseline is a staged deployment, not a one-command installer. Billable
-resource switches are **off by default**; review cost and enable them deliberately.
-Use one IaC owner per Azure resource.
+Use the variable-driven [`setup.sh`](setup.sh) entry point or follow the staged
+guides below. The script defaults to an offline plan; `--apply` deploys the
+collector and Grafana, while optional integrations remain opt-in. Its synthetic
+job and optional AKS cluster use a separate demo resource group. See the
+[script configuration](docs/deployment.md#main-deployment-script) for variables,
+permissions, and costs. The individual IaC templates still keep billable
+switches off by default. Use one IaC owner per Azure resource.
 
 ### 1. Provision the foundation and bootstrap Fabric
 

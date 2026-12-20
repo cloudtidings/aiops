@@ -8,6 +8,101 @@ This page uses **Bicep**. For the parallel IaC option, follow the
 [Terraform deployment guide](terraform-deployment.md); choose one owner for each
 Azure resource.
 
+## Main deployment script
+
+[`setup.sh`](../setup.sh) orchestrates the baseline and optional integrations.
+Run it with Bash (Git Bash on Windows), not `source`. It uses environment
+variables, the existing Azure CLI login, and the individual Python deployment
+tools. It does not create credentials or start an interactive Azure login.
+
+```bash
+export AZURE_TENANT_ID='<tenant UUID>'
+export AZURE_SUBSCRIPTION_ID='<subscription UUID>'
+export FABRIC_CAPACITY_ID='<existing active Fabric capacity UUID>'
+export RESOURCE_GROUP='rg-aiops'
+export DEMO_RESOURCE_GROUP='rg-observability-demo-apps'
+export LOCATION='australiaeast'
+export WORKSPACE_NAME='WKS-Observability'
+export EVENTHOUSE_NAME='EH-Observability'
+export KUSTO_DATABASE='DB-Observability'
+export GRAFANA_ADMIN_PRINCIPAL_ID='<Entra administrator object UUID>'
+
+az login --tenant "$AZURE_TENANT_ID"
+bash setup.sh --plan
+bash setup.sh --apply
+```
+
+The default invocation is an **offline plan**, not an Azure what-if. `--apply`
+explicitly authorizes billable deployment. The operator needs database
+administrator access for the collector grant and Grafana administration for
+data-source/dashboard configuration, as well as the permissions below.
+Set `PYTHON=python` if `python3` is unavailable. Set
+`GRAFANA_ADMIN_PRINCIPAL_TYPE=Group` or `ServicePrincipal` when appropriate.
+
+The script registers and waits for **all six** providers:
+`Microsoft.ManagedIdentity`, `Microsoft.Dashboard`, `Microsoft.App`,
+`Microsoft.OperationalInsights`, `Microsoft.Insights`, and `Microsoft.Fabric`.
+It verifies registration before creating resources. Additional providers are
+registered for enabled AKS/Event Hubs stages.
+
+The monitoring resource group contains Grafana, the collector managed identity,
+Container Apps environment, collector, and platform Log Analytics workspace.
+The **synthetic job and optional AKS cluster** use `DEMO_RESOURCE_GROUP`; AKS
+creates its own managed node resource group beneath that naming convention.
+The job references the monitoring group's existing Container Apps environment,
+retaining internal collector access and shared platform diagnostics. Resource
+groups separate resource ownership, not network access. Both groups must differ
+and use the same subscription and workload region. Fabric items remain in the
+dedicated Fabric workspace.
+
+Deployment proceeds through the foundation, Fabric bootstrap, verified
+Database Ingestor grant, collector runtime, separate job, and dashboards.
+[`grant-collector-ingestion.py`](../scripts/grant-collector-ingestion.py)
+verifies the exact application principal before the collector can start.
+The script reads resource IDs and endpoints from deployment outputs instead of
+hard-coding them. Results and optional AKS state are in the ignored `output/`
+directory; `OUTPUT_DIR` can override it except when deploying the apps.
+Protect and retain that directory, particularly Terraform state.
+
+### Opt-in stages
+
+Set each desired flag to `true` before running the script. All optional
+integrations and the demo execution are off by default.
+
+| Variable | Behavior and additional requirements |
+| --- | --- |
+| `DEPLOY_GRAFANA` | Defaults to `true`; provisions Grafana, configures the managed-identity data source, and imports the three dashboards. Set `false` to omit it. The Azure CLI `amg` extension is required (current CLI can install it automatically). |
+| `DEPLOY_FABRIC_DASHBOARDS` | Defaults to `true`; publishes the baseline native dashboards. |
+| `RUN_DEMO` | Starts one manual job in the demo group. It does not wait for telemetry acceptance. |
+| `UPDATE_SCHEMA` | Applies the reviewed baseline schema to an existing database. |
+| `ENABLE_AKS` | Provisions the demo cluster through the [standalone Terraform wrapper](../infra/optional/aks-demo/main.tf), reusing the existing AKS module, then installs the chart. Requires Terraform, Helm, kubectl, kubelogin, and `AKS_ADMIN_PRINCIPAL_ID`. |
+| `PROVISION_AKS` | Defaults to `true` when AKS is enabled. Set `false` to reuse `AKS_CLUSTER` in the demo group with an existing `AKS_HELM_VALUES` file and an already configured collector federated credential. |
+| `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
+| `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. Requires `FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID`. It does **not** implement Eventstream/Kafka ingestion or projections. |
+| `ENABLE_APPS` | Requires Node.js 24+, npm, npx and a Rayfin user login. Deploys both apps, calls the live configuration script, then redeploys the configured bundles. Secrets and viewer grants remain separate; see [the app guide](mock-apps.md). |
+| `ENABLE_AZMON_IDENTITY` | Sets up grants for an existing `AZURE_DEPLOYMENT_APP_ID`. Requires `LOG_ANALYTICS_RESOURCE_GROUP` and `LOG_ANALYTICS_WORKSPACE`. No secret is created. |
+| `ENABLE_AZMON_CONNECTION` | Calls the connection tool using preauthenticated `FABRIC_SP_PROFILE` and `KEY_VAULT_READER_PROFILE`, plus `AZURE_KEY_VAULT_NAME`, `AZURE_KEY_VAULT_SECRET_NAME`, and `AZMON_CONNECTION_NAME`. Set `AZMON_CONNECTION_ID` to reuse a connection. |
+| `ENABLE_AZMON_CATALOG` | Mirrors only the three AIOps tables. Requires the preauthenticated service-principal profile, `AZURE_DEPLOYMENT_APP_ID`, source workspace name/group, `AZMON_CONNECTION_ID`, `LOG_ANALYTICS_WORKSPACE_ID`, and `AZMON_CATALOG_NAME`. Obtain the connection ID first when creating a new connection. |
+| `ENABLE_MONITORING` | Installs monitoring KQL and reconciles **stopped** rules. Requires Node.js 24+ and approved `AIOPS_EMAIL` and `AIOPS_TEAMS` recipients. Delivery canary and enabling notifications remain separate approvals. |
+| `ENABLE_SRE_AGENT` | Provisions and verifies the Azure SRE Agent in the monitoring group. Requires `SRE_REVIEWED_SHA256` from the existing provisioner's plan and `SRE_APPROVED_REGION`; the SRE portal gates remain separate. |
+| `ENABLE_DATA_AGENT`, `ENABLE_OPS_AGENT` | Install prerequisite monitoring/SRE KQL and deploy the requested Fabric agents. Operations Agent stays stopped pending portal review. |
+| `ENABLE_SRE_GRANTS` | Installs prerequisite KQL and applies explicit ledger/reader grants. Requires `SRE_LEDGER_CLIENT_ID` and `SRE_AGENT_IDENTITY_CLIENT_ID`. |
+
+For AKS provisioning, `AKS_ENVIRONMENT` defaults to `demo`, `AKS_PROJECT` to
+`observability`, and `AKS_ADMIN_PRINCIPAL_TYPE` to `User`.
+`AKS_AUTHORIZED_IP_RANGES` accepts a JSON array of approved CIDRs.
+Terraform uses a separate local backend under `output/aks/` and refuses plans
+containing deletion or replacement. Do not point it at the main Terraform
+deployment's state or manage the same cluster with two states. The wrapper
+creates neither the monitoring foundation nor its identity. `KUBECONFIG`
+defaults to an isolated file under `output/`.
+
+Rerunning does not migrate or delete an older job/cluster in the monitoring
+group. Review and retire those resources separately. A failure stops subsequent
+stages but does not roll back successful deployments. The script reports
+provisioning completion, **not** end-to-end telemetry acceptance; follow the
+verification steps and integration-specific portal gates below.
+
 Deployment has three stages: provision Azure identities and visualization,
 bootstrap Fabric and grant ingestion access, then start the collector. This order
 lets the collector authenticate with a managed identity from its first start.
