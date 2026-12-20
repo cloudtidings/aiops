@@ -1,0 +1,147 @@
+// Optional, after schema.kql and the three external Delta tables. Apply in order.
+// Pin required source/service pairs here even when they have never reported.
+.create-merge table AiopsExpected (Source:string, Service:string)
+
+.create-or-alter function with (folder='AIOps') AiopsLogs(lookback:timespan) {
+    union
+        (OTELLogs
+        | where Timestamp between (ago(lookback) .. now())
+        | project Timestamp, Source='OTELLogs', Service=tostring(ResourceAttributes['service.name']),
+            SeverityNumber=toint(SeverityNumber), Body, TraceID, SpanID, ResourceAttributes, LogsAttributes,
+            Finite=tobool(ResourceAttributes['demo.synthetic']) == true and tostring(ResourceAttributes['deployment.environment.name']) == 'demo' and isempty(ResourceAttributes['k8s.cluster.name'])),
+        (external_table('AppTraces')
+        | where TimeGenerated between (ago(lookback) .. now())
+        | extend Level=toint(column_ifexists('SeverityLevel', int(null))), Props=parse_json(tostring(column_ifexists('Properties','')))
+        | project Timestamp=TimeGenerated, Source='AppTraces', Service=coalesce(tostring(column_ifexists('AppRoleName','')), tostring(Props['service.name'])),
+            SeverityNumber=toint(case(Level == 0, 5, Level == 1, 9, Level == 2, 13, Level == 3, 17, Level == 4, 21, long(null))),
+            Body=tostring(Message), TraceID=tostring(column_ifexists('OperationId','')), SpanID=tostring(column_ifexists('ParentId','')),
+            ResourceAttributes=dynamic({}), LogsAttributes=dynamic({}), Finite=false),
+        (external_table('ContainerLogV2')
+        | where TimeGenerated between (ago(lookback) .. now())
+        | extend Record=parse_json(tostring(LogMessage)), Meta=parse_json(tostring(column_ifexists('KubernetesMetadata','')))
+        | extend Level=tolower(coalesce(tostring(column_ifexists('LogLevel','')), tostring(Record.level)))
+        | project Timestamp=TimeGenerated, Source='ContainerLogV2',
+            Service=coalesce(tostring(Record['service.name']), tostring(Meta.podLabels['app.kubernetes.io/name']), tostring(column_ifexists('ContainerName',''))),
+            SeverityNumber=toint(case(Level in ('critical','fatal'), 21, Level == 'error', 17, Level in ('warn','warning'), 13, Level in ('info','information'), 9, Level in ('debug','trace'), 5, long(null))),
+            Body=tostring(LogMessage), TraceID=coalesce(tostring(Record.trace_id), tostring(Record.traceId)), SpanID=coalesce(tostring(Record.span_id), tostring(Record.spanId)),
+            ResourceAttributes=dynamic({}), LogsAttributes=dynamic({}), Finite=false)
+    | extend Service=coalesce(Service,'unknown'), TraceID=tolower(TraceID), SpanID=tolower(SpanID)
+}
+
+// Keep both copies for source health. Never collapse siblings on TraceID alone.
+.create-or-alter function with (folder='AIOps') AiopsRequestSources(lookback:timespan) {
+    union
+        (OTELTraces
+        | where StartTime between (ago(lookback) .. now()) and SpanKind == 'SPAN_KIND_SERVER'
+        | project Timestamp=StartTime, Source='OTELTraces', Service=tostring(ResourceAttributes['service.name']),
+            DurationMs=(EndTime-StartTime)/1ms, Failed=case(SpanStatus == 'STATUS_CODE_ERROR', true, SpanStatus in ('STATUS_CODE_OK','STATUS_CODE_UNSET'), false, bool(null)),
+            TraceID, SpanID, ParentID, SpanName, ResourceAttributes, TraceAttributes,
+            Finite=tobool(ResourceAttributes['demo.synthetic']) == true and tostring(ResourceAttributes['deployment.environment.name']) == 'demo' and isempty(ResourceAttributes['k8s.cluster.name'])),
+        (external_table('AppRequests')
+        | where TimeGenerated between (ago(lookback) .. now())
+        | extend Props=parse_json(tostring(column_ifexists('Properties','')))
+        | project Timestamp=TimeGenerated, Source='AppRequests', Service=coalesce(tostring(column_ifexists('AppRoleName','')), tostring(Props['service.name'])),
+            DurationMs=toreal(DurationMs), Failed=not(tobool(Success)),
+            TraceID=tostring(column_ifexists('OperationId','')), SpanID=tostring(column_ifexists('Id','')), ParentID=tostring(column_ifexists('ParentId','')),
+            SpanName=tostring(column_ifexists('Name','request')), ResourceAttributes=dynamic({}), TraceAttributes=dynamic({}), Finite=false)
+    | extend Service=coalesce(Service,'unknown'), TraceID=tolower(TraceID), SpanID=tolower(SpanID), ParentID=tolower(ParentID)
+    | extend RequestKey=iff(isnotempty(TraceID) and isnotempty(SpanID), strcat(TraceID, '/', SpanID), tostring(new_guid()))
+    | summarize arg_max(Timestamp, *) by Source, RequestKey
+}
+
+.create-or-alter function with (folder='AIOps') AiopsRequests(lookback:timespan) {
+    AiopsRequestSources(lookback)
+    | extend Priority=iff(Source == 'OTELTraces', 1, 0)
+    | summarize arg_max(Priority, *) by RequestKey
+    | project-away Priority
+}
+
+.create-or-alter function with (folder='AIOps') AiopsFreshness(asOf:datetime) {
+    let seen=materialize(
+        union
+            (AiopsLogs(1d) | where not(Finite) | project Source, Service, Timestamp),
+            (external_table('AppRequests') | where TimeGenerated >= ago(1d)
+             | extend Props=parse_json(tostring(column_ifexists('Properties','')))
+             | project Timestamp=TimeGenerated, Source='AppRequests', Service=coalesce(tostring(column_ifexists('AppRoleName','')), tostring(Props['service.name']))),
+            (OTELTraces | where StartTime >= ago(1d) | project Timestamp=StartTime, Source='OTELTraces', ResourceAttributes),
+            (OTELMetrics | where Timestamp >= ago(1d) and isempty(ResourceAttributes['aiops.collector']) | project Timestamp, Source='OTELMetrics', ResourceAttributes)
+        | where Timestamp <= asOf
+        | where not(tobool(ResourceAttributes['demo.synthetic']) == true and tostring(ResourceAttributes['deployment.environment.name']) == 'demo' and isempty(ResourceAttributes['k8s.cluster.name']))
+        | extend Service=coalesce(Service, tostring(ResourceAttributes['service.name']), 'unknown')
+        | summarize LastSeen=max(Timestamp) by Source, Service);
+    union seen, (seen | summarize LastSeen=max(LastSeen) by Source | extend Service='*'),
+        (AiopsExpected | project Source, Service),
+        (datatable(Source:string)['OTELLogs','OTELTraces','OTELMetrics','AppTraces','AppRequests','ContainerLogV2'] | extend Service='*')
+    | summarize LastSeen=max(LastSeen) by Source, Service
+    | extend Age=asOf-LastSeen, Budget=iff(Source startswith 'OTEL', 5m, 15m)
+    | project Timestamp=asOf, Source, Service, Signal='freshness', LastSeen, Value=Age/1m,
+        State=case(isnull(LastSeen), 'no-data', Age >= 3*Budget, 'stopped', Age >= Budget, 'stale', 'ok')
+}
+
+.create-or-alter function with (folder='AIOps') AiopsLogErrors(asOf:datetime) {
+    let logs=AiopsLogs(now()-asOf+15m)
+        | where not(Finite) and Timestamp >= asOf-15m and Timestamp < asOf
+        | summarize Samples=count(), Classified=countif(isnotnull(SeverityNumber)), Errors=countif(SeverityNumber >= 17) by Source, Service;
+    union logs, (datatable(Source:string)['OTELLogs','AppTraces','ContainerLogV2'] | join kind=leftanti logs on Source | extend Service='*')
+    | project Timestamp=asOf, Source, Service, Signal='log-errors', Samples,
+        Value=iff(Classified > 0, toreal(Errors), real(null)),
+        State=case(isnull(Samples),'no-data', Classified == 0,'invalid-data', Errors >= 10,'breach','ok')
+}
+
+.create-or-alter function with (folder='AIOps') AiopsPerformance(asOf:datetime) {
+    let requests=materialize(
+        AiopsRequestSources(now()-asOf+15m)
+        | where not(Finite) and Timestamp >= asOf-15m and Timestamp < asOf
+        | summarize Samples=count(), Errors=countif(Failed), Known=countif(isnotnull(Failed)),
+            Valid=countif(isfinite(DurationMs) and DurationMs >= 0), P95=percentile(DurationMs,95) by Source, Service);
+    let inventory=union (requests | project Source, Service),
+        (AiopsExpected | where Source in ('OTELTraces','AppRequests')),
+        (datatable(Source:string)['OTELTraces','AppRequests'] | join kind=leftanti requests on Source | extend Service='*')
+        | distinct Source, Service;
+    inventory
+    | join kind=leftouter requests on Source, Service
+    | mv-expand Signal=dynamic(['error-rate','p95-ms']) to typeof(string)
+    | extend Complete=iff(Signal == 'error-rate', Known, Valid) == Samples
+    | extend Value=iff(Complete and Samples > 0, iff(Signal == 'error-rate', 100.0*Errors/Samples, P95), real(null))
+    | project Timestamp=asOf, Source, Service, Signal, Samples, Value,
+        State=case(isnull(Samples), 'no-data', not(Complete), 'invalid-data', Samples < 40, 'low-volume',
+            Value >= iff(Signal == 'error-rate', 5.0, 1000.0), 'breach', 'ok')
+}
+
+// Independent of every Mirror and workload query. Keep one series per process and signal.
+.create-or-alter function with (folder='AIOps') AiopsCollector(asOf:datetime) {
+    let points=materialize(
+        OTELMetrics
+        | where Timestamp between ((asOf-1h) .. asOf)
+        | extend Source=tostring(ResourceAttributes['aiops.collector']), Instance=tostring(MetricAttributes['service.instance.id']),
+            Channel=tostring(MetricAttributes['data_type'])
+        | where Source in ('container-apps','aks') and MetricName startswith 'otelcol_'
+        | project Timestamp, Source, Instance, Channel, MetricName, MetricValue);
+    let heartbeats=union
+        (datatable(Source:string)['container-apps','aks']),
+        (points | where MetricName == 'otelcol_process_uptime' | summarize LastSeen=max(Timestamp) by Source)
+        | summarize LastSeen=max(LastSeen) by Source
+        | extend Age=asOf-LastSeen
+        | project Timestamp=asOf, Source, Service='otel-collector', Signal='heartbeat', Value=Age/1m,
+            State=case(isnull(LastSeen),'no-data', Age >= 10m,'stopped', Age >= 3m,'stale','ok');
+    let queue=points
+        | where Timestamp > asOf-3m and MetricName in ('otelcol_exporter_queue_size','otelcol_exporter_queue_capacity')
+        | summarize Used=maxif(MetricValue,MetricName == 'otelcol_exporter_queue_size'),
+            Capacity=maxif(MetricValue,MetricName == 'otelcol_exporter_queue_capacity') by Source, Instance, Channel, Timestamp
+        | summarize Value=max(iff(Capacity > 0,100.0*Used/Capacity,real(null))) by Source, Channel;
+    let queues=heartbeats
+        | mv-expand Channel=dynamic(['logs','metrics','traces']) to typeof(string)
+        | project Source, Channel
+        | join kind=leftouter queue on Source, Channel
+        | project Timestamp=asOf, Source, Service='otel-collector', Signal=strcat('queue-',Channel), Value,
+            State=case(isnull(Value),'no-data', Value >= 80,'breach','ok');
+    let failures=points
+        | where MetricName contains '_failed_' or MetricName startswith 'otelcol_receiver_refused_'
+        | extend Series=tostring(pack_array(Source,Instance,Channel,MetricName))
+        | sort by Series asc, Timestamp asc
+        | extend Delta=iff(Series == prev(Series) and MetricValue >= prev(MetricValue), MetricValue-prev(MetricValue), MetricValue)
+        | where Timestamp > asOf-5m
+        | summarize Value=sum(Delta) by Source, MetricName
+        | project Timestamp=asOf, Source, Service='otel-collector', Signal=MetricName, Value, State=iff(Value > 0,'breach','ok');
+    union heartbeats, queues, failures
+}

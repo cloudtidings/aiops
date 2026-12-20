@@ -22,29 +22,36 @@ export class KustoHttpError extends Error {
 /** v1 can return HTTP 200 alongside partial query failures. Never publish those rows. */
 export function parseKustoRows(body: unknown): Record<string, unknown>[] {
   const result = body as {
-    error?: unknown; Exceptions?: unknown[]; HasErrors?: boolean;
+    error?: unknown; Exceptions?: unknown[]; HasErrors?: boolean; OneApiErrors?: unknown[];
     Tables?: { TableName?: string; Columns: { ColumnName: string }[]; Rows: unknown[][] }[];
   } | null;
-  if (!result || result.error || result.HasErrors || result.Exceptions?.length || !Array.isArray(result.Tables)) {
+  if (!result || result.error || result.HasErrors || result.Exceptions?.length || result.OneApiErrors?.length || !Array.isArray(result.Tables)) {
     throw new Error('Eventhouse returned incomplete results. Automatic refresh will retry.');
   }
   for (const table of result.Tables) {
     if (!Array.isArray(table.Columns) || !Array.isArray(table.Rows)) throw new Error('Unexpected Eventhouse response.');
-    if (table.TableName === 'QueryStatus') {
-      const severity = table.Columns.findIndex((column) => column.ColumnName === 'Severity');
-      if (severity >= 0 && table.Rows.some((row) => row[severity] !== null && Number(row[severity]) <= 2)) {
+    if (table.Rows.some((row) => !Array.isArray(row) || row.length !== table.Columns.length)) {
+      throw new Error('Eventhouse returned incomplete rows.');
+    }
+    const severity = table.Columns.findIndex((column) => column.ColumnName === 'Severity');
+    if (table.TableName === 'QueryStatus' || (severity >= 0 && table.Columns.some((column) => column.ColumnName === 'StatusCode'))) {
+      if (severity < 0 || table.Rows.some((row) => Number(row[severity]) <= 2)) {
         throw new Error('Eventhouse returned a partial query failure. Automatic refresh will retry.');
       }
     }
     if (table.TableName === 'QueryCompletionInformation') {
       const info = table.Columns.findIndex((column) => column.ColumnName === 'StatusDescription');
-      if (info >= 0 && table.Rows.some((row) => row[info] && row[info] !== 'Query completed successfully')) {
+      const status = table.Columns.findIndex((column) => column.ColumnName === 'StatusCode');
+      if (table.Rows.some((row) => (status >= 0 && Number(row[status]) !== 0)
+        || (info >= 0 && row[info] && row[info] !== 'Query completed successfully'))) {
         throw new Error('Eventhouse did not complete the query. Automatic refresh will retry.');
       }
     }
   }
   const table = result.Tables.find((item) => item.TableName === 'PrimaryResult') ?? result.Tables[0];
-  if (!table || table.TableName === 'QueryStatus') throw new Error('Eventhouse returned no result table.');
+  if (!table || ['QueryStatus', 'QueryCompletionInformation', 'TableOfContents', 'ExtendedProperties'].includes(table.TableName ?? '')) {
+    throw new Error('Eventhouse returned no result table.');
+  }
   return table.Rows.map((row) => Object.fromEntries(table.Columns.map((column, index) => [column.ColumnName, row[index]])));
 }
 

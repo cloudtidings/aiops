@@ -8,6 +8,10 @@ import { loadTarget } from './kusto.mjs';
 
 const PORT = Number.parseInt(process.env.TELEMETRY_PORT ?? '8787', 10);
 const target = await loadTarget();
+if (process.env.VITE_AIOPS_SOURCES === 'combined') target.sources = 'combined';
+else if (process.env.VITE_AIOPS_SOURCES && process.env.VITE_AIOPS_SOURCES !== 'otel') {
+  throw new Error('VITE_AIOPS_SOURCES must be otel or combined.');
+}
 const cache = new Map();
 // The multi-day on-call history moves in 5-minute buckets, so it is refreshed far less often than the bundle.
 let historyCache = null;

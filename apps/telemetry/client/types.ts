@@ -1,6 +1,8 @@
 /** Data contract shared by the telemetry API, the snapshot file and the RTI apps. */
 
-export type Severity = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'FATAL';
+export type Severity = 'UNKNOWN' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'FATAL';
+type Observation = 'observed' | 'no-data';
+type RequestSource = 'OTELTraces' | 'AppRequests';
 export type SpanKind = 'server' | 'client' | 'internal' | 'producer' | 'consumer';
 export type SpanStatus = 'ok' | 'error' | 'unset';
 
@@ -26,6 +28,7 @@ export interface ServiceOperation {
 }
 
 export interface ServiceSummary {
+  requestState?: Observation;
   name: string;
   version: string;
   pods: string[];
@@ -51,6 +54,7 @@ export interface ServiceSummary {
 }
 
 export interface ServicePoint {
+  sources?: RequestSource[];
   /** Start of the one-minute bucket, ISO UTC. */
   t: string;
   service: string;
@@ -74,6 +78,7 @@ export interface DependencyEdge {
 }
 
 export interface LogEntry {
+  source?: 'OTELLogs' | 'AppTraces' | 'ContainerLogV2';
   id: string;
   ts: string; // ISO UTC
   service: string;
@@ -99,6 +104,7 @@ export interface LogBucket {
 }
 
 export interface TraceSummary {
+  source?: RequestSource;
   traceId: string;
   start: string; // ISO UTC
   durationMs: number;
@@ -114,6 +120,7 @@ export interface TraceSummary {
 }
 
 export interface TraceSpan {
+  source?: RequestSource;
   spanId: string;
   parentId: string;
   name: string;
@@ -162,6 +169,7 @@ export interface TelemetryHistory {
 }
 
 export interface TelemetryBundle {
+  observations?: Record<'requests' | 'logs' | 'metrics' | 'history', Observation>;
   schemaVersion: 1;
   source: 'live' | 'snapshot';
   generatedAt: string;

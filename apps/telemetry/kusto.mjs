@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { parseKustoRows } from './client/kusto-browser.ts';
 
 const run = promisify(execFile);
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -48,8 +49,6 @@ export async function query(csl, target) {
     body: JSON.stringify({ db: target.database, csl, properties: { Options: { request_readonly: true } } }),
     signal: AbortSignal.timeout(120_000),
   });
-  if (!response.ok) throw new Error(`Kusto HTTP ${response.status}: ${(await response.text()).slice(0, 500)}`);
-  const table = (await response.json()).Tables[0];
-  const names = table.Columns.map((column) => column.ColumnName);
-  return table.Rows.map((row) => Object.fromEntries(names.map((name, index) => [name, row[index]])));
+  if (!response.ok) throw new Error(`Kusto HTTP ${response.status}`);
+  return parseKustoRows(await response.json());
 }

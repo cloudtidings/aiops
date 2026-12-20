@@ -1,7 +1,7 @@
 export interface LiveConfig {
   clientId: string;
   tenantId: string;
-  target: { uri: string; database: string };
+  target: { uri: string; database: string; sources?: 'combined' };
 }
 
 export const KUSTO_SCOPE = 'https://kusto.kusto.windows.net/user_impersonation';
@@ -18,6 +18,10 @@ export function validateTarget(uri: string, database: string): LiveConfig['targe
 }
 
 export function readLiveConfig(env: Record<string, unknown>): { config: LiveConfig | null; error: string | null } {
+  const mode = env.VITE_AIOPS_SOURCES;
+  if (mode && mode !== 'combined' && mode !== 'otel') {
+    return { config: null, error: 'VITE_AIOPS_SOURCES must be otel or combined.' };
+  }
   const values = ['VITE_ENTRA_CLIENT_ID', 'VITE_ENTRA_TENANT_ID', 'VITE_KUSTO_CLUSTER_URI', 'VITE_KUSTO_DATABASE']
     .map((key) => typeof env[key] === 'string' ? (env[key] as string).trim() : '');
   if (values.every((value) => !value)) return { config: null, error: null };
@@ -26,7 +30,9 @@ export function readLiveConfig(env: Record<string, unknown>): { config: LiveConf
     const [clientId, tenantId, uri, database] = values;
     const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (!guid.test(clientId) || !guid.test(tenantId)) throw new Error('Live telemetry requires a single-tenant Entra client and tenant ID.');
-    return { config: { clientId, tenantId, target: validateTarget(uri, database) }, error: null };
+    const target = validateTarget(uri, database);
+    if (mode === 'combined') target.sources = mode;
+    return { config: { clientId, tenantId, target }, error: null };
   } catch (error) {
     return { config: null, error: error instanceof Error ? error.message : 'Invalid live telemetry configuration.' };
   }

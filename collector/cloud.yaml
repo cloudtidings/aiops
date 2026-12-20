@@ -5,6 +5,20 @@ extensions:
     endpoint: 0.0.0.0:13133
 
 receivers:
+  prometheus/self:
+    config:
+      scrape_configs:
+        - job_name: collector
+          scrape_interval: 30s
+          static_configs:
+            - targets: ['127.0.0.1:8888']
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: 'otelcol_(process_uptime|exporter_(queue_(size|capacity)|(send_failed|enqueue_failed)_(spans|log_records|metric_points))|receiver_refused_(spans|log_records|metric_points))'
+              action: keep
+            - source_labels: [exporter, receiver]
+              regex: '.*[/]self.*'
+              action: drop
   otlp:
     protocols:
       http:
@@ -15,6 +29,20 @@ processors:
     check_interval: 1s
     limit_mib: 192
     spike_limit_mib: 48
+  filter/self:
+    error_mode: propagate
+    metrics:
+      metric:
+        - 'not IsMatch(name, "^otelcol_")'
+  transform/self:
+    error_mode: propagate
+    metric_statements:
+      - context: datapoint
+        statements:
+          - keep_keys(resource.attributes, [])
+          - set(resource.attributes["service.name"], "otel-collector")
+          - set(resource.attributes["aiops.collector"], "container-apps")
+          - keep_keys(attributes, ["exporter", "receiver", "data_type", "service.instance.id"])
   # A demo selector, not an authentication or data-loss-prevention boundary.
   filter/synthetic:
     error_mode: propagate
@@ -58,6 +86,17 @@ processors:
     send_batch_max_size: 256
 
 exporters:
+  azuredataexplorer/self:
+    cluster_uri: ${env:KUSTO_CLUSTER_URI}
+    db_name: ${env:KUSTO_DATABASE}
+    managed_identity_id: ${env:AZURE_CLIENT_ID}
+    metrics_table_name: OTELMetrics
+    ingestion_type: managed
+    timeout: 20s
+    sending_queue:
+      enabled: true
+      num_consumers: 1
+      queue_size: 8
   # This is the database QUERY URI. The SDK discovers ingestion endpoints.
   # Cloud baseline: no client secret. Attach the provisioned collector identity.
   azuredataexplorer:
@@ -83,9 +122,25 @@ exporters:
 service:
   extensions: [health_check]
   telemetry:
+    metrics:
+      level: normal
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: 8888
+                without_units: true
+                without_type_suffix: true
+                with_resource_constant_labels:
+                  included: [service.instance.id]
     logs:
       level: info
   pipelines:
+    metrics/self:
+      receivers: [prometheus/self]
+      processors: [memory_limiter, filter/self, transform/self]
+      exporters: [azuredataexplorer/self]
     logs:
       receivers: [otlp]
       processors: [memory_limiter, filter/synthetic, transform/demo, batch]

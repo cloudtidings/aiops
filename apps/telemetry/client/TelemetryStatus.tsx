@@ -5,6 +5,7 @@ import './telemetry-status.css';
 export function TelemetryStatus({ telemetry, paused = false }: { telemetry: TelemetryState; paused?: boolean }) {
   const { bundle, mode, error, loading, lastSuccessAt, liveConfigured, needsConnect, connecting, connect } = telemetry;
   const instant = bundle?.generatedAt;
+  const missing = Object.entries(bundle?.observations ?? {}).filter(([, state]) => state === 'no-data').map(([signal]) => signal);
   const label = mode === 'live' ? (error ? 'Live · refresh failed' : 'Live') : mode === 'snapshot' ? 'Snapshot' : 'Telemetry';
   const date = instant ? new Date(instant) : null;
   const fullTime = date?.toLocaleString(undefined, { timeZone: 'UTC', timeZoneName: 'short' });
@@ -22,6 +23,7 @@ export function TelemetryStatus({ telemetry, paused = false }: { telemetry: Tele
         </button>
       )}
       {error && !needsConnect && <span className="telemetry-status__error">{error}</span>}
+      {!error && missing.length > 0 && <span className="telemetry-status__hint">No data: {missing.join(', ')}</span>}
       {needsConnect && !connecting && <span className="telemetry-status__hint">{error ?? 'Sign in for automatic updates.'}</span>}
     </div>
   );

@@ -9,7 +9,7 @@ const KIND = {
   SPAN_KIND_CONSUMER: 'consumer',
 };
 const STATUS = { STATUS_CODE_OK: 'ok', STATUS_CODE_ERROR: 'error' };
-const SEVERITY = { TRACE: 'DEBUG', DEBUG: 'DEBUG', INFO: 'INFO', WARN: 'WARN', WARNING: 'WARN', ERROR: 'ERROR', FATAL: 'FATAL', CRITICAL: 'FATAL' };
+const SEVERITY = { UNKNOWN: 'UNKNOWN', TRACE: 'DEBUG', DEBUG: 'DEBUG', INFO: 'INFO', WARN: 'WARN', WARNING: 'WARN', ERROR: 'ERROR', FATAL: 'FATAL', CRITICAL: 'FATAL' };
 const DATABASE_HINT = /(postgres|mysql|sql|redis|mongo|cosmos|cassandra|dynamo)/i;
 
 export const DEFAULT_LIMITS = { logs: 2500, errorLogs: 600, traces: 300, errorTraces: 200, slowTraces: 100 };
@@ -38,6 +38,7 @@ function stats(durations) {
 function normalizeSpan(row) {
   const startMs = Date.parse(row.startTime);
   return {
+    source: row.source,
     key: `${row.traceId}/${row.spanId}`,
     parentKey: row.parentId ? `${row.traceId}/${row.parentId}` : '',
     traceId: row.traceId,
@@ -64,6 +65,7 @@ function normalizeLog(row) {
   const raw = String(row.severity || 'INFO').toUpperCase();
   const tsMs = Date.parse(row.ts);
   return {
+    source: row.source,
     ts: iso(tsMs),
     tsMs,
     service: row.service || 'unknown',
@@ -96,6 +98,7 @@ function summarizeServices(spans, logs) {
   }
   for (const log of logs) {
     const item = entry(log.service);
+    item.latestLog = Math.max(item.latestLog ?? 0, log.tsMs);
     item.logs += 1;
     if (log.severity === 'ERROR' || log.severity === 'FATAL') item.errorLogs += 1;
   }
@@ -148,18 +151,21 @@ function buildEdges(spans) {
 function buildTraces(spans, logsBySpan, limits) {
   const traces = new Map();
   for (const span of spans) {
+    if (!span.traceId || !span.spanId) continue;
     if (!traces.has(span.traceId)) traces.set(span.traceId, []);
     traces.get(span.traceId).push(span);
   }
   const summaries = [];
   for (const [traceId, members] of traces) {
-    const root = members.filter((span) => !span.parentId).sort((a, b) => a.startMs - b.startMs)[0];
+    const root = members.filter((span) => !span.parentId).sort((a, b) => a.startMs - b.startMs)[0]
+      ?? members.find((span) => span.source === 'AppRequests');
     if (!root) continue; // The root fell outside the window; the trace would be partial.
     const start = Math.min(...members.map((span) => span.startMs));
     const finish = Math.max(...members.map((span) => span.startMs + span.durationMs));
     const ordered = [...members].sort((a, b) => a.startMs - b.startMs);
     const errorCount = members.filter((span) => span.status === 'error').length;
     summaries.push({
+      source: root.source,
       traceId,
       startMs: start,
       start: iso(start),
@@ -196,6 +202,7 @@ function traceSpans(trace, logsBySpan) {
     .map((span) => ({ span, depth: depthOf(span) }))
     .sort((a, b) => a.span.startMs - b.span.startMs || a.depth - b.depth)
     .map(({ span, depth }) => ({
+      source: span.source,
       spanId: span.spanId,
       parentId: span.parentId,
       name: span.name,
@@ -247,6 +254,7 @@ export function buildHistory(rows, { bucketMinutes, from }) {
     .map((row) => ({
       t: iso(Date.parse(row.t)),
       service: row.service,
+      ...(row.sources ? { sources: row.sources } : {}),
       requests: Number(row.requests) || 0,
       errors: Number(row.errors) || 0,
       avgMs: round(Number(row.avgMs)),
@@ -258,7 +266,7 @@ export function buildHistory(rows, { bucketMinutes, from }) {
   return { bucketMinutes, from, to: points.at(-1)?.t ?? from, points };
 }
 
-export function buildBundle({ spans: spanRows, logs: logRows, metrics: metricRows = [], history, windowMinutes, generatedAt, source = 'live', limits = {} }) {
+export function buildBundle({ spans: spanRows, logs: logRows, metrics: metricRows = [], history, windowMinutes, generatedAt, source = 'live', limits = {}, combined = false }) {
   const cap = { ...DEFAULT_LIMITS, ...limits };
   const spans = spanRows.map(normalizeSpan);
   const allLogs = logRows.map(normalizeLog).sort((a, b) => b.tsMs - a.tsMs);
@@ -279,11 +287,12 @@ export function buildBundle({ spans: spanRows, logs: logRows, metrics: metricRow
   const grouped = summarizeServices(spans, allLogs);
   const edges = buildEdges(spans);
   const services = [...grouped.values()].map((item) => {
-    const own = item.spans.length ? item.spans : item.all;
+    const own = combined || item.spans.length ? item.spans : item.all;
     const errors = own.filter((span) => span.status === 'error').length;
     const version = [...item.versions.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
     return {
       name: item.name,
+      ...(combined ? { requestState: own.length ? 'observed' : 'no-data' } : {}),
       version,
       pods: [...item.pods].sort(),
       node: [...item.nodes].sort()[0] ?? '',
@@ -297,14 +306,14 @@ export function buildBundle({ spans: spanRows, logs: logRows, metrics: metricRow
       operations: operationsFor(item.all),
       dependsOn: [...new Set(edges.filter((edge) => edge.from === item.name).map((edge) => edge.to))],
       dependedOnBy: [...new Set(edges.filter((edge) => edge.to === item.name).map((edge) => edge.from))],
-      lastSeen: iso(Math.max(...item.all.map((span) => span.startMs), 0)),
+      lastSeen: iso(Math.max(...item.all.map((span) => span.startMs), item.latestLog ?? 0)),
     };
   }).sort((a, b) => b.requests - a.requests || a.name.localeCompare(b.name));
 
   const buckets = new Map();
   for (const span of spans) {
     const owner = grouped.get(span.service);
-    if (owner.spans.length && span.kind !== 'server') continue;
+    if ((combined || owner.spans.length) && span.kind !== 'server') continue;
     const key = `${minute(span.startMs)}\u0000${span.service}`;
     if (!buckets.has(key)) buckets.set(key, []);
     buckets.get(key).push(span);
@@ -331,7 +340,8 @@ export function buildBundle({ spans: spanRows, logs: logRows, metrics: metricRow
   const logs = allLogs.filter((log) => keep.has(log)).map((log, index) => {
     const span = log.traceId && log.spanId ? spanByKey.get(`${log.traceId}/${log.spanId}`) : undefined;
     return {
-      id: `${log.tsMs}-${log.spanId || index}`,
+      id: log.source ? `${log.source}-${log.tsMs}-${index}` : `${log.tsMs}-${log.spanId || index}`,
+      source: log.source,
       ts: log.ts,
       service: log.service,
       severity: log.severity,
@@ -359,6 +369,12 @@ export function buildBundle({ spans: spanRows, logs: logRows, metrics: metricRow
   return {
     schemaVersion: 1,
     source,
+    ...(combined ? { observations: {
+      requests: servicePoints.length ? 'observed' : 'no-data',
+      logs: allLogs.length ? 'observed' : 'no-data',
+      metrics: metricRows.length ? 'observed' : 'no-data',
+      history: history?.points.length ? 'observed' : 'no-data',
+    } } : {}),
     generatedAt,
     windowMinutes,
     environment: {
