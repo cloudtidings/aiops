@@ -15,7 +15,7 @@ def main():
     defaults = {
         "AZURE_TENANT_ID": "0e3a70ba-c59d-43d2-b4d0-91f9cb142532",
         "AZURE_SUBSCRIPTION_ID": "c291f59f-68e3-4b6c-9081-84af376d50d1",
-        "LOG_ANALYTICS_RESOURCE_GROUP": "rg-aiops-demo",
+        "LOG_ANALYTICS_RESOURCE_GROUP": "rg-aiops",
         "LOG_ANALYTICS_WORKSPACE": "law-logs",
         "AZURE_DEPLOYMENT_APP_ID": "4e319d9a-1e92-47a6-9660-feacd92f87a9",
         "AZURE_KEY_VAULT_NAME": "kv-aiops-vault",
