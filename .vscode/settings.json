@@ -1,3 +1,10 @@
 {
-    "python.terminal.useEnvFile": true
+    "python.terminal.useEnvFile": true,
+    "azureFunctions.deploySubpath": "apps/rti-aiops/packages/functions",
+    "azureFunctions.postDeployTask": "npm install (functions)",
+    "azureFunctions.projectLanguage": "TypeScript",
+    "azureFunctions.projectRuntime": "~4",
+    "debug.internalConsoleOptions": "neverOpen",
+    "azureFunctions.projectSubpath": "apps/rti-aiops/packages/functions",
+    "azureFunctions.preDeployTask": "npm prune (functions)"
 }
