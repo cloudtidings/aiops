@@ -105,19 +105,46 @@ class InfraTests(unittest.TestCase):
                                    allow_restricted_public_api=True, zones=[]), True)
         self.assertEqual(public["aks_authorized_ip_ranges"], ["203.0.113.10/32"])
         self.assertEqual(public["aiops"]["zones"], [])
-        self.file.write_text(json.dumps(dict(settings, node_count=4, zones=["1", "2"])))
+        for override in ({"node_count": 4}, {"node_vm_size": "Standard_D2ds_v5"}):
+            with self.assertRaisesRegex(infra.Error, "approved production scope"):
+                infra.inputs(dict(settings, **override), True)
+        self.file.write_text(json.dumps(dict(settings, zones=["1", "2"])))
         infra.main(["preview"] + self.args)
-        self.assertIn("private Standard AKS, 4 x Standard_D4ds_v5, zones ['1', '2']", self.output.getvalue())
+        self.assertIn("private Standard AKS, 3 x Standard_D4ds_v5, zones ['1', '2']", self.output.getvalue())
         self.assertNotIn(settings["aks_admin_principal_id"], self.output.getvalue())
         with self.assertRaisesRegex(infra.Error, "workspace"):
             infra.inputs(dict(settings, existing_workspace_id=infra.group_id(settings) + "-other"), False)
+
+    def test_initial_preflight_checks_empty_group_and_paid_capacity_without_state(self):
+        keys = ("tenant_id", "subscription_id", "resource_group_name", "location", "capacity_id")
+        self.file.write_text(json.dumps({key: self.settings[key] for key in keys}))
+        client = Mock()
+        capacity = {"id": self.settings["capacity_id"], "state": "Active", "sku": "F64", "region": "Australia East"}
+        client.list_all.return_value = [capacity]
+        with patch.object(infra.bootstrap, "FabricClient", return_value=client), patch.object(infra, "terraform") as tf:
+            with patch.object(infra, "az_read", side_effect=[self.account, self.group, []]) as read:
+                infra.main(["verify"] + self.args)
+                self.assertEqual([call.args[:2] for call in read.call_args_list],
+                                 [("account", "show"), ("group", "show"), ("resource", "list")])
+            client.list_all.assert_called_once_with("/capacities")
+            self.assertIn("SKU F64, region Australia East", self.output.getvalue())
+            with patch.object(infra, "az_read", side_effect=[self.account, self.group, ["unexpected"]]), \
+                    self.assertRaisesRegex(infra.Error, "inventory"):
+                infra.main(["verify"] + self.args)
+            for override in ({"sku": "FT1"}, {"sku": "F3"}, {"sku": "P6"}, {"sku": "A4"},
+                             {"sku": None}, {"state": "Paused"}, {"id": uid()}):
+                client.list_all.return_value = [dict(capacity, **override)]
+                with self.subTest(override=override), self.assertRaisesRegex(infra.Error, "paid"):
+                    infra.fabric_target(self.settings, create=True)
+            client.mutate.assert_not_called()
+            tf.assert_not_called()
 
     def test_fabric_reuse_is_read_only_and_parent_checked(self):
         client = Mock()
         workspace, house, db = self.settings["workspace_id"], uid(), uid()
         base = "/workspaces/" + workspace
         client.list_all.side_effect = {
-            "/capacities": [{"id": self.settings["capacity_id"], "state": "Active"}],
+            "/capacities": [{"id": self.settings["capacity_id"], "state": "Active", "sku": "F64", "region": "Australia East"}],
             "/workspaces": [{"id": workspace, "displayName": "AIops Workspace"}],
             base + "/eventhouses": [{"id": house, "displayName": "AIops"}],
             base + "/kqlDatabases": [{"id": db, "displayName": "AIops"}],
@@ -137,7 +164,8 @@ class InfraTests(unittest.TestCase):
     def test_fabric_missing_workspace_is_not_permission_to_create(self):
         client = Mock()
         client.list_all.side_effect = lambda path: (
-            [{"id": self.settings["capacity_id"], "state": "Active"}] if path == "/capacities" else [])
+            [{"id": self.settings["capacity_id"], "state": "Active", "sku": "P1", "region": "Australia East"}]
+            if path == "/capacities" else [])
         with patch.object(infra.bootstrap, "FabricClient", return_value=client), \
                 patch.object(infra.bootstrap, "bootstrap", return_value={"workspaceId": uid(), "queryServiceUri": "uri"}) as create:
             with self.assertRaisesRegex(infra.Error, "not visible"):

@@ -21,6 +21,8 @@ GROUP = "rg-aiops"
 REGION = "australiaeast"
 WORKSPACE = "AIops Workspace"
 DATABASE = "AIops"
+PAID_SKUS = {"F2", "F4", "F8", "F16", "F32", "F64", "F128", "F256", "F512", "F1024", "F2048",
+             "F4096", "F8192", "P1", "P2", "P3", "P4", "P5"}
 SPEC = importlib.util.spec_from_file_location("bootstrap", Path(__file__).with_name("bootstrap-fabric.py"))
 bootstrap = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bootstrap)
@@ -40,6 +42,11 @@ def group_id(settings):
 
 
 def backend(settings):
+    for key, pattern in (("state_resource_group", r"[\w.()-]{1,90}"),
+                         ("state_storage_account", r"[a-z0-9]{3,24}"),
+                         ("state_container", r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")):
+        if not isinstance(settings.get(key), str) or not re.fullmatch(pattern, settings[key]):
+            raise Error(f"Invalid {key}. Use approved Entra-accessible storage.")
     return {
         "subscription_id": settings["subscription_id"],
         "tenant_id": settings["tenant_id"],
@@ -58,15 +65,10 @@ def inputs(settings, runtime):
                "aks_authorized_ip_ranges", "collector_config_path", "aks_admin_principal_id", "aks_admin_principal_type"}
     if not isinstance(settings, dict) or settings.keys() - allowed:
         raise Error("Unrecognized settings. Check the production input names before proceeding.")
-    for key in ("tenant_id", "subscription_id"):
-        identifier(settings[key])
+    for key in ("tenant_id", "subscription_id", "capacity_id"):
+        identifier(settings.get(key))
     if settings["resource_group_name"] != GROUP or settings["location"] != REGION:
         raise Error(f"Expected existing {GROUP} in {REGION}.")
-    for key, pattern in (("state_resource_group", r"[\w.()-]{1,90}"),
-                         ("state_storage_account", r"[a-z0-9]{3,24}"),
-                         ("state_container", r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")):
-        if not isinstance(settings[key], str) or not re.fullmatch(pattern, settings[key]):
-            raise Error(f"Invalid {key}. Use approved Entra-accessible storage.")
     existing = settings.get("existing_workspace_id", "")
     prefix = group_id(settings) + "/providers/Microsoft.OperationalInsights/workspaces/"
     if existing != "" and not re.fullmatch(re.escape(prefix) + r"[a-z0-9][a-z0-9-]{2,61}[a-z0-9]", existing, re.I):
@@ -75,10 +77,9 @@ def inputs(settings, runtime):
                    node_count=settings.get("node_count", 3), node_vm_size=settings.get("node_vm_size", "Standard_D4ds_v5"),
                    zones=settings.get("zones", ["1", "2", "3"]), collector_config_path="",
                    allow_restricted_public_api=settings.get("allow_restricted_public_api", False))
-    if type(profile["node_count"]) is not int or profile["node_count"] < 3:
-        raise Error("Production requires at least three nodes.")
-    if not re.fullmatch(r"Standard_[a-zA-Z0-9_]+", profile["node_vm_size"]):
-        raise Error("Specify a supported Standard node VM size.")
+    if (type(profile["node_count"]) is not int or profile["node_count"] != 3
+            or profile["node_vm_size"] != "Standard_D4ds_v5"):
+        raise Error("The approved production scope is exactly three Standard_D4ds_v5 nodes.")
     zones = profile["zones"]
     if not isinstance(zones, list) or not set(zones) <= {"1", "2", "3"} or len(set(zones)) != len(zones):
         raise Error("Supply unique supported zones, or explicitly approve a non-zonal pool with [].")
@@ -164,11 +165,22 @@ def foundation(folder, settings):
     return identifier(outputs["collector_identity_client_id"]["value"])
 
 
-def fabric_target(settings, create=False, preview=False):
+def capacity_client(settings):
     capacity = identifier(settings["capacity_id"])
     client = bootstrap.FabricClient(request_headers={"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli"})
-    if not any(item["id"].lower() == capacity and item["state"] == "Active" for item in client.list_all("/capacities")):
-        raise Error("Approved capacity not visible and active.")
+    matches = [item for item in client.list_all("/capacities") if item["id"].lower() == capacity]
+    if len(matches) != 1 or matches[0].get("state") != "Active" or matches[0].get("sku") not in PAID_SKUS:
+        raise Error("An existing active paid Fabric F or Premium P capacity is required. No trial or new capacity.")
+    region = matches[0].get("region")
+    if not isinstance(region, str) or not region.strip():
+        raise Error("Cannot review the Fabric capacity region.")
+    print(f"Existing Fabric capacity: SKU {matches[0]['sku']}, region {region}.")
+    return client
+
+
+def fabric_target(settings, create=False, preview=False):
+    capacity = identifier(settings["capacity_id"])
+    client = capacity_client(settings)
     workspace = bootstrap.unique_named(client.list_all("/workspaces"), WORKSPACE, case_sensitive=False)
     house = None
     if workspace:
@@ -271,7 +283,7 @@ def main(argv=None):
     if phase == "preview" and not args.settings:
         print("OFFLINE PLAN (no discovery or writes): existing rg-aiops/australiaeast; separate Entra backend; "
               "foundation: collector identity, aiops-workspace or explicit reuse, workspace-based Application Insights; "
-              "AIops Workspace > AIops Eventhouse > AIops KQL database on existing capacity; manual ingestor grant; "
+              "AIops Workspace > AIops Eventhouse > AIops KQL database on existing paid capacity; manual ingestor grant; "
               "runtime defaults: internal Container Apps collector, private Standard AKS, 3 x Standard_D4ds_v5, "
               "zones 1/2/3, ContainerLogV2. No demo, Grafana, mirror, workload, agent or notification deployment.")
         return
@@ -285,17 +297,24 @@ def main(argv=None):
         access = "restricted public" if profile["allow_restricted_public_api"] else "private"
         law = "reuse specified LAW" if profile["existing_workspace_id"] else "create aiops-workspace"
         print(f"OFFLINE PLAN (no discovery or writes): {GROUP}/{REGION}, {law}, identity, Application Insights; "
-              f"{WORKSPACE} > {DATABASE} Eventhouse and database; separate grant; internal Container Apps and "
+              f"{WORKSPACE} > {DATABASE} Eventhouse and database on existing paid capacity; separate grant; internal Container Apps and "
               f"{access} Standard AKS, {profile['node_count']} x {profile['node_vm_size']}, zones {profile['zones']}.")
+        return
+    if phase == "verify":
+        verify_target(settings)
+        resources = az_read("resource", "list", "--resource-group", GROUP, "--subscription",
+                            settings["subscription_id"], "--query", "[].id")
+        existing = settings.get("existing_workspace_id", "").lower()
+        if sorted(resource.lower() for resource in resources) != ([existing] if existing else []):
+            raise Error("Initial group inventory differs from the approved empty group or explicit LAW-only target.")
+        capacity_client(settings)
+        print("Tenant, subscription, initial group inventory and existing paid capacity verified. No resources changed.")
         return
     expected = backend(settings)
     for pattern in ("terraform.tfvars*", "*.auto.tfvars*", "*override.tf*", "*.tfstate", "terraform.tfstate.d"):
         if any(TF.glob(pattern)):
             raise Error("Use a clean Terraform root without local state, auto-loaded inputs or overrides.")
     verify_target(settings)
-    if phase == "verify":
-        print("Active tenant, subscription and existing resource group verified. No resources changed.")
-        return
     if phase == "init":
         if (folder / ".terraform" / "terraform.tfstate").exists():
             check_backend(folder, expected)
@@ -304,6 +323,8 @@ def main(argv=None):
     check_backend(folder, expected)
     if phase == "init":
         return
+    if phase in ("plan-foundation", "apply-foundation"):
+        capacity_client(settings)
     if runtime or phase in ("plan-fabric", "fabric", "grant"):
         client_id = foundation(folder, settings)
         uri = fabric_target(settings, create=phase == "fabric", preview=phase == "plan-fabric")
