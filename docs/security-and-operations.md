@@ -66,6 +66,17 @@ idle. Their separate exporter still depends on the same Eventhouse. Follow
 pressure and failure rules, configure an independent watchdog and verify
 isolated Teams/email receipts. No public metrics ingress is needed.
 
+The production renderer keeps the demo bases' receivers, self-monitoring and
+exporters but replaces demo admission with an approved `service.name` and
+environment allowlist. It drops demo-marked and unlisted producers, keeps only
+allowlisted attribute keys and removes log bodies by default. Both body modes
+strip span events, links, trace state and status messages. Any span with
+residual links or trace state is dropped before export. Optional body masking
+is best-effort, not data-loss prevention; allowlisted values are not inspected. On
+AKS, the [collector-only chart](../k8s/aiops-collector/) runs two replicas
+with workload identity in the restricted `aiops` namespace, no Kubernetes API
+permissions and default-deny network policies.
+
 Mirrored logs can contain real data outside the synthetic transform. Review
 source minimization, reader and rule-owner access, alert dimensions and
 retention before combining them. Never publish combined evidence as a static

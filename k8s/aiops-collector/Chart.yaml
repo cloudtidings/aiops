@@ -1,0 +1,6 @@
+apiVersion: v2
+name: aiops-collector
+description: Collector-only OpenTelemetry gateway for the RTI AIOps production AKS profile. Installs no workloads, load generator or synthetic traffic.
+type: application
+version: 0.1.0
+appVersion: "0.141.0"

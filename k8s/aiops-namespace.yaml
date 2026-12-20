@@ -1,0 +1,12 @@
+# Apply before installing k8s/aiops-collector. The name must match the AIOps
+# Terraform federated credential subject system:serviceaccount:aiops:otel-collector.
+# Reserve this namespace for the collector; producers run in their own namespaces.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aiops
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

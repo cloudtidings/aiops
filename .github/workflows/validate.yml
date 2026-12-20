@@ -17,6 +17,9 @@ jobs:
         with:
           node-version: 24
       - name: Test protocol and Fabric bootstrap behavior
+        env:
+          # The SRE Agent KQL tests bind fabric/*.kql with Kusto.Language through the preinstalled dotnet SDK.
+          AIOPS_REQUIRE_KQL_CHECK: '1'
         run: python3 -m unittest discover -s tests -v
       - name: Validate public assets and documentation
         run: python3 scripts/validate_repository.py
@@ -118,4 +121,13 @@ jobs:
       - name: Typecheck and build RTI On-Call
         run: |
           npm run typecheck
+          npm run build
+      - run: npm ci --ignore-scripts --prefix rti-aiops/packages/functions
+      - name: Test RTI AIOps Functions (SRE Agent hand-off)
+        run: npm --prefix rti-aiops/packages/functions test
+      - name: Typecheck, test and build RTI AIOps
+        working-directory: apps/rti-aiops/packages/frontend
+        run: |
+          npm run typecheck
+          npm test
           npm run build

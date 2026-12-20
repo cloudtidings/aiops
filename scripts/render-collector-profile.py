@@ -30,6 +30,9 @@ PIPELINE = {
     'container-apps': '[memory_limiter, filter/production, transform/production, batch]',
     'aks': '[memory_limiter, filter/production, resource/k8s, transform/production, batch]',
 }
+TRACE_PIPELINE = {platform: pipeline.replace(', batch]', ', filter/link_guard, batch]')
+                  for platform, pipeline in PIPELINE.items()}
+TRACE_PREFIX = '    traces:\n      receivers: [otlp]\n      processors: '
 AUTH = {'container-apps': 'managed_identity_id: ${env:AZURE_CLIENT_ID}', 'aks': 'use_azure_auth: true'}
 RESOURCE = ['service.name', 'service.namespace', 'service.version', 'service.instance.id', 'deployment.environment.name']
 K8S = ['k8s.cluster.name', 'k8s.namespace.name', 'k8s.deployment.name', 'k8s.pod.name', 'k8s.node.name']
@@ -116,8 +119,10 @@ def load_policy(policy):
 def sections(text):
     parts, current = {}, None
     for line in text.splitlines(keepends=True):
-        match = re.match(r'([a-z_]+):\s*$', line)
-        if match:
+        if line.strip() and not line[0].isspace() and not line.startswith('#'):
+            match = re.fullmatch(r'([a-z_]+):\s*', line)
+            if not match:
+                raise ProfileError('Unexpected top-level collector setting; review the renderer.')
             current = match.group(1)
             parts[current] = line
         elif current:
@@ -156,7 +161,11 @@ def processors(platform, policy, inherited):
     common = [f'keep_keys(resource.attributes, {keys(resource)})',
               f'truncate_all(resource.attributes, {MAX_VALUE})',
               'keep_keys(instrumentation_scope.attributes, [])']
+    # In 0.141.0 accessLinks clears the destination before copying a typed SpanLinkSlice.
+    # Self-assignment therefore empties the slice; a literal [] is silently ignored.
+    # Keep the independent post-transform guard in case that setter ever changes.
     span = common + [f'keep_keys(attributes, {keys(policy["span"])})', f'truncate_all(attributes, {MAX_VALUE})',
+                     'set(trace_state, "")', 'set(links, links) where Len(links) > 0',
                      'set(status.message, "")', r'replace_pattern(name, "\\?.*", "")',
                      f'replace_pattern(name, {ottl(MASKS[3][0])}, "{{email}}")',
                      r'replace_pattern(name, "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "{id}")',
@@ -188,6 +197,9 @@ def processors(platform, policy, inherited):
              '    trace_statements:\n      - context: span\n        statements:\n' + ''.join(map(statement, span)) +
              '    log_statements:\n      - context: log\n        statements:\n' + ''.join(map(statement, log)) +
              '    metric_statements:\n      - context: datapoint\n        statements:\n' + ''.join(map(statement, metric)) +
+             '  # Never export residual link payloads or vendor trace state.\n'
+             '  filter/link_guard:\n    error_mode: propagate\n    traces:\n      span:\n'
+             '        - \'Len(links) > 0 or trace_state != ""\'\n'
              '  # Continuous production traffic: fewer, larger managed ingestion calls.\n'
              '  batch:\n    timeout: 5s\n    send_batch_size: 1024\n    send_batch_max_size: 2048\n\n')
     return text
@@ -209,6 +221,7 @@ def render(platform, policy, base_text=None):
     if service.count('processors: ' + DEMO_PIPELINE[platform]) != 3:
         raise ProfileError('Unexpected collector base pipelines; review the renderer.')
     service = service.replace('processors: ' + DEMO_PIPELINE[platform], 'processors: ' + PIPELINE[platform])
+    service = service.replace(TRACE_PREFIX + PIPELINE[platform], TRACE_PREFIX + TRACE_PIPELINE[platform])
     digest = hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest()
     header = (f'# GENERATED production collector profile for {platform}. Do not edit by hand.\n'
               f'# Base {BASES[platform]} sha256:{hashlib.sha256(base.encode()).hexdigest()}\n'
@@ -225,13 +238,13 @@ def check(platform, text):
     required = ['      http:\n        endpoint: 0.0.0.0:4318\n', '  health_check:\n    endpoint: 0.0.0.0:13133\n',
                 "- targets: ['127.0.0.1:8888']", 'host: 127.0.0.1\n', AUTH[platform],
                 f'set(resource.attributes["aiops.collector"], "{platform}")',
-                'exporters: [azuredataexplorer/self]', 'processors: ' + PIPELINE[platform]]
+                'exporters: [azuredataexplorer/self]', TRACE_PREFIX + TRACE_PIPELINE[platform]]
     forbidden = ['filter/synthetic', 'transform/demo', 'debug', '0.0.0.0:8888', 'client_secret', 'application_key',
                  AUTH['aks' if platform == 'container-apps' else 'container-apps']]
     exporters = re.findall(r'^  ([a-z/_]+):\s*$', sections(text)['exporters'], re.M)
     if (any(item not in text for item in required) or any(item in text for item in forbidden)
             or sorted(exporters) != ['azuredataexplorer', 'azuredataexplorer/self']
-            or text.count('processors: ' + PIPELINE[platform]) != 3):
+            or text.count('processors: ' + PIPELINE[platform]) != 2):
         raise ProfileError('Rendered profile failed its production invariants.')
 
 

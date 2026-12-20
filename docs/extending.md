@@ -12,7 +12,10 @@ producer after proving the complete ingestion and query path in your tenant.
    accepts callers from one Container Apps environment. Workloads elsewhere
    require a deliberate network and authentication design.
 3. Replace the demo filter and attribute policy with reviewed workload-specific
-   controls. The default filter intentionally drops non-demo signals.
+   controls. The default filter intentionally drops non-demo signals. For the
+   RTI AIOps profile, [render](../scripts/render-collector-profile.py) the
+   production collector from a private service allowlist instead of editing the
+   demo files; see [monitoring step 3](aiops-monitoring.md#3-render-validate-and-deploy-the-production-collectors).
 4. Keep trace/request identifiers in detail records. Use bounded dimensions for
    metrics and recurring aggregate queries.
 5. Add or version the KQL views and functions for your actual questions. Confirm

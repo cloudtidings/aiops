@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["clusterName", "kusto", "workloadIdentity", "collectorConfig", "image", "pullPolicy", "replicas",
+               "resources", "goMemLimit", "producerNamespaces"],
+  "properties": {
+    "global": {"type": "object"},
+    "clusterName": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$"},
+    "kusto": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clusterUri", "database"],
+      "properties": {
+        "clusterUri": {
+          "description": "Fabric database HTTPS query URI, not the ingest- URI.",
+          "type": "string",
+          "pattern": "^https://[a-z0-9][a-z0-9.-]*\\.kusto\\.fabric\\.microsoft\\.com/?$",
+          "not": {"pattern": "^https://ingest-"}
+        },
+        "database": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,259}$"}
+      }
+    },
+    "workloadIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clientId", "tenantId", "namespace", "serviceAccountName"],
+      "properties": {
+        "clientId": {"$ref": "#/definitions/uuid"},
+        "tenantId": {"$ref": "#/definitions/uuid"},
+        "namespace": {"const": "aiops"},
+        "serviceAccountName": {"const": "otel-collector"}
+      }
+    },
+    "collectorConfig": {"type": "string", "minLength": 1, "maxLength": 262144},
+    "image": {
+      "type": "string",
+      "pattern": "^([a-z0-9.-]+(:[0-9]+)?/)?([a-z0-9._-]+/)*opentelemetry-collector-contrib:0\\.141\\.0(@sha256:[a-f0-9]{64})?$"
+    },
+    "pullPolicy": {"enum": ["Always", "IfNotPresent"]},
+    "replicas": {"type": "integer", "minimum": 2, "maximum": 10},
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requests", "limits"],
+      "properties": {
+        "requests": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cpu", "memory"],
+          "properties": {"cpu": {"type": "string", "minLength": 1}, "memory": {"type": "string", "minLength": 1}}
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["memory"],
+          "properties": {"cpu": {"type": "string", "minLength": 1}, "memory": {"type": "string", "minLength": 1}}
+        }
+      }
+    },
+    "goMemLimit": {"type": "string", "pattern": "^[1-9][0-9]{1,5}MiB$"},
+    "producerNamespaces": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/definitions/dnsLabel"},
+      "not": {"contains": {"enum": ["aiops", "kube-system", "kube-public", "kube-node-lease", "default"]}}
+    }
+  },
+  "definitions": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+    "dnsLabel": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"}
+  }
+}

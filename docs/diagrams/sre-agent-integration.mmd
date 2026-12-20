@@ -2,7 +2,7 @@ flowchart LR
   subgraph legend["Legend"]
     direction TB
     lgExisting["Existing in this sample"]
-    lgStaged["Staged by setup-sre-agent.py · dry run first"]
+    lgStaged["Staged by setup-sre-agent.py and provision-sre-agent.py · dry run first"]
     lgPortal["Portal or role administrator gate"]
   end
 
@@ -16,34 +16,35 @@ flowchart LR
   end
 
   subgraph fabric["Microsoft Fabric · AIops Workspace"]
-    eh[("Eventhouse and KQL database · AIops\nAiopsLogs · AiopsRequests contract")]
-    activator["Activator rules\nMonitoring pages"]
-    app["RTI AIOps app · rti-aiops-app\nPage detail · SRE Agent page"]
+    eh[("Eventhouse and KQL database · AIops\nAiopsLogs · AiopsRequests · AiopsRequestSources")]
+    activator["Activator rules\nTeams or email notifications"]
+    app["RTI AIOps app · rti-aiops-app\nPages computed in the browser\nPage detail · SRE Agent page"]
     fn["Rayfin Functions · sreAgent\nOperator check · validation · one POST"]
-    secrets["Rayfin managed secrets\nCaller and ledger credentials"]
+    secrets["Rayfin managed secrets\nCaller and ledger credentials\nReview attestation per host and trigger"]
     ledger[("SreAgentInvestigations\nAppend-only ledger · 90 days")]
-    tools["SreAgent functions\nBounded read-only KQL"]
-    dataagent["Data Agent · aiops-dataagent\nDraft bound to the KQL database"]
+    tools["SreAgent functions\nBounded, read-only, no log text"]
+    dataagent["Data Agent · aiops-dataagent\nDraft bound to the KQL database\nSreAgent functions only"]
     opsagent["Operations Agent · aiops-opsagent\nStopped · no actions · playbook in portal"]
   end
 
   subgraph sre["Azure SRE Agent · sre-aiops · rg-aiops"]
-    trigger["HTTP trigger · Review mode\nOne thread per page"]
-    agent["Agent · read-only tools\nReview run mode"]
-    connector["Eventhouse connector\nDatabase Viewer only"]
+    trigger["HTTP trigger · Review mode\nOne POST per request · never retried"]
+    agent["Agent · Review mode · Low access\nRead-only tools"]
+    connector["Eventhouse connector · mandatory\nDatabase Viewer · hidden from meta agent"]
     builtin["Built-in Azure tools\nReader on the resource group"]
   end
 
   otel -->|"OTLP"| eh
   azmon -->|"Mirror or exporter"| eh
   eh -->|"KQL rules"| activator
-  activator -->|"Page created"| app
+  eh -->|"Telemetry read as the signed-in viewer"| app
+  activator -.->|"Notification only · not a page source"| operator
   operator -->|"Investigate with SRE Agent"| app
   app -->|"Validated page context · session token"| fn
   secrets -.-> fn
   fn -->|"ARM token · POST once"| trigger
   trigger -->|"202 · threadId"| fn
-  fn -->|"Append status · ledger identity"| ledger
+  fn -->|"Append status · best-effort nonce dedup · ledger identity"| ledger
   fn -->|"azuresre.dev token · GET thread"| agent
   ledger -->|"Read-only KQL · signed-in viewer"| app
   app -.->|"Deep link"| agent
@@ -64,5 +65,5 @@ flowchart LR
   classDef portal fill:#f2ecfa,stroke:#7a4fb5,stroke-dasharray:5 4,color:#3b2163
 
   class lgExisting,otel,azmon,eh,activator,app existing
-  class lgStaged,fn,ledger,tools,dataagent,opsagent staged
-  class lgPortal,trigger,agent,connector,builtin,secrets portal
+  class lgStaged,fn,ledger,tools,dataagent,opsagent,agent,builtin staged
+  class lgPortal,trigger,connector,secrets portal

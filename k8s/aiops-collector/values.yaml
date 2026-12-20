@@ -1,0 +1,46 @@
+# Identity values come from the AIOps Terraform profile:
+#   terraform -chdir=infra/terraform output -raw aiops_collector_helm_values > <private>/aiops-collector.local.yaml
+# The rendered AKS production profile is supplied separately:
+#   --set-file collectorConfig=<private>/collector-aks.local.yaml
+# See docs/aiops-monitoring.md. Nothing here is secret: workload identity uses federated tokens.
+
+# AKS cluster name, stamped on every record as resource attribute k8s.cluster.name.
+clusterName: ""
+
+kusto:
+  # Fabric KQL database QUERY URI. The exporter discovers the ingestion endpoint.
+  clusterUri: ""
+  database: AIops
+
+workloadIdentity:
+  # Client ID of the collector user-assigned identity (the KQL database ingestor).
+  clientId: ""
+  tenantId: ""
+  # Fixed by the production federated credential subject
+  # system:serviceaccount:aiops:otel-collector.
+  namespace: aiops
+  serviceAccountName: otel-collector
+
+# Output of scripts/render-collector-profile.py --platform aks. Required; the
+# chart refuses demo selectors, other platforms and hand-written configurations.
+collectorConfig: ""
+
+# Pinned Collector Contrib release. Prefer an approved registry mirror and a digest
+# for private clusters, for example <registry>/otel/opentelemetry-collector-contrib:0.141.0@sha256:<digest>.
+image: otel/opentelemetry-collector-contrib:0.141.0
+pullPolicy: IfNotPresent
+
+# At least two replicas spread across nodes and zones, with a disruption budget.
+replicas: 2
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 512Mi
+# Keep below the memory limit; the memory_limiter refuses data at 75% of the limit.
+goMemLimit: 420MiB
+
+# Namespaces whose pods may send OTLP HTTP to otel-collector.aiops.svc:4318.
+# Empty admits no producer. The service allowlist in the profile still applies.
+producerNamespaces: []

@@ -15,6 +15,7 @@ From the checkout root with Python 3.10+:
 ```powershell
 python -B scripts\aiops-infra.py
 python -B -m unittest discover -s tests -p test_aiops_infra.py -v
+python -B -m unittest discover -s tests -p test_collector_profile.py -v
 python -B -m unittest discover -s tests -p test_azmon_mirrored_catalog.py -v
 ```
 
@@ -65,7 +66,10 @@ Initial read-only `verify` needs only `tenant_id`, `subscription_id`,
 `resource_group_name`, `location` and `capacity_id` for the empty group.
 Use an Azure CLI login with inventory read access and permission to list the
 approved capacity. The full `production.local.json` shape for later phases
-is below; replace placeholders privately:
+is below; replace placeholders privately. Omit the three `collector_*`
+settings until [runtime preparation](#5-plan-and-approve-both-runtimes).
+They are required for **preview with settings**, `plan-runtime` and
+`apply-runtime`, not verification, foundation or Fabric setup.
 
 ```json
 {
@@ -80,7 +84,9 @@ is below; replace placeholders privately:
   "workspace_id": "<existing approved Fabric workspace UUID>",
   "aks_admin_principal_id": "<administrator object UUID>",
   "aks_admin_principal_type": "Group",
-  "collector_config_path": "<absolute path to reviewed production collector YAML>"
+  "collector_policy_path": "<absolute private path to collector-policy.local.json>",
+  "collector_config_path": "<absolute private path to collector-container-apps.local.yaml>",
+  "collector_config_sha256": "<approved Container Apps output SHA-256, 64 lowercase hex digits>"
 }
 ```
 
@@ -116,14 +122,14 @@ or automatic migration. The wrapper uses the private folder's `.terraform`
 cache and the fixed key `aiops/prod/infrastructure.tfstate` for both phases.
 
 ```powershell
-$settings = '<absolute private path to production.local.json>'
+$private = '<absolute private deployment folder>'
+$settings = Join-Path $private 'production.local.json'
 $driver = 'scripts\aiops-infra.py'
-python $driver preview --settings $settings
+python $driver preview
 ```
 
-This optional local check reads the runtime inputs and collector file, not
-Azure. It cannot verify capacity, quotas, collector semantics or permissions.
-After approval for discovery:
+Without settings this is an offline scope summary only. It does not check
+collector files, capacity, quotas or permissions. After approval for discovery:
 
 ```powershell
 python $driver verify --settings $settings
@@ -207,24 +213,54 @@ not an automated permission test. Do not give the collector workspace access.
 
 ## 5. Plan and approve both runtimes
 
-Supply a reviewed, secret-free Collector Contrib configuration compatible with
-the pinned image. [cloud.yaml](../collector/cloud.yaml) filters for synthetic
-signals and rewrites demo data. It is **not** a production input. The driver
-and module reject known demo selectors, not arbitrary unsafe pipelines. Review
-producer authentication, redaction, sampling, self-metrics and exporter
-destinations; validate the actual config with the pinned collector locally.
-Require OTLP HTTP at `0.0.0.0:4318`, health at `0.0.0.0:13133`, managed identity
-via `AZURE_CLIENT_ID`, `KUSTO_CLUSTER_URI` (query URI), `KUSTO_DATABASE` and
-the verified OTEL schemas. No credentials belong in environment YAML.
+1. Follow [monitoring step 3](aiops-monitoring.md#3-render-validate-and-deploy-the-production-collectors)
+   to review the private service/environment policy, render **both** platforms,
+   validate with the pinned collector and run the offline smoke tests. Review
+   producer access, redaction, self-metrics, managed identity and exporter
+   destinations. No credentials belong in YAML. The demo and AKS profiles
+   are not Container Apps inputs.
+2. After review, add the three `collector_*` settings from step 2. Both files
+   must be outside the checkout; use absolute paths (escape backslashes as
+   `\\` in JSON). Pin the approved `container-apps` **output** digest, without
+   `sha256:`. Do not use the base/policy header, AKS output or plan digest.
+3. Run the offline settings preview. It re-renders `container-apps` from
+   `collector_policy_path`, compares the complete UTF-8 bytes with
+   `collector_config_path` and checks `collector_config_sha256`. Even a
+   newline conversion fails. Both runtime phases repeat this before discovery.
+   Do not edit YAML or just replace a failed digest: review changes, re-render,
+   validate, renew approval and generate a new plan.
+
+```powershell
+python $driver preview --settings $settings
+```
+
+Only after the separate ingestion grant has been verified:
 
 ```powershell
 python $driver plan-runtime --settings $settings --grant-verified
 ```
 
+The driver checks the saved plan on creation and again before apply. It
+requires one `prod-ca-aiops` app at `module.collector[0].azurerm_container_app.collector`,
+one `collector` container and one known, literal `OTEL_CONFIG` whose UTF-8
+bytes hash to the approved configuration digest. Missing, unknown, duplicate
+or mismatched values stop the operation, even if the input path is unchanged.
+The policy and approval digest are driver inputs, not Terraform variables.
+
+Runtime Terraform output is suppressed because it can include raw YAML.
+Inspect the full `runtime.tfplan` privately with the same provider cache in
+a protected, non-recorded session. Do not log, paste or publish the output.
+
+```powershell
+$env:TF_DATA_DIR = Join-Path $private '.terraform'
+terraform -chdir=infra\terraform show "$private\runtime.tfplan"
+```
+
 Check for the preserved foundation, **new** AKS cluster, intended RBAC and
 federation, Container Insights rule and association, internal collector and
 shared diagnostics. Stop if the diff includes unapproved resources, deletes,
-unexpected drift or wrong endpoints. Obtain a separate runtime approval.
+unexpected drift or wrong endpoints. Obtain a separate runtime approval for
+the **saved plan SHA-256** printed by the driver, not the YAML digest.
 
 ```powershell
 python $driver apply-runtime --settings $settings --grant-verified --reviewed-sha256 '<approved runtime digest>' --approve
@@ -270,7 +306,8 @@ association, collector health, internal-only HTTPS and identity bindings.
    below. Only **AppRequests, AppTraces, ContainerLogV2** are approved.
    Only tables with recent streaming data may appear. If any are missing,
    verify source traffic, permissions, scope and sync, then retry discovery.
-   Never switch to an all-tables mirror or replace an existing item.
+   Stop if exact selection is unavailable. No sibling tables, all-tables
+   fallback or replacement of an existing item are approved.
 
 ### Existing service-principal connection
 
@@ -321,8 +358,9 @@ identity for `AIops Workspace`. Have the administrator grant the approved
 to that identity at the LAW scope; Reader alone is not sufficient.
 In `AIops Workspace`, choose **New item > Mirrored Azure Monitor > New
 connection > Azure Monitor > Workspace identity**, supply the LAW workspace
-GUID and connect. Select only the three approved tables. Review the source,
-selection and item name before authorizing creation.
+GUID and connect. Select exactly `AppTraces`, `AppRequests` and
+`ContainerLogV2`. Stop if the portal cannot restrict the selection to these
+three. Review the source, selection and item name before authorizing creation.
 
 ### Verify the result
 

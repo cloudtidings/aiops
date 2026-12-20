@@ -4,7 +4,7 @@
 Every stage is a dry run unless --apply is given, and a dry run is offline: it reads only
 repository files and calls nothing. Stages are idempotent, review only, and never create
 credentials, send notifications, deploy Azure resources or accept secret values. Stages that
-need a portal or Azure role administrator (azure, secrets) only print reviewed commands.
+need a portal or Azure role administrator (azure, secrets, tools) only print reviewed commands.
 See docs/sre-agent.md for the order, permission boundaries and rollback.
 """
 
@@ -118,6 +118,23 @@ def agent_config():
 
 
 PLACEHOLDER = re.compile(r'##(\w+)##')
+SAFE_ELEMENT = re.compile(r'SreAgent[A-Za-z]+')
+FORBIDDING = re.compile(r'\b(never|do not|not available)\b')
+DATASOURCE_DESCRIPTION = 'RTI AIOps telemetry through bounded SreAgent functions that return no log text, plus the SRE Agent investigation ledger.'
+DATASOURCE_INSTRUCTIONS = ('Use only the SreAgent functions. Do not query the raw telemetry tables or the Aiops functions they are built on; '
+                           'log message text is not available to this agent.')
+
+
+def check_selection(functions, tables, known_functions, never):
+    """The Data Agent may select only installed, bounded SreAgent functions, and no table."""
+    if tables:
+        raise Error('The Data Agent must not select tables: ' + ', '.join(sorted(tables)))
+    if not functions:
+        raise Error('The Data Agent selects no functions; an empty selection is not a safe fallback.')
+    bad = sorted(name for name in functions
+                 if name in never or not SAFE_ELEMENT.fullmatch(name) or name not in known_functions)
+    if bad:
+        raise Error('The Data Agent may select only installed SreAgent functions, not: ' + ', '.join(bad))
 
 
 def check_agent_exposure(config, known_functions):
@@ -126,6 +143,7 @@ def check_agent_exposure(config, known_functions):
     exposed = set(config['dataAgentElements']['functions']) | set(config['dataAgentElements']['tables'])
     if exposed & never:
         raise Error('The Data Agent selects data that agents must never see: ' + ', '.join(sorted(exposed & never)))
+    check_selection(config['dataAgentElements']['functions'], config['dataAgentElements']['tables'], known_functions, never)
     texts = [shot['query'] for shot in config['fewShots']] + [tool['query'] for tool in config['kustoTools']]
     for text in texts:
         reached = sorted(name for name in never if re.search(rf'\b{name}\b', text))
@@ -142,11 +160,17 @@ def check_agent_exposure(config, known_functions):
         called = set(re.findall(r'\b((?:SreAgent|OpsAgent)\w+)\(', tool['query']))
         if not called or called - known_functions:
             raise Error(f'Tool {tool["name"]} must call installed SreAgent or OpsAgent functions only.')
-    for name in sorted(p.name for p in CONFIG.glob('*.md')):
-        for number, line in enumerate(read_prompt(name).splitlines(), 1):
-            if any(re.search(rf'\b{item}\b', line) for item in never if item in ('AiopsLogs', 'AiopsRequestSources')) \
-                    and not re.search(r'\b(never|do not|not available)\b', line.lower()):
-                raise Error(f'{name} line {number} mentions a function agents must not use without forbidding it.')
+    texts = {name: read_prompt(name) for name in sorted(p.name for p in CONFIG.glob('*.md'))}
+    texts['data source text'] = '\n'.join(datasource_text(config))
+    for name, text in texts.items():
+        # A bullet or paragraph is one unit, because wrapped lines continue the sentence that forbids the name.
+        for block in re.split(r'\n(?=- )|\n\s*\n', text):
+            if any(re.search(rf'\b{item}\b', block) for item in never) and not FORBIDDING.search(block.lower()):
+                raise Error(f'{name} mentions data agents must not use ("{block.strip()[:60]}...") without forbidding it.')
+
+
+def datasource_text(config):
+    return [DATASOURCE_DESCRIPTION, DATASOURCE_INSTRUCTIONS]
 
 
 def kusto_tools_yaml(config, connector, database):
@@ -199,8 +223,10 @@ def source_folder(database_name):
     return 'kusto-' + re.sub(r'[^A-Za-z0-9_-]', '-', database_name)
 
 
-def data_agent_parts(target, database_name, *, style='url', elements=True, publish=False):
+def data_agent_parts(target, database_name, *, style='url', publish=False):
     config = agent_config()
+    # Fail closed: an unsafe selection, example or prompt stops the stage before anything is built or written.
+    check_agent_exposure(config, set(function_names()))
     base_instructions = instructions('data-agent-instructions.md')
     folder = source_folder(database_name)
     datasource = {
@@ -209,15 +235,14 @@ def data_agent_parts(target, database_name, *, style='url', elements=True, publi
         'workspaceId': guid(target['workspaceId'], 'workspace id'),
         'displayName': database_name,
         'type': 'kusto',
-        'userDescription': 'RTI AIOps telemetry through bounded SreAgent* functions and the deduplicated AiopsRequests function, plus the SRE Agent investigation ledger.',
-        'dataSourceInstructions': 'Use the SreAgent* functions first. Use AiopsRequests only for aggregates and never project its attribute columns. Never query AiopsLogs, AiopsRequestSources or raw tables; log message text is not available to this agent.',
-    }
-    if elements:
-        datasource['elements'] = [
+        'userDescription': DATASOURCE_DESCRIPTION,
+        'dataSourceInstructions': DATASOURCE_INSTRUCTIONS,
+        'elements': [
             {'id': str(uuid.uuid5(NAMESPACE, 'function:' + name)), 'is_selected': True,
              'display_name': name, 'type': 'kusto.functions'}
             for name in config['dataAgentElements']['functions']
-        ]
+        ],
+    }
     fewshots = {'$schema': schema_ref('fewShots', style), 'fewShots': [
         {'id': str(uuid.uuid5(NAMESPACE, 'fewshot:' + shot['question'])), 'question': shot['question'], 'query': shot['query']}
         for shot in config['fewShots']]}
@@ -253,21 +278,30 @@ def data_agent_state(parts):
         raise Error('The Data Agent definition has no single draft data source and stage configuration.')
     path, source = next(iter(sources.items()))
     shots = decoded.get(path.replace('datasource.json', 'fewshots.json')) or {}
+    published = [value for key, value in decoded.items() if re.fullmatch(r'Files/Config/published/[^/]+/datasource\.json', key)]
+    selected = lambda src: sorted(e.get('display_name') for e in src.get('elements', []) if e.get('is_selected'))
     return {
         'instructions': stage.get('aiInstructions'),
         'source': {key: source.get(key) for key in ('artifactId', 'workspaceId', 'type')},
         'fewShots': sorted((s.get('question'), s.get('query')) for s in shots.get('fewShots', [])),
-        'elements': sorted(e.get('display_name') for e in source.get('elements', []) if e.get('is_selected')),
+        'elements': selected(source),
+        'publishedElements': [selected(src) for src in published],
         'published': 'Files/Config/published/stage_config.json' in decoded,
     }
 
 
 def compare_data_agent(current, desired):
-    problems = [name for name in ('instructions', 'source', 'fewShots') if current[name] != desired[name]]
-    warnings = []
-    if current['elements'] != desired['elements']:
-        warnings.append('selected tables and functions differ from the definition; confirm them in the portal')
-    return problems, warnings
+    return [name for name in ('instructions', 'source', 'fewShots', 'elements') if current[name] != desired[name]]
+
+
+def require_safe_selection(state):
+    """What Fabric stored, not what was sent, decides: any other selection, or none, fails closed."""
+    wanted = sorted(agent_config()['dataAgentElements']['functions'])
+    stored = [('draft', state['elements'])] + [('published', names) for names in state['publishedElements']]
+    for stage, names in stored:
+        if names != wanted:
+            raise Error(f'The persisted {stage} Data Agent selects ' + (', '.join(names) or 'nothing') + ', not exactly the reviewed SreAgent functions. '
+                        'Do not use it: fix the selection in Fabric (Data sources > select only those functions), or delete the item and rerun.')
 
 
 def destination():
@@ -420,30 +454,33 @@ def read_definition(client, path):
 
 
 def stage_data_agent(client, target, args):
-    path = f'/workspaces/{target["workspaceId"]}/dataAgents'
-    desired_parts = data_agent_parts(target, args.database, style=args.schema_style, elements=not args.no_elements, publish=args.publish)
-    desired = data_agent_state(desired_parts)
+    base = f'/workspaces/{target["workspaceId"]}/dataAgents'
     item = find_item(client, target['workspaceId'], 'DataAgent', args.data_agent)
+    path = None
     if item:
         managed(item, args.data_agent, args.adopt)
-        path += '/' + item['id']
-        current_state = data_agent_state(read_definition(client, path))
-        problems, _ = compare_data_agent(current_state, desired)
-        if not problems and (not args.publish or current_state['published']):
-            print(f'data-agent: {args.data_agent} unchanged.')
-            return
-        client.mutate('POST', path + '/updateDefinition', {'definition': {'parts': desired_parts}})
-    else:
-        created = client.mutate('POST', path, {'displayName': args.data_agent, 'description': OWNER + args.data_agent,
-                                               'definition': {'parts': desired_parts}}, result=True)
-        path += '/' + created['id']
-    persisted = data_agent_state(read_definition(client, path))
-    problems, warnings = compare_data_agent(persisted, desired)
-    if problems:
-        raise Error('The persisted Data Agent differs in ' + ', '.join(problems) + '. Inspect it in Fabric; try --schema-style version if Fabric rejected the definition.')
-    for warning in warnings:
-        print('data-agent: warning: ' + warning)
-    print(f'data-agent: {args.data_agent} verified, published={persisted["published"]}.')
+        path = f'{base}/{item["id"]}'
+    # The draft is written and its stored selection checked before anything is published.
+    for publish in ((False, True) if args.publish else (False,)):
+        parts = data_agent_parts(target, args.database, style=args.schema_style, publish=publish)
+        desired = data_agent_state(parts)
+        if path:
+            current = data_agent_state(read_definition(client, path))
+            if not compare_data_agent(current, desired) and (not publish or current['published']):
+                require_safe_selection(current)
+                print(f'data-agent: {args.data_agent} {"published and " if publish else ""}unchanged.')
+                continue
+            client.mutate('POST', path + '/updateDefinition', {'definition': {'parts': parts}})
+        else:
+            created = client.mutate('POST', base, {'displayName': args.data_agent, 'description': OWNER + args.data_agent,
+                                                   'definition': {'parts': parts}}, result=True)
+            path = f'{base}/{created["id"]}'
+        persisted = data_agent_state(read_definition(client, path))
+        require_safe_selection(persisted)
+        problems = compare_data_agent(persisted, desired)
+        if problems:
+            raise Error('The persisted Data Agent differs in ' + ', '.join(problems) + '. Inspect it in Fabric; try --schema-style version if Fabric rejected the definition.')
+        print(f'data-agent: {args.data_agent} {"published" if publish else "draft"} verified, published={persisted["published"]}.')
 
 
 def token_claims(token):
@@ -555,6 +592,13 @@ def offline_checks():
         if unknown:
             raise Error('Few shots use unknown functions: ' + ', '.join(unknown))
     check('function references', functions_resolve)
+
+    def exposure():
+        config = agent_config()
+        check_agent_exposure(config, set(function_names(commands)))
+        return (f'{len(config["kustoTools"])} Kusto tools with ##parameter## placeholders; '
+                f'{len(config["dataAgentElements"]["functions"])} Data Agent functions, none text-bearing')
+    check('agent exposure', exposure)
     return results
 
 
@@ -568,13 +612,15 @@ def print_plan(args):
     print(f'DRY RUN (offline): {args.workspace} / {args.eventhouse} / {args.database} / app {args.app}')
     print(f'Azure resource group {args.resource_group}, SRE Agent {args.sre_agent}, Data Agent {args.data_agent}, Operations Agent {args.ops_agent}')
     print('Stages, in order (add --apply to the mutating ones; each is idempotent):')
+    print('  0. scripts/provision-sre-agent.py   separate script: create sre-aiops in Review mode (dry run by default; plan, what-if, apply, verify)')
     print('  1. azure        print reviewed az commands and the portal gates (no writes)')
     print('  2. kql          install fabric/sre-agent.kql after the monitoring contract')
     print('  3. grants       Eventhouse ledger writer and read-only agent identity')
     print('  4. secrets      print the Rayfin secret names and commands (no values)')
-    print('  5. data-agent   create or update the Data Agent definition (draft; --publish is explicit)')
-    print('  6. ops-agent    create or update the Operations Agent definition, stopped, no actions')
-    print('  7. smoke        offline consistency checks; add --live for read-only live checks')
+    print('  5. tools        print the Kusto tool definitions for the SRE Agent portal (no writes)')
+    print('  6. data-agent   create or update the Data Agent definition (draft; --publish is explicit)')
+    print('  7. ops-agent    create or update the Operations Agent definition, stopped, no actions')
+    print('  8. smoke        offline consistency checks; add --live for read-only live checks')
     print('  rollback        drop grants; --drop-functions; --delete-agents (managed items only)')
     print('Mode is review only: no stage sends a notification, creates a credential or enables an action.')
     return print_results(offline_checks())
@@ -583,9 +629,10 @@ def print_plan(args):
 def print_azure(args):
     group = args.resource_group
     print(f'# Reviewed commands for Azure resource group {group} and SRE Agent {args.sre_agent}. The script runs none of them.')
-    print('# 1. Create the agent in the portal (https://sre.azure.com): name, resource group, region, a user-assigned identity,')
-    print('#    default run mode Review. Do not create the HTTP trigger from a script; see the portal gate in docs/sre-agent.md.')
-    print(f'az identity create --resource-group {group} --name id-{args.sre_agent}-reader')
+    print('# 1. The agent, its user-assigned identity and the three read roles are created by a separate, dry-run-by-default script (ARM, Review mode):')
+    print(f'#      python scripts/provision-sre-agent.py --resource-group {group} --sre-agent {args.sre_agent}')
+    print('#    Follow its plan / what-if / apply / verify order. Do not create the HTTP trigger or the connector from a script;')
+    print('#    both are portal gates in docs/sre-agent.md. If you created the agent in the portal instead, give its identity these roles yourself:')
     for role in ('Reader', 'Monitoring Reader', 'Log Analytics Reader'):
         print(f'az role assignment create --assignee-object-id <AGENT_IDENTITY_PRINCIPAL_ID> --assignee-principal-type ServicePrincipal --role "{role}" --scope /subscriptions/<SUBSCRIPTION_ID>/resourceGroups/{group}')
     print('# 2. Discover whether threads/write is a control-plane action or a data action, then create the narrow caller role.')
@@ -598,10 +645,27 @@ def print_azure(args):
     return True
 
 
+def print_tools(args):
+    config = agent_config()
+    print(f'# Kusto tools for the SRE Agent {args.sre_agent}. Printed only; the script creates nothing.')
+    print('# Create each in Build + setup > Agent Canvas > Create > Tool > Kusto tool, or paste the YAML where the portal accepts it.')
+    print(f'# Connector {args.connector_name} must be the Azure Data Explorer connector for database {args.database}, hidden from the meta agent.')
+    print('# Attach only these tools to the agent. Placeholders use the documented ##parameter## syntax.')
+    print(kusto_tools_yaml(config, args.connector_name, args.database), end='')
+    return True
+
+
+REVIEW_ATTESTATION_FORMAT = 'review-verified:<agent host>:<trigger id>'
+
+
 def print_secrets(args):
     required, optional = declared_secrets()
     print(f'# Set after the first deployment of {args.app}. The script never reads or prints values.')
     print('# Prefer the masked prompt; `--stdin` or `--env-file` also work. Never put a value in a command line.')
+    print(f'# SRE_TRIGGER_REVIEW_VERIFIED is {REVIEW_ATTESTATION_FORMAT}: the lowercase host and the last path')
+    print('# segment of SRE_TRIGGER_URL. There is no id-only form. Set it only after verifying in the portal that this')
+    print('# trigger is in Review mode. It cannot detect a change made in place in the portal, so verify and set it again')
+    print('# after any change to the trigger, its agent or its host.')
     for name in required:
         print(f'npx @microsoft/rayfin-cli@2.1.0 secret set {name}')
     print('# Optional:')
@@ -666,18 +730,19 @@ def print_offline(args):
     commands = kql_commands()
     if args.stage == 'kql':
         print(f'DRY RUN (offline): {len(commands)} KQL commands for {args.database}: ledger table, 90 day retention, {len(function_names(commands))} functions.')
-        print('It first requires the monitoring contract functions AiopsLogs and AiopsRequests, then verifies the exact ledger schema.')
+        print('It first requires the monitoring contract functions AiopsLogs, AiopsRequests and AiopsRequestSources (by column name and type), then verifies the exact ledger schema.')
     elif args.stage == 'grants':
         print('DRY RUN (offline): commands that would run as a database admin:')
         for command in grant_commands(args):
             print('  ' + command)
     elif args.stage == 'data-agent':
         parts = data_agent_parts({'workspaceId': NIL_GUID, 'databaseItemId': NIL_GUID}, args.database, style=args.schema_style,
-                                 elements=not args.no_elements, publish=args.publish)
+                                 publish=args.publish)
         print(f'DRY RUN (offline): Data Agent {args.data_agent} draft definition with {len(parts)} parts:')
         for item in parts:
             print('  ' + item['path'])
-        print('It publishes only with --publish. Verify the selected tables and functions in the portal.')
+        print('Selected functions: ' + ', '.join(agent_config()['dataAgentElements']['functions']) + ' (no tables).')
+        print('It checks the stored selection after every write, and publishes only with --publish, after the draft verifies.')
     elif args.stage == 'ops-agent':
         definition = ops_definition({'workspaceId': NIL_GUID, 'databaseItemId': NIL_GUID})
         print(f'DRY RUN (offline): Operations Agent {args.ops_agent} part {args.ops_part}: stopped, {len(definition["configuration"]["actions"])} actions, '
@@ -701,14 +766,14 @@ def build_parser():
     parser.add_argument('--app', default='rti-aiops-app')
     parser.add_argument('--resource-group', default='rg-aiops')
     parser.add_argument('--sre-agent', default='sre-aiops')
+    parser.add_argument('--connector-name', default='aiops-eventhouse', help='name of the Azure Data Explorer connector in the SRE Agent portal')
     parser.add_argument('--data-agent', default='aiops-dataagent')
     parser.add_argument('--ops-agent', default='aiops-opsagent')
     parser.add_argument('--tenant-id', default=os.environ.get('SRE_TENANT_ID'))
     parser.add_argument('--ledger-client-id', default=os.environ.get('SRE_LEDGER_CLIENT_ID'))
     parser.add_argument('--agent-identity-client-id', default=os.environ.get('SRE_AGENT_IDENTITY_CLIENT_ID'))
-    parser.add_argument('--publish', action='store_true', help='also write the published Data Agent stage')
+    parser.add_argument('--publish', action='store_true', help='also write the published Data Agent stage, after the draft verifies')
     parser.add_argument('--adopt', action='store_true', help='allow updating a same-name item this script did not create')
-    parser.add_argument('--no-elements', action='store_true', help='omit the selected tables and functions from the Data Agent source')
     parser.add_argument('--schema-style', choices=('url', 'version'), default='url')
     parser.add_argument('--ops-part', default=OPS_PART)
     parser.add_argument('--threads-write-kind', choices=('action', 'dataAction'), default='action')
@@ -726,8 +791,8 @@ def main(argv=None, client=None):
         parser.error('--live applies only to --stage smoke')
     if args.stage == 'plan':
         return 0 if print_plan(args) else 1
-    if args.stage in ('azure', 'secrets'):
-        (print_azure if args.stage == 'azure' else print_secrets)(args)
+    if args.stage in ('azure', 'secrets', 'tools'):
+        {'azure': print_azure, 'secrets': print_secrets, 'tools': print_tools}[args.stage](args)
         return 0
     if args.stage == 'smoke' and not args.live:
         return 0 if print_results(offline_checks()) else 1

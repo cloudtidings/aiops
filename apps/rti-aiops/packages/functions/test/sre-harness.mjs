@@ -14,6 +14,7 @@ export const SECRETS = {
   SRE_CALLER_CLIENT_ID: GUIDS.caller,
   SRE_CALLER_CLIENT_SECRET: 'caller-secret-fixture-value',
   SRE_TRIGGER_URL: 'https://sre-fixture--abc123.eastus2.azuresre.ai/api/v1/httptriggers/trigger/trigger-fixture',
+  SRE_TRIGGER_REVIEW_VERIFIED: 'review-verified:sre-fixture--abc123.eastus2.azuresre.ai:trigger-fixture',
   SRE_OPERATORS: 'operator@fixture.test, @ops.fixture.test',
   SRE_LEDGER_CLIENT_ID: GUIDS.ledger,
   SRE_LEDGER_CLIENT_SECRET: 'ledger-secret-fixture-value',

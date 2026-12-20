@@ -106,3 +106,20 @@ output "application_insights_id" {
   description = "Application Insights ARM ID; obtain runtime configuration privately, not via Terraform outputs."
   value       = local.production ? azurerm_application_insights.aiops[0].id : ""
 }
+
+output "aiops_collector_helm_values" {
+  description = "Non-secret identity values for the collector-only k8s/aiops-collector chart. Write to a private *.local.yaml file; empty unless the AIOps AKS runtime is enabled."
+  value = local.production && var.deploy_aks ? yamlencode({
+    clusterName = module.aks[0].cluster_name
+    kusto = {
+      clusterUri = var.kusto_cluster_uri
+      database   = var.kusto_database
+    }
+    workloadIdentity = {
+      clientId           = module.foundation.collector_identity_client_id
+      tenantId           = module.foundation.tenant_id
+      namespace          = module.aks[0].workload_namespace
+      serviceAccountName = module.aks[0].collector_service_account
+    }
+  }) : ""
+}

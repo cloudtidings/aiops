@@ -1,5 +1,5 @@
-id: rti-oncall
-name: RTI On-Call (Fabric Real-Time Intelligence)
+id: rti-aiops-app
+name: RTI AIOps (Fabric Real-Time Intelligence)
 version: 1.0.0
 services:
   auth:
@@ -9,12 +9,12 @@ services:
       externalEntraExchange: true
     password:
       enabled: false
+    # Local development only. The hosted origin is added by `rayfin up` for this item; never copy another
+    # app's hosted URL here (see docs/mock-apps.md, Deploy to Fabric with Rayfin).
     allowedRedirectUris:
       - http://localhost:5184
       - http://localhost:5173
       - http://127.0.0.1:5173
-      - https://flat-clove-167bb64dc2-westus3.webapp.fabricapps.net
-      - https://rapid-river-68cbe7c404-australiaeast.webapp.fabricapps.net
   data:
     enabled: false
   staticHosting:
@@ -45,6 +45,8 @@ secrets:
     description: Client secret of the caller application.
   - name: SRE_TRIGGER_URL
     description: Review-mode HTTP trigger URL of the SRE Agent. Its host also selects the thread API.
+  - name: SRE_TRIGGER_REVIEW_VERIFIED
+    description: "Attestation that this exact trigger was verified in the SRE Agent portal to run in Review mode: review-verified:<agent host>:<trigger id>, with the lowercase host and the trigger id of SRE_TRIGGER_URL. No investigation starts without it. Verify again after any change to the trigger."
   - name: SRE_OPERATORS
     description: Comma separated operator emails or @domain suffixes allowed to investigate.
   - name: SRE_LEDGER_CLIENT_ID

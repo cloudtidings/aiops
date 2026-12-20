@@ -1,0 +1,9 @@
+{
+  "environment": "prod",
+  "services": ["<approved service.name>"],
+  "log_body": "remove",
+  "resource_attributes": [],
+  "span_attributes": [],
+  "log_attributes": [],
+  "metric_attributes": []
+}

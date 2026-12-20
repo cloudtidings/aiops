@@ -14,7 +14,9 @@ the checkout root:
 ```powershell
 python scripts\deploy-aiops-monitoring.py
 python scripts\deploy-aiops-monitoring.py --test-delivery
-python -m unittest discover -s tests -p test_aiops_monitoring.py
+python -m unittest discover -s tests -p "test_aiops_monitoring.py"
+python -m unittest discover -s tests -p "test_aiops_infra.py"
+python -m unittest discover -s tests -p "test_collector_profile.py"
 node --test "apps/telemetry/test/*.test.mjs" "apps/telemetry/client/test/*.test.mjs"
 python scripts\smoke_collector.py
 ```
@@ -22,9 +24,11 @@ python scripts\smoke_collector.py
 The first two commands generate stopped definitions in memory, without sign-in
 or contacts. The smoke test uses Docker or an absolute path in `OTELCOL_BIN`
 to the verified native binary. It replaces both remote sinks with debug sinks,
-shortens the scrape interval and uses local ports. Never use real telemetry
-for this test. [CI](../.github/workflows/validate.yml) also validates the actual
-exporter configurations before the smoke test.
+shortens the scrape interval and uses local ports. It runs the demo bases and
+both rendered production profiles with a fixed test policy, sending approved,
+rejected and deliberately sensitive samples. Use `--profile production` to run
+only the latter. Never use real telemetry for this test. [CI](../.github/workflows/validate.yml)
+also validates the demo exporter configurations before the smoke test.
 
 For the following **live gates**, obtain separate approval per change. Use a
 dedicated CLI session in the right tenant. The [deployment tool](../scripts/deploy-aiops-monitoring.py)
@@ -48,15 +52,33 @@ The collectors only need ingestion rights, not mirror access.
 1. Confirm the [base schema](../fabric/schema.kql) exists in the **AIops KQL
    database inside AIops Eventhouse**. Do not apply a bootstrap schema update
    over unrelated objects. Save prior definitions privately before changes.
-2. Identify the Log Analytics workspace(s) backing Application Insights and
-   AKS Container Insights. Verify collection of `AppTraces`, `AppRequests`
-   and `ContainerLogV2` and stable service labels. Use [Mirror Azure Monitor](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial)
-   with an approved connection and the narrowest selectable scope. Check
-   region/preview support, permissions, and any additional sibling tables
-   exposed. The repository's [catalog helper](../scripts/create-azmon-mirrored-catalog.py)
-   targets the **root** scope; do not use it without approval for that scope.
-   Reuse a matching catalog. Allow initial sync (often several minutes),
-   verify refresh status and compare discovered tables to the approved set.
+2. Identify the Log Analytics workspace backing Application Insights and AKS
+   Container Insights (`aiops-workspace` or the approved reuse). Verify
+   recent streaming data and stable service labels. Follow
+   [infrastructure step 6](aiops-infrastructure.md#6-onboard-workloads-and-scope-the-azure-monitor-mirror)
+   for region, permissions and connection checks. Mirror **exactly `AppTraces`,
+   `AppRequests` and `ContainerLogV2`**. No additional or future tables are
+   approved.
+
+   - For an existing service-principal connection, use the
+     [catalog helper](../scripts/create-azmon-mirrored-catalog.py) **with `--aiops`**
+     and the [explicit IDs and name](aiops-infrastructure.md#existing-service-principal-connection).
+     Use the LAW customer GUID, not its ARM ID. Preview without `--apply`
+     (live, read-only discovery). Choose the narrowest selectable parent,
+     repeating `--scope` for each discovered segment in root-first order or
+     omitting it for a selectable root. Check the binding, namespaces and
+     exactly three `mountedTables` entries. Never use the all-tables demo mode.
+     Only after separate approval, repeat the same invocation with `--apply`.
+     The helper verifies reuse or creation; it never edits a mismatched item.
+   - Alternatively, use the [same-tenant workspace identity portal path](aiops-infrastructure.md#same-tenant-workspace-identity-alternative)
+     and select only `AppTraces`, `AppRequests` and `ContainerLogV2`. If exact
+     selection is unavailable, stop. There is no fallback to sibling tables.
+
+   Allow about 15 minutes for initial shortcuts. Only new data is mirrored;
+   there is no backfill. Check refresh status and compare the actual mirrored
+   set for equality. Stop on missing, ambiguous or extra tables or a binding
+   mismatch; do not widen the mirror. The automatic endpoint is not the
+   existing **AIops** database.
 3. For each table, map the catalog's OneLake `Tables/dbo/<table>` to a
    queryable **external Delta table** with exactly the name above. A link
    alone is insufficient. Check `.show external tables` first; do not replace
@@ -89,37 +111,136 @@ The collectors only need ingestion rights, not mirror access.
    Do not put PII, tokens or request payloads in service names. Review and
    redact bodies **upstream** before granting app or agent access.
 
-## 3. Verify each collector separately
+## 3. Render, validate and deploy the production collectors
 
-Deploy the reviewed [Container Apps](../collector/cloud.yaml) and
-[AKS](../k8s/otel-demo/files/collector.yaml) configurations through their
-existing [cloud](deployment.md) and [Helm](aks-demo.md) change paths, with
-`KUSTO_CLUSTER_URI` set to the query URI and `KUSTO_DATABASE` to the intended
-database. Preserve managed identity on Container Apps and workload identity
-on AKS. No new ingress or Service port is required.
+The demo configurations admit only synthetic producers and rewrite demo
+data. They are **not** production inputs: the infrastructure driver, Terraform
+and the AKS chart refuse them. They remain the pinned, tested base for the
+[profile renderer](../scripts/render-collector-profile.py), which keeps their
+receivers, self-monitoring and exporters (managed identity on Container Apps,
+workload identity on AKS) and replaces only demo admission, transformation,
+sizing and batching. Never edit a rendered profile by hand.
+
+1. **Policy.** Copy the [example policy](../collector/production-policy.example.json)
+   to `collector-policy.local.json` in the private deployment folder outside
+   the checkout. List each approved `service.name` and the single approved
+   `deployment.environment.name`; the placeholder is rejected. Review it with
+   the data owner.
+
+   | Control | Production default |
+   | --- | --- |
+   | Admission | Export only listed services in the approved environment. Drop records with any `demo.synthetic` attribute, missing service or environment, and OTLP metrics named `otelcol_*`. Drops still return OTLP success, so verify arrival. Not authentication: network and identity controls remain required. |
+   | Attributes | Allowlisted keys only: service name/namespace/version/instance, environment and, on AKS, the stamped `k8s.cluster.name` plus Kubernetes workload keys. Spans, logs and metrics keep a small HTTP/RPC/database/messaging/error key set. Values are cut to 256 characters; scope attributes are cleared. |
+   | Payloads | Log bodies replaced with `[body removed by collector policy]`. Span events and links (including link attributes and link trace state) are removed, status messages and span trace state cleared, and span names stripped of query strings, emails, UUIDs and numeric path segments. Trace and span IDs are preserved. |
+   | Opt-ins | Up to 32 extra keys per signal. Keys that commonly carry identities, secrets, payloads, URLs, headers, statements or messages are refused. `"log_body": "mask"` keeps string bodies with best-effort masking of JWTs, bearer/basic values, key=value credentials, emails, query strings, IPv4 addresses and long numbers, truncated to 2,048 characters; structured bodies are replaced. |
+
+   Masking is not data-loss prevention. Keep sensitive data out of allowlisted
+   attribute values and signal names upstream. Both body modes strip links
+   using the pinned collector's typed link setter. A post-transform filter
+   drops spans that still have links or trace state. Re-run the linked-span
+   smoke test before any collector upgrade: the original span must arrive
+   with its IDs intact and no link data.
+2. **Render** both platforms and record each printed SHA-256 with the review:
+
+   ```powershell
+   $private = '<absolute private deployment folder>'
+   python scripts\render-collector-profile.py --platform container-apps --policy "$private\collector-policy.local.json" --output "$private\collector-container-apps.local.yaml"
+   python scripts\render-collector-profile.py --platform aks --policy "$private\collector-policy.local.json" --output "$private\collector-aks.local.yaml"
+   ```
+
+   The renderer refuses changed bases rather than guessing. Re-render after
+   any policy or base change.
+3. **Validate offline** with the pinned binary (or the same image in Docker),
+   using placeholder endpoints. Then run the offline tests and production
+   smoke from step 1. They never contact Azure.
+
+   ```powershell
+   $env:KUSTO_CLUSTER_URI = 'https://example.kusto.fabric.microsoft.com'; $env:KUSTO_DATABASE = 'AIops'
+   $env:AZURE_CLIENT_ID = '00000000-0000-0000-0000-000000000000'; $env:K8S_CLUSTER_NAME = 'validate'
+   & $env:OTELCOL_BIN validate --config="file:$private\collector-container-apps.local.yaml"
+   & $env:OTELCOL_BIN validate --config="file:$private\collector-aks.local.yaml"
+   ```
+4. **Container Apps.** After validating and approving the rendered output,
+   add these fields to the [private infrastructure settings](aiops-infrastructure.md#2-prepare-private-settings-and-separate-remote-state),
+   using absolute paths outside the checkout:
+
+   | Setting | Approved value |
+   | --- | --- |
+   | `collector_policy_path` | The reviewed `collector-policy.local.json` used for rendering |
+   | `collector_config_path` | The unmodified `collector-container-apps.local.yaml` |
+   | `collector_config_sha256` | The 64 lowercase hex digits after `output sha256:` from the `container-apps` render, not a header hash or the AKS digest |
+
+   ```powershell
+   python -B scripts\aiops-infra.py preview --settings "$private\production.local.json"
+   ```
+
+   This offline check and both runtime phases compare the YAML byte for byte
+   with a fresh render from the policy and verify the digest. Keep UTF-8 with
+   LF endings. Follow [runtime planning](aiops-infrastructure.md#5-plan-and-approve-both-runtimes)
+   after verifying the ingestion grant. The driver checks the single planned
+   `collector` container's actual `OTEL_CONFIG` against the approved digest
+   at plan review and before apply. Review the saved plan privately; never
+   log it. Only the separately approved **plan** SHA-256 goes in
+   `--reviewed-sha256`. Re-render, revalidate and reapprove before replanning
+   after a policy, renderer or base change. The app runs two internal replicas;
+   producers send only from the same environment over internal HTTPS.
+5. **AKS collector only.** After the runtime apply, from the approved runner
+   with Entra kubeconfig access, install the [collector-only chart](../k8s/aiops-collector/).
+   It deploys no apps, load generator, browser simulation or traffic. Read
+   the non-secret identity values from the production state with the same
+   private Terraform data folder, review, then install:
+
+   ```powershell
+   kubectl apply -f k8s\aiops-namespace.yaml
+   $env:TF_DATA_DIR = "$private\.terraform"
+   terraform -chdir=infra\terraform output -raw aiops_collector_helm_values > "$private\aiops-collector.local.yaml"
+   $chart = @('k8s/aiops-collector', '--namespace', 'aiops', '--values', "$private/aiops-collector.local.yaml",
+       '--set-file', "collectorConfig=$($private -replace '\\','/')/collector-aks.local.yaml", '--set', 'producerNamespaces={<approved namespace>}')
+   helm lint --strict @chart
+   helm template aiops-collector @chart
+   helm upgrade --install aiops-collector @chart
+   ```
+
+   Helm `--set-file` needs forward slashes on Windows. The values carry
+   `system:serviceaccount:aiops:otel-collector`, the subject the production
+   federated credential trusts; the chart refuses any other namespace or
+   service account, a demo or Container Apps profile, an unpinned image and
+   fewer than two replicas. It creates an annotated service account without
+   Kubernetes API permissions or token automount, two replicas spread across
+   nodes and zones, a disruption budget, restricted pod security and a
+   ClusterIP service on 4318 only. Network policies deny everything except
+   OTLP from the listed producer namespaces, DNS, and outbound HTTPS (not
+   instance metadata). Producers send to `http://otel-collector.aiops.svc.cluster.local:4318`;
+   restrict their egress too. Only administrators may create pods in `aiops`:
+   any pod using that service account can ingest as the collector identity.
+   A private cluster may need the pinned image imported into an approved
+   registry, set via `image` with a digest.
+6. **Verify** rollout and readiness of both replicas, logs free of token or
+   ingestion errors, approved producers in `OTEL*` tables and no rows for
+   unlisted or demo-marked producers.
 
 `prometheus/self` scrapes only `127.0.0.1:8888` every 30 seconds. The
 allowlist retains uptime, exporter queue size/capacity, send/enqueue failures
 and receiver refusals. The dedicated `metrics/self` pipeline drops its own
 receiver/exporter series, strips unrelated labels, tags the platform and uses
-its own bounded queue and exporter. OTLP producers still pass the unchanged
-synthetic filter; this is **not** authorization to accept production OTLP.
-Replace the demo producer policy only after a separate review. The two
-exporters share credentials and the destination: use the independent fault
-path below even when collector dashboards look healthy.
+its own bounded queue and exporter. The production admission filter drops
+OTLP metrics named `otelcol_*`, so producers cannot impersonate collector
+health. The two exporters share credentials and the destination: use the
+independent fault path below even when collector dashboards look healthy.
 
 ```kusto
 OTELMetrics
 | where Timestamp > ago(10m) and isnotempty(ResourceAttributes['aiops.collector'])
-| summarize Last=max(Timestamp), Samples=count() by Platform=tostring(ResourceAttributes['aiops.collector']),
-    MetricName, Signal=tostring(MetricAttributes['data_type'])
+| summarize Last=max(Timestamp), Samples=count(), Instances=dcount(tostring(MetricAttributes['service.instance.id']))
+    by Platform=tostring(ResourceAttributes['aiops.collector']), MetricName, Signal=tostring(MetricAttributes['data_type'])
 ```
 
 Expect both `container-apps` and `aks`, uptime and all three queues even
-without a running manual job. Verify process identity on the metric attributes,
-and that no self-exporter series re-enter the pipeline. A stopped collector
-and a broken export route both stop its heartbeat; use platform logs to
-distinguish them. This profile expects one deployment per platform.
+without producer traffic, and two instances per platform. Verify that no
+self-exporter series re-enter the pipeline. Heartbeat is evaluated per
+platform, so one lost replica does not stop it: alert on replica availability
+separately (section 5). A stopped collector and a broken export route both
+stop its heartbeat; use platform logs to distinguish them.
 
 ## 4. Install KQL, pin the inventory, then opt in the app
 
@@ -143,9 +264,10 @@ with the entire authoritative inventory. Include absent services and remove
 retired ones deliberately. Do not pin finite jobs. Source sentinels (`*`)
 and automatically observed pairs from the past day supplement this table;
 without pins a disappeared service ages out after a day. All six sources
-are expected. Finite `demo.synthetic=true`, environment `demo`, non-AKS
-events are excluded from operational evaluation, not the continuous AKS
-demo. Map any additional scheduled jobs explicitly before adoption.
+are expected. Production collectors drop demo-marked records at admission.
+In a shared demo database, finite `demo.synthetic=true`, environment `demo`,
+non-AKS events are excluded from operational evaluation, not the continuous
+AKS demo. Map any additional scheduled jobs explicitly before adoption.
 
 Verify `AiopsLogs(15m)` and `AiopsRequests(15m)` in the target database.
 Both expose `Timestamp`, `Source`, `Service`, `TraceID`, `SpanID`; logs add
@@ -271,7 +393,8 @@ definitions, which necessarily contain the recipients.
 
 ## 7. Cost and rollback
 
-Budget for continuous self-metrics even when manual jobs stop, managed
+Budget for two always-on collector replicas per platform and their
+continuous self-metrics even without producer traffic, managed
 streaming overhead, hot Delta indexes, mirror/Log Analytics retention,
 Activator evaluation and action quotas, external watchdog compute and log
 alerts. Four queries every five minutes plus the watchdog mean 2,304
@@ -283,7 +406,9 @@ evaluation, not the Azure resources.
 Stop production with `--apply --disable` and the test with `--apply --stop-test`
 using the same target. Verify both stopped; if APIs fail, stop them in
 Activator and check for already queued actions. Revert the app to `otel`,
-restore prior collector revisions and prior function definitions in dependency
+restore prior collector revisions (`helm rollback aiops-collector <revision> --namespace aiops`
+or `helm uninstall`, and a reviewed runtime plan with the previous rendered
+Container Apps profile) and prior function definitions in dependency
 order. Remove only dedicated items, inventory, acceleration and shortcuts after
 checking app and agent dependencies. Do not delete shared mirrors, workspaces
 or raw telemetry. Retain external monitoring until rollback is verified.

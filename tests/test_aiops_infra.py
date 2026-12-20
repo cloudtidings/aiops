@@ -14,6 +14,7 @@ import uuid
 SPEC = importlib.util.spec_from_file_location("infra", Path(__file__).resolve().parents[1] / "scripts/aiops-infra.py")
 infra = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(infra)
+profile = infra.load_script("render-collector-profile")
 
 
 def uid():
@@ -42,6 +43,17 @@ class InfraTests(unittest.TestCase):
         stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
         stack.enter_context(patch.object(infra.subprocess, "run", side_effect=AssertionError("unexpected tool invocation")))
         stack.enter_context(patch.object(infra.bootstrap, "FabricClient", side_effect=AssertionError("unexpected Fabric access")))
+
+    def runtime_settings(self):
+        self.policy = {"environment": "prod", "services": ["approved-api"]}
+        policy = self.folder / "policy.local.json"
+        policy.write_text(json.dumps(self.policy), encoding="utf-8")
+        self.config = self.folder / "collector.local.yaml"
+        self.yaml = profile.render("container-apps", self.policy).encode("utf-8")
+        self.config.write_bytes(self.yaml)
+        return dict(self.settings, aks_admin_principal_id=uid(), aks_admin_principal_type="Group",
+                    collector_policy_path=str(policy), collector_config_path=str(self.config),
+                    collector_config_sha256=hashlib.sha256(self.yaml).hexdigest())
 
     def test_preview_and_missing_approvals_never_contact_services(self):
         infra.main([])
@@ -84,14 +96,12 @@ class InfraTests(unittest.TestCase):
         deploy = infra.inputs(self.settings, False)
         self.assertFalse(any(value for key, value in deploy.items() if key.startswith("deploy_")))
         self.assertFalse(deploy["create_resource_group"])
-        settings = dict(self.settings, aks_admin_principal_id=uid(), aks_admin_principal_type="Group",
-                        collector_config_path=str(infra.ROOT / "collector" / "cloud.yaml"))
-        with self.assertRaisesRegex(infra.Error, "demonstration"):
-            infra.inputs(settings, True)
-        path = self.folder / "collector.local.yaml"
-        path.write_text("receivers: {}")
-        settings["collector_config_path"] = str(path)
+        settings = self.runtime_settings()
+        with self.assertRaises(infra.Error):
+            infra.inputs(dict(settings, collector_config_path=str(infra.ROOT / "collector" / "cloud.yaml")), True)
         deploy = infra.inputs(settings, True)
+        self.assertNotIn("collector_policy_path", json.dumps(deploy))
+        self.assertNotIn("collector_config_sha256", json.dumps(deploy))
         self.assertEqual({k for k, v in deploy.items() if k.startswith("deploy_") and v},
                          {"deploy_aks", "deploy_collector"})
         profile = deploy["aiops"]
@@ -114,6 +124,38 @@ class InfraTests(unittest.TestCase):
         self.assertNotIn(settings["aks_admin_principal_id"], self.output.getvalue())
         with self.assertRaisesRegex(infra.Error, "workspace"):
             infra.inputs(dict(settings, existing_workspace_id=infra.group_id(settings) + "-other"), False)
+
+    def test_preview_and_runtime_reject_unreviewed_bytes_even_with_matching_hash(self):
+        settings = self.runtime_settings()
+        for data in (b"receivers: {}", self.yaml.replace(b"approved-api", b"unapproved-api"),
+                     self.yaml.replace(b"\n", b"\r\n"), profile.render("aks", self.policy).encode(),
+                     profile.render("container-apps", dict(self.policy, log_body="mask")).encode()):
+            self.config.write_bytes(data)
+            self.file.write_text(json.dumps(dict(settings, collector_config_sha256=hashlib.sha256(data).hexdigest())))
+            for args in (["preview"], ["plan-runtime", "--grant-verified"],
+                         ["apply-runtime", "--grant-verified", "--approve", "--reviewed-sha256", "a" * 64]):
+                with self.subTest(phase=args[0], size=len(data)), self.assertRaisesRegex(infra.Error, "render"):
+                    infra.main(args + self.args)
+
+    def test_private_policy_and_approved_digest_are_required_only_for_runtime_inputs(self):
+        settings = self.runtime_settings()
+        wrong_suffix = self.folder / "policy.json"
+        wrong_suffix.write_text(json.dumps(self.policy))
+        for override in ({"collector_config_sha256": None}, {"collector_config_sha256": "0" * 64},
+                         {"collector_policy_path": None}, {"collector_policy_path": str(wrong_suffix)},
+                         {"collector_policy_path": "relative.local.json"}):
+            with self.subTest(override=override), self.assertRaises(infra.Error):
+                infra.inputs(dict(settings, **override), True)
+        checkout = self.folder / "checkout"
+        checkout.mkdir()
+        policy = checkout / "policy.local.json"
+        policy.write_text(json.dumps(self.policy))
+        with patch.object(infra, "ROOT", checkout), self.assertRaisesRegex(infra.Error, "outside"):
+            infra.inputs(dict(settings, collector_policy_path=str(policy)), True)
+        Path(settings["collector_policy_path"]).write_text('{"environment": "prod", "services": []}')
+        with self.assertRaises(infra.Error):
+            infra.inputs(settings, True)
+        self.assertEqual(infra.inputs(settings, False), infra.inputs(self.settings, False))
 
     def test_initial_preflight_checks_empty_group_and_paid_capacity_without_state(self):
         keys = ("tenant_id", "subscription_id", "resource_group_name", "location", "capacity_id")
@@ -196,11 +238,8 @@ class InfraTests(unittest.TestCase):
     def test_grant_is_print_only_and_runtime_uses_discovered_database(self):
         client_id = uid()
         uri = "https://example.kusto.fabric.microsoft.com"
-        collector = self.folder / "collector.local.yaml"
-        collector.write_text("receivers: {}")
-        self.settings.update(collector_config_path=str(collector), aks_admin_principal_id=uid(),
-                             aks_admin_principal_type="Group")
-        self.file.write_text(json.dumps(self.settings))
+        settings = self.runtime_settings()
+        self.file.write_text(json.dumps(settings))
         with patch.object(infra, "verify_target") as verify, patch.object(infra, "check_backend"), \
                 patch.object(infra, "foundation", return_value=client_id), \
                 patch.object(infra, "fabric_target", return_value=uri) as target, patch.object(infra, "run_plan") as plan:
@@ -214,6 +253,80 @@ class InfraTests(unittest.TestCase):
             folder, phase, values, digest = plan.call_args.args
             self.assertEqual((folder, phase, digest), (self.folder, "runtime", None))
             self.assertEqual((values["kusto_database"], values["kusto_cluster_uri"]), ("AIops", uri))
+            self.assertEqual(plan.call_args.kwargs["collector_sha256"], settings["collector_config_sha256"])
+
+    def test_saved_runtime_plan_binds_the_actual_collector_environment_before_apply(self):
+        settings = self.runtime_settings()
+        self.file.write_text(json.dumps(settings))
+        uri = "https://example.kusto.fabric.microsoft.com"
+        values = dict(infra.inputs(settings, True), kusto_cluster_uri=uri)
+        config = {"name": "OTEL_CONFIG", "value": self.yaml.decode()}
+        container = {"name": "collector", "env": [config, {"name": "AZURE_CLIENT_ID", "value": None}]}
+        after = {"name": "prod-ca-aiops", "template": [{"container": [container]}]}
+        change = {"actions": ["create"], "after": after,
+                  "after_unknown": {"template": [{"container": [{"env": [{}, {"value": True}]}]}]}}
+        app = {"address": "module.collector[0].azurerm_container_app.collector",
+               "mode": "managed", "type": "azurerm_container_app", "change": change}
+        plan = dict(variables={k: {"value": v} for k, v in values.items()}, applyable=True, resource_changes=[app])
+        path = self.folder / "runtime.tfplan"
+        path.write_bytes(b"saved runtime plan")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        args = ["apply-runtime", "--grant-verified", "--approve", "--reviewed-sha256", digest] + self.args
+        with patch.object(infra, "verify_target"), patch.object(infra, "check_backend"), \
+                patch.object(infra, "foundation", return_value=uid()), patch.object(infra, "fabric_target", return_value=uri), \
+                patch.object(infra, "terraform", return_value=plan) as tf:
+            for apps in ([], [app, app], [dict(app, address="azurerm_container_app.other")],
+                         [dict(app, change=dict(change, after=None))],
+                         [dict(app, change=dict(change, after=dict(after, name="other")))],
+                         [dict(app, change=dict(change, after_unknown={"template": True}))],
+                         [dict(app, change=dict(change, after_unknown={
+                             "template": [{"container": [{"env": [{"value": True}, {}]}]}]}))]):
+                plan["resource_changes"] = apps
+                with self.assertRaises(infra.Error):
+                    infra.main(args)
+            plan["resource_changes"] = [app]
+            mask = change.pop("after_unknown")
+            for containers in ([], [container, container], [dict(container, name="other")],
+                               [dict(container, env=[])], [dict(container, env=[config, config])],
+                               [dict(container, env=[dict(config, secret_name="reference")])],
+                               [dict(container, env=[dict(config, value=None)])],
+                               [dict(container, env=[dict(config, value=config["value"] + "private-plan-marker")])]):
+                change["after"] = dict(after, template=[{"container": containers}])
+                with self.assertRaises(infra.Error) as failure:
+                    infra.main(args)
+                self.assertNotIn("private-plan-marker", str(failure.exception))
+            self.assertTrue(all(call.args[1] == "show" for call in tf.call_args_list))
+            change["after"] = after
+            change["after_unknown"] = mask
+            infra.main(args)
+            self.assertEqual(tf.call_args.args[1:], ("apply", "-input=false", str(path)))
+            self.assertNotIn("approved-api", self.output.getvalue())
+            self.assertNotIn("private-plan-marker", self.output.getvalue())
+
+    def test_planning_rejects_wrong_saved_bytes_without_forwarding_terraform_output(self):
+        settings = self.runtime_settings()
+        values = infra.inputs(settings, True)
+        env = [{"name": "OTEL_CONFIG", "value": self.yaml.decode().replace("approved-api", "private-plan-marker")}]
+        after = {"name": "prod-ca-aiops", "template": [{"container": [{"name": "collector", "env": env}]}]}
+        app = {"address": "module.collector[0].azurerm_container_app.collector", "mode": "managed",
+               "type": "azurerm_container_app", "change": {"actions": ["update"], "after": after}}
+        plan = dict(variables={k: {"value": v} for k, v in values.items()}, resource_changes=[app])
+
+        def run(command, **options):
+            self.assertEqual(options["stderr"], infra.subprocess.DEVNULL)
+            if command[1] == "plan":
+                self.assertEqual(options["stdout"], infra.subprocess.DEVNULL)
+                (self.folder / "runtime.tfplan").write_bytes(b"saved plan")
+            else:
+                self.assertEqual(command[1], "show")
+                self.assertEqual(options["stdout"], infra.subprocess.PIPE)
+                return Mock(stdout=json.dumps(plan))
+
+        with patch.object(infra.shutil, "which", return_value="terraform"), \
+                patch.object(infra.subprocess, "run", side_effect=run), self.assertRaisesRegex(infra.Error, "OTEL_CONFIG"):
+            infra.run_plan(self.folder, "runtime", values, None, collector_sha256=settings["collector_config_sha256"])
+        self.assertNotIn("private-plan-marker", self.output.getvalue())
+        self.assertNotIn("Saved plan SHA-256", self.output.getvalue())
 
     def test_only_reviewed_non_destructive_saved_plan_can_apply(self):
         path = self.folder / "foundation.tfplan"

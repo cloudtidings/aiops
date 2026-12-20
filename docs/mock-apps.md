@@ -118,7 +118,7 @@ cd apps
 npm run snapshot -- 60                      # optional RTI On-Call fallback, plus 7 days of service health
 npm run build                               # typecheck and build RTI On-Call
 export RAYFIN_TELEMETRY_OPTOUT=1            # optional
-cd rti-oncall
+cd rti-oncall                               # RTI On-Call only; RTI AIOps deploys from apps/rti-aiops, see below
 npx @microsoft/rayfin-cli login --tenant <tenant-id>      # interactive sign-in
 npx @microsoft/rayfin-cli up -n --workspace-id <workspace-id>   # dry run
 npx @microsoft/rayfin-cli up --workspace-id <workspace-id>
@@ -189,10 +189,24 @@ model and a verified, read-only Operations Agent integration using each
 operator's permissions are not yet configured. The page sends no messages or
 telemetry to an AI service and does not establish mirrored-catalog queryability.
 
-Its **SRE Agent** page (`#/sre-agent`) is a static design mockup for the
-proposed [Azure SRE Agent integration](sre-agent.md). It does not need live
-sign-in, sends no requests, and every investigation and value on it is
-fictional.
+Its **SRE Agent** page (`#/sre-agent`) is live. It lists the investigations that
+operators started with **Investigate with SRE Agent** on a monitoring page,
+read from the `SreAgentInvestigations` ledger as the signed-in viewer, and shows
+loading, empty, unconfigured and error states instead of sample data. It needs the
+live Eventhouse sign-in and the `sreAgent` function, and the command stays
+disabled until both are configured. Setup, permissions, costs and rollback are in
+the [SRE Agent runbook](sre-agent.md); the Eventhouse and alerting prerequisites
+are in [AIOps infrastructure](aiops-infrastructure.md) and
+[AIOps monitoring](aiops-monitoring.md).
+
+**Deploy identity.** RTI AIOps deploys as the Fabric item **`rti-aiops-app`**
+(the `id` in [`apps/rti-aiops/rayfin/rayfin.yml`](../apps/rti-aiops/rayfin/rayfin.yml)),
+separate from RTI On-Call's `rti-oncall`. Its committed redirect URIs are
+localhost only; `rayfin up` adds this item's own hosting origin and nothing is
+inherited from another app. Run every AIOps Rayfin command from `apps/rti-aiops`
+and pass `--item-name rti-aiops-app` to `up` so a changed `id` can never retarget
+another item. Do not run these commands from `apps/rti-oncall`, and do not copy
+a hosting URL between the apps' configurations.
 
 1. As a database administrator, run [`fabric/oncall.kql`](../fabric/oncall.kql)
    in the same KQL database configured for the app. It creates or extends
@@ -205,13 +219,24 @@ fictional.
    automatically expanded by the app.
    To configure just this deployment, run
    `python scripts/configure-mock-live.py --apps rti-aiops` from the repository
-   root. This reuses or creates the secretless SPA registration, registers the
-   actual hosting callback, and preserves existing Rayfin settings. It does
+   root. This reuses or creates the shared secretless SPA registration (one
+   registration for the RTI mock apps), adds only this app's hosting callback to
+   it, and preserves existing Rayfin settings. It does
    not change other apps, grant data roles, or grant tenant-wide consent.
    The public live inputs are also written to `.env.production.local`, because
    Rayfin regenerates `.env.local` during deployment builds. Keep the production
    file local and rerun configuration when changing the target.
-3. Build from `apps/rti-aiops/packages/frontend` with `npm run build`, then deploy
+3. Build from `apps/rti-aiops/packages/frontend` with `npm run build`. For the
+   first deployment, from `apps/rti-aiops`, dry-run and then create the item:
+
+   ```bash
+   cd apps/rti-aiops
+   npx @microsoft/rayfin-cli@2.1.0 up -n --workspace-id <workspace-id> --item-name rti-aiops-app   # dry run
+   npx @microsoft/rayfin-cli@2.1.0 up --workspace-id <workspace-id> --item-name rti-aiops-app
+   ```
+
+   Check the dry run: the item must be `rti-aiops-app`. Stop if it names
+   `rti-oncall`. Then deploy
    static content from `apps/rti-aiops` with
    `npx @microsoft/rayfin-cli up staticapp deploy --skip-build`. Use the existing
    deployment record. If the item has no deployed Functions (the alert panel

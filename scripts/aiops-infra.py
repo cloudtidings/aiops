@@ -23,9 +23,16 @@ WORKSPACE = "AIops Workspace"
 DATABASE = "AIops"
 PAID_SKUS = {"F2", "F4", "F8", "F16", "F32", "F64", "F128", "F256", "F512", "F1024", "F2048",
              "F4096", "F8192", "P1", "P2", "P3", "P4", "P5"}
-SPEC = importlib.util.spec_from_file_location("bootstrap", Path(__file__).with_name("bootstrap-fabric.py"))
-bootstrap = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(bootstrap)
+
+
+def load_script(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+bootstrap = load_script("bootstrap-fabric")
 Error = bootstrap.FabricError
 
 
@@ -58,11 +65,41 @@ def backend(settings):
     }
 
 
+def approved_collector(settings):
+    def private_file(key, suffix):
+        raw = settings.get(key)
+        if not isinstance(raw, str) or not Path(raw).is_absolute() or not raw.endswith(suffix):
+            raise Error(f"Supply an absolute private {key} (*{suffix}) outside the checkout.")
+        path = Path(raw).resolve()
+        if ROOT in path.parents or not path.name.endswith(suffix) or not path.is_file():
+            raise Error(f"Expected an existing private {key} (*{suffix}) outside the checkout.")
+        return path
+
+    policy_path = private_file("collector_policy_path", ".local.json")
+    config_path = private_file("collector_config_path", ".local.yaml")
+    digest = settings.get("collector_config_sha256")
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise Error("Set collector_config_sha256 to the approved lowercase Container Apps output SHA-256.")
+    renderer = load_script("render-collector-profile")
+    try:
+        policy = json.loads(policy_path.read_text(encoding="utf-8-sig"))
+        expected = renderer.render("container-apps", policy).encode("utf-8")
+    except (json.JSONDecodeError, UnicodeError, renderer.ProfileError):
+        raise Error("Invalid collector policy or base. Review and re-render the Container Apps profile.") from None
+    actual = config_path.read_bytes()
+    if actual != expected:
+        raise Error("Collector YAML differs from the rendered container-apps profile for the approved policy.")
+    if hashlib.sha256(actual).hexdigest() != digest:
+        raise Error("Collector YAML does not match the approved collector_config_sha256.")
+    return str(config_path)
+
+
 def inputs(settings, runtime):
     allowed = {"tenant_id", "subscription_id", "resource_group_name", "location", "state_resource_group",
                "state_storage_account", "state_container", "existing_workspace_id", "capacity_id", "workspace_id",
                "create_workspace", "node_count", "node_vm_size", "zones", "allow_restricted_public_api",
-               "aks_authorized_ip_ranges", "collector_config_path", "aks_admin_principal_id", "aks_admin_principal_type"}
+               "aks_authorized_ip_ranges", "collector_policy_path", "collector_config_path", "collector_config_sha256",
+               "aks_admin_principal_id", "aks_admin_principal_type"}
     if not isinstance(settings, dict) or settings.keys() - allowed:
         raise Error("Unrecognized settings. Check the production input names before proceeding.")
     for key in ("tenant_id", "subscription_id", "capacity_id"):
@@ -97,13 +134,7 @@ def inputs(settings, runtime):
                   deploy_managed_grafana=False, deploy_fabric_capacity=False, deploy_event_hubs=False,
                   deploy_aks=runtime, deploy_collector=runtime, aks_authorized_ip_ranges=ranges)
     if runtime:
-        path = Path(settings["collector_config_path"])
-        if not path.is_absolute() or not path.is_file():
-            raise Error("Supply the absolute path of the reviewed production collector YAML.")
-        config = path.read_text(encoding="utf-8")
-        if not config.strip() or "filter/synthetic" in config or "transform/demo" in config:
-            raise Error("Refusing empty or demonstration collector configuration.")
-        profile["collector_config_path"] = str(path.resolve())
+        profile["collector_config_path"] = approved_collector(settings)
         values.update(aks_admin_principal_id=identifier(settings["aks_admin_principal_id"]),
                       aks_admin_principal_type=settings["aks_admin_principal_type"], kusto_database=DATABASE)
         if values["aks_admin_principal_type"] not in ("Group", "User", "ServicePrincipal"):
@@ -132,15 +163,17 @@ def verify_target(settings):
         raise Error("Resource group identity, region or provisioning state mismatch.")
 
 
-def terraform(folder, *args, read=False):
+def terraform(folder, *args, read=False, private=False):
     executable = shutil.which("terraform")
     if not executable:
         raise Error("Install the repository's pinned Terraform toolchain.")
     # Keep demo inputs, backend selection and alternate credentials out of this run.
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith(("TF_", "ARM_"))}
     env.update(TF_DATA_DIR=str(folder / ".terraform"), TF_INPUT="0", ARM_USE_CLI="true", CHECKPOINT_DISABLE="1")
+    # Terraform's human-readable diff and diagnostics can contain the entire OTEL_CONFIG.
+    output = subprocess.DEVNULL if private else None
     result = subprocess.run([executable, *args], cwd=TF, env=env, check=True, encoding="utf-8",
-                            stdout=subprocess.PIPE if read else None)
+                            stdout=subprocess.PIPE if read else output, stderr=output)
     if read:
         return json.loads(result.stdout)
 
@@ -224,7 +257,48 @@ def fabric_target(settings, create=False, preview=False):
     return result["queryServiceUri"]
 
 
-def review(plan, expected):
+def review_collector(apps, collector_sha256):
+    def single(block, label):
+        if not isinstance(block, list) or len(block) != 1 or not isinstance(block[0], dict):
+            raise Error(f"Expected exactly one known {label} in the runtime plan.")
+        return block[0]
+
+    # Terraform's parallel after_unknown mask can mark individual fields or whole blocks.
+    # Distinguish unknown from null, and permit unrelated computed values such as the identity.
+    unknown = object()
+
+    def known(value, mask):
+        if mask is False:
+            return value
+        if isinstance(value, dict) and isinstance(mask, dict):
+            return {key: known(value.get(key), mask.get(key, False)) for key in value.keys() | mask.keys()}
+        if isinstance(value, list) and isinstance(mask, list) and len(value) == len(mask):
+            return [known(item, flag) for item, flag in zip(value, mask)]
+        return unknown
+
+    app = single(apps, "managed Container App")
+    if app.get("address") != "module.collector[0].azurerm_container_app.collector":
+        raise Error("Unexpected collector resource address in the runtime plan.")
+    change = app["change"]
+    after = known(change.get("after"), change.get("after_unknown", False))
+    if not isinstance(after, dict) or after.get("name") != "prod-ca-aiops":
+        raise Error("Expected prod-ca-aiops in the runtime plan.")
+    template = single(after.get("template"), "collector template")
+    container = single(template.get("container"), "collector container")
+    if container.get("name") != "collector":
+        raise Error("Expected a container named collector in the runtime plan.")
+    env = container.get("env")
+    if not isinstance(env, list) or not all(isinstance(item, dict) and isinstance(item.get("name"), str)
+                                            and item["name"] for item in env):
+        raise Error("Missing or unknown collector environment names in the runtime plan.")
+    entry = single([item for item in env if item["name"] == "OTEL_CONFIG"], "collector OTEL_CONFIG")
+    config = entry.get("value")
+    if (not isinstance(config, str) or not config or entry.get("secret_name") not in (None, "")
+            or hashlib.sha256(config.encode("utf-8")).hexdigest() != collector_sha256):
+        raise Error("Planned OTEL_CONFIG does not match the approved collector configuration.")
+
+
+def review(plan, expected, collector_sha256=None):
     if plan.get("errored") or plan.get("complete") is False or plan.get("deferred_changes"):
         raise Error("Refusing incomplete or deferred Terraform plan.")
     for key, value in expected.items():
@@ -235,34 +309,46 @@ def review(plan, expected):
         allowed.update({"azurerm_kubernetes_cluster", "azurerm_role_assignment", "azurerm_federated_identity_credential",
                         "azurerm_monitor_data_collection_rule", "azurerm_monitor_data_collection_rule_association",
                         "azurerm_container_app_environment", "azurerm_monitor_diagnostic_setting", "azurerm_container_app"})
+    if not isinstance(plan.get("resource_changes"), list):
+        raise Error("Missing Terraform resource changes. Generate a fresh plan.")
+    apps = []
     for item in plan["resource_changes"]:
         change = item["change"]
         if change["actions"] not in (["read"], ["no-op"], ["create"], ["update"]) or change.get("importing"):
             raise Error("Refusing a destructive, replacement, import or unrecognized action.")
         if item["mode"] == "managed" and item["type"] not in allowed:
             raise Error("Plan includes out-of-scope infrastructure.")
+        if item["mode"] == "managed" and item["type"] == "azurerm_container_app":
+            apps.append(item)
+    if expected["deploy_collector"]:
+        review_collector(apps, collector_sha256)
 
 
-def run_plan(folder, phase, values, reviewed):
+def run_plan(folder, phase, values, reviewed, *, collector_sha256=None):
     path = folder / (phase + ".tfplan")
+    runtime = phase == "runtime"
     if not reviewed:
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             variables = Path(tmp) / "inputs.tfvars.json"
             variables.write_text(json.dumps(values), encoding="utf-8")
-            terraform(folder, "plan", "-input=false", "-var-file=" + str(variables), "-out=" + str(path))
+            terraform(folder, "plan", "-input=false", "-var-file=" + str(variables), "-out=" + str(path),
+                      private=runtime)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     if reviewed and reviewed != digest:
         raise Error("Plan SHA-256 mismatch. Review a fresh saved plan.")
-    plan = terraform(folder, "show", "-json", str(path), read=True)
-    review(plan, values)
+    plan = terraform(folder, "show", "-json", str(path), read=True, private=runtime)
+    review(plan, values, collector_sha256)
     if not reviewed:
-        print(f"Review the full {phase} plan above. Saved plan SHA-256: {digest}")
+        instruction = "Review the saved runtime plan privately." if runtime else "Review the full foundation plan above."
+        print(f"{instruction} Saved plan SHA-256: {digest}")
     elif not plan.get("applyable"):
         raise Error("Plan is not applyable. No changes made.")
     elif hashlib.sha256(path.read_bytes()).hexdigest() != reviewed:
         raise Error("Plan changed during review.")
     else:
-        terraform(folder, "apply", "-input=false", str(path))
+        terraform(folder, "apply", "-input=false", str(path), private=runtime)
+        if runtime:
+            print("Runtime apply completed. Verify rollout and ingestion separately.")
 
 
 def main(argv=None):
@@ -344,7 +430,8 @@ def main(argv=None):
             print(f".add database ['AIops'] ingestors ('aadapp={client_id};{settings['tenant_id']}')")
             return
         values["kusto_cluster_uri"] = uri
-    run_plan(folder, "runtime" if runtime else "foundation", values, args.reviewed_sha256)
+    run_plan(folder, "runtime" if runtime else "foundation", values, args.reviewed_sha256,
+             collector_sha256=settings["collector_config_sha256"] if runtime else None)
 
 
 if __name__ == "__main__":

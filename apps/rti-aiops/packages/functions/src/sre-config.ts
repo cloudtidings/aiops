@@ -4,6 +4,7 @@ export const REQUIRED_SECRETS = [
   'SRE_CALLER_CLIENT_ID',
   'SRE_CALLER_CLIENT_SECRET',
   'SRE_TRIGGER_URL',
+  'SRE_TRIGGER_REVIEW_VERIFIED',
   'SRE_OPERATORS',
   'SRE_LEDGER_CLIENT_ID',
   'SRE_LEDGER_CLIENT_SECRET',
@@ -71,6 +72,17 @@ export function validateKustoUri(uri: string): string {
     throw new Error('Expected an HTTPS Fabric Eventhouse query URI.');
   }
   return url.origin;
+}
+
+/**
+ * ARM cannot show a data-plane trigger's run mode, so a person verifies in the SRE Agent portal that this
+ * specific trigger is in Review mode and records it as `review-verified:<agent host>:<trigger id>`, using the
+ * lowercase host and exact id of the validated trigger URL. A different host or id, or a legacy id-only value,
+ * never matches, so nothing is posted. The record cannot detect a change made in place in the portal (for
+ * example the same trigger switched to autonomous), so any change to the trigger requires verifying it again.
+ */
+export function reviewAttestation(trigger: Pick<SreConfig['trigger'], 'host' | 'id'>): string {
+  return `review-verified:${trigger.host}:${trigger.id}`;
 }
 
 export function parseTriggerUrl(value: string): SreConfig['trigger'] {
@@ -146,6 +158,9 @@ export function loadSreConfig(read: SecretSource): ConfigResult {
   const callerId = value('SRE_CALLER_CLIENT_ID', guid);
   const callerSecret = value('SRE_CALLER_CLIENT_SECRET', secret);
   const trigger = value('SRE_TRIGGER_URL', parseTriggerUrl);
+  const attested = value('SRE_TRIGGER_REVIEW_VERIFIED', (raw) => raw);
+  const reviewVerified = !!trigger && attested === reviewAttestation(trigger);
+  if (trigger && attested !== undefined && !reviewVerified) invalid.push('SRE_TRIGGER_REVIEW_VERIFIED');
   const operators = value('SRE_OPERATORS', parseOperators);
   const ledgerId = value('SRE_LEDGER_CLIENT_ID', guid);
   const ledgerSecret = value('SRE_LEDGER_CLIENT_SECRET', secret);
@@ -171,7 +186,7 @@ export function loadSreConfig(read: SecretSource): ConfigResult {
   const dataAgentName = value('AIOPS_DATA_AGENT_NAME', itemName) ?? 'aiops-dataagent';
   const operationsAgentName = value('AIOPS_OPS_AGENT_NAME', itemName) ?? 'aiops-opsagent';
 
-  if (missing.length || invalid.length || !tenantId || !callerId || !callerSecret || !trigger || !operators || !ledgerId || !ledgerSecret || !uri || !database) {
+  if (missing.length || invalid.length || !reviewVerified || !tenantId || !callerId || !callerSecret || !trigger || !operators || !ledgerId || !ledgerSecret || !uri || !database) {
     return { ok: false, missing, invalid };
   }
   return {

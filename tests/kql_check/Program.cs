@@ -53,6 +53,7 @@ internal static class Program
         var globals = GlobalState.Default.WithCluster(new ClusterSymbol("aiops", database)).WithDatabase(database);
 
         var result = new SortedDictionary<string, object>();
+        var failures = new List<string>();
         foreach (var f in functions)
         {
             var query = (f.Parameters.Trim().Length > 0 ? "declare query_parameters(" + f.Parameters + ");\n" : "") + f.Body;
@@ -65,10 +66,16 @@ internal static class Program
             if (code.ResultType is TableSymbol table)
                 columns = table.Columns.Select(c => new[] { c.Name, c.Type.Name }).ToList();
             result[f.Name] = new { file = f.File, errors, columns };
+            failures.AddRange(errors.Select(e => $"{f.File}: {f.Name}: {e}"));
+            if (columns.Count == 0 && errors.Count == 0) failures.Add($"{f.File}: {f.Name}: the function does not return a table.");
         }
 
         Console.Out.Write(JsonSerializer.Serialize(new { functions = result, tables = tables.Select(t => t.Name).OrderBy(n => n).ToList() }));
-        return 0;
+
+        // Fail closed: any binding error, or a function that did not produce a table, is a non-zero exit with the
+        // messages on stderr, so a broken definition can never pass as "analyzed".
+        foreach (var failure in failures) Console.Error.WriteLine(failure);
+        return failures.Count == 0 ? 0 : 2;
     }
 
     // A command starts at a line that begins with a dot and runs to the next such line. Comment-only lines are dropped.

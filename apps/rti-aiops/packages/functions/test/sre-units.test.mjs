@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isOperator, loadSreConfig, parseOperators, parseTriggerUrl, threadUrl } from '../dist/rti-aiops/packages/functions/src/sre-config.js';
+import { isOperator, loadSreConfig, parseOperators, parseTriggerUrl, reviewAttestation, threadUrl } from '../dist/rti-aiops/packages/functions/src/sre-config.js';
 import { TokenProvider, observeThread, postTrigger, getThread } from '../dist/rti-aiops/packages/functions/src/sre-agent-client.js';
 import { KustoLedger, LEDGER_COLUMNS, LedgerError, appendCommand, kqlString, parseResult, rowToLedger } from '../dist/rti-aiops/packages/functions/src/sre-ledger.js';
 import { runSreAgent, readSecret } from '../dist/rti-aiops/packages/functions/src/sre-function.js';
@@ -34,6 +34,32 @@ test('configuration accepts only the exact trigger, operator and Eventhouse shap
   assert.equal(accepted.config.caller.triggerScope, '59f0a04a-b322-4310-adc9-39ac41e9631e/.default');
   assert.equal(loadSreConfig(secretReader()).config.caller.triggerScope, 'https://management.azure.com/.default');
   assert.equal(loadSreConfig(secretReader()).config.maxPerHour, 20);
+});
+
+test('the trigger is unusable until a person attests that this exact trigger on this agent host is in Review mode', () => {
+  const host = 'sre-fixture--abc123.eastus2.azuresre.ai';
+  const { SRE_TRIGGER_REVIEW_VERIFIED: _omitted, ...withoutAttestation } = SECRETS;
+  const missing = loadSreConfig(secretReader(withoutAttestation));
+  assert.deepEqual([missing.ok, missing.missing], [false, ['SRE_TRIGGER_REVIEW_VERIFIED']]);
+  for (const value of ['', 'review-verified:trigger-fixture', 'review-verified:other-trigger', 'review-verified:', `review-verified:${host}:`,
+    `review-verified:${host}:other-trigger`, `review-verified:other.eastus2.azuresre.ai:trigger-fixture`, `review-verified:${host.toUpperCase()}:trigger-fixture`,
+    `review-verified:trigger-fixture:${host}`, `review-verified:${host}:trigger-fixture `, `review-verified:${host}:TRIGGER-FIXTURE`, `review-verified:${host}:443:trigger-fixture`,
+    `review-verified:https://${host}:trigger-fixture`, `review-verified:${host}`, `${host}:trigger-fixture`, `REVIEW-VERIFIED:${host}:trigger-fixture`, 'verified']) {
+    const result = loadSreConfig(secretReader({ ...SECRETS, SRE_TRIGGER_REVIEW_VERIFIED: value }));
+    assert.equal(result.ok, false, value);
+    assert.ok([...result.missing, ...result.invalid].includes('SRE_TRIGGER_REVIEW_VERIFIED'), value);
+  }
+  const otherHost = loadSreConfig(secretReader({ ...SECRETS, SRE_TRIGGER_URL: 'https://sre-other--def456.eastus2.azuresre.ai/api/v1/httptriggers/trigger/trigger-fixture' }));
+  assert.equal(otherHost.ok, false, 'the same trigger id on another agent host is a different trigger');
+  assert.deepEqual(otherHost.invalid, ['SRE_TRIGGER_REVIEW_VERIFIED']);
+  const moved = loadSreConfig(secretReader({ ...SECRETS, SRE_TRIGGER_URL: `https://${host}/api/v1/httptriggers/trigger/replacement-trigger` }));
+  assert.equal(moved.ok, false, 'a record for one trigger never covers another');
+  assert.deepEqual(moved.invalid, ['SRE_TRIGGER_REVIEW_VERIFIED']);
+  assert.equal(loadSreConfig(secretReader({ ...SECRETS, SRE_TRIGGER_URL: 'not a url' })).invalid.includes('SRE_TRIGGER_REVIEW_VERIFIED'), false, 'only the URL is blamed when it is unusable');
+  const normalized = loadSreConfig(secretReader({ ...SECRETS, SRE_TRIGGER_URL: `https://${host.toUpperCase()}:443/api/v1/httptriggers/trigger/trigger-fixture` }));
+  assert.equal(normalized.ok, true, 'the host is compared after the URL is validated and normalized');
+  assert.equal(reviewAttestation(parseTriggerUrl(SECRETS.SRE_TRIGGER_URL)), SECRETS.SRE_TRIGGER_REVIEW_VERIFIED);
+  assert.equal(SECRETS.SRE_TRIGGER_REVIEW_VERIFIED, `review-verified:${host}:trigger-fixture`);
 });
 
 test('operator matching is exact and case insensitive', () => {
@@ -230,6 +256,6 @@ test('the function entry point authorizes from the session claims and returns JS
   assert.equal(claimless.code, 'forbidden');
   const empty = JSON.parse(await runSreAgent(ctx('operator@fixture.test', new Proxy({}, { get: () => { throw new Error('No value available for secret'); } })), JSON.stringify(status), { fetcher: net.fetcher }));
   assert.equal(empty.status.configured, false);
-  assert.equal(empty.status.missing.length, 9);
+  assert.equal(empty.status.missing.length, 10);
   assert.doesNotMatch(await runSreAgent(ctx('operator@fixture.test'), '{', { fetcher: net.fetcher }), /fabric-token-fixture/);
 });

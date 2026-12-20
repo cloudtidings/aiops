@@ -35,9 +35,11 @@ queries are deployed.
 The [interactive diagram](../diagrams/rum-real-world.html) has an
 [editable specification](../diagrams/rum-real-world-mirrored.architecture.json).
 
-`sre-agent-architecture.svg` illustrates the proposed
-[Azure SRE Agent integration](../sre-agent.md); the SRE Agent parts are not
-deployed. It is a hand-authored vector drawing, so it renders in Markdown
+`sre-agent-architecture.svg` illustrates the full Azure SRE Agent progression
+described in the [SRE Agent runbook](../sre-agent.md). The repository stages the
+review-only parts and deploys nothing itself; the drawing's "proposed" wording
+and its remediation, alert-driven and scheduled-task parts predate the
+implementation and are not implemented. It is a hand-authored vector drawing, so it renders in Markdown
 previews without a binary asset. It follows the layout of an image generated
 with the VS Code GitHub Copilot image generation tool (prompts below), and
 adds the main pipeline from `architecture-azure.png` and both browser RUM

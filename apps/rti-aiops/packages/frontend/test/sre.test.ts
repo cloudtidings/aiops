@@ -146,6 +146,9 @@ test('the gate reports the first thing an operator can fix, with no unauthentica
   assert.deepEqual(gateOf({ ...base, status: null, error: 'down' }), { kind: 'error', message: 'down' });
   const unconfigured = gateOf({ ...base, status: status({ configured: false, missing: ['SRE_TRIGGER_URL'] }) });
   assert.deepEqual([unconfigured.kind, unconfigured.missing], ['unconfigured', ['SRE_TRIGGER_URL']]);
+  const unverified = gateOf({ ...base, status: status({ configured: false, missing: ['SRE_TRIGGER_REVIEW_VERIFIED'] }) });
+  assert.equal(unverified.kind, 'unconfigured');
+  assert.match(unverified.message, /Review mode/);
   assert.equal(gateOf({ ...base, status: status({ operatorAllowed: false }) }).kind, 'forbidden');
   for (const ledger of ['missing', 'schema_mismatch', 'unavailable', 'unconfigured']) assert.equal(gateOf({ ...base, status: status({ ledger }) }).kind, 'ledger');
   assert.equal(gateOf(base).kind, 'ready');

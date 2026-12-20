@@ -9,7 +9,13 @@ export function gateOf({ configured, connected, status, error }: { configured: b
   if (!configured) return { kind: 'unavailable' };
   if (!connected) return { kind: 'signin' };
   if (!status) return error ? { kind: 'error', message: error } : { kind: 'loading' };
-  if (!status.configured) return { kind: 'unconfigured', message: 'The SRE Agent integration is not configured for this app.', missing: status.missing };
+  if (!status.configured) {
+    const review = status.missing.includes('SRE_TRIGGER_REVIEW_VERIFIED');
+    const message = review
+      ? 'Investigations stay off until a person verifies in the SRE Agent portal that this trigger on this agent host runs in Review mode and records it in SRE_TRIGGER_REVIEW_VERIFIED. A changed host or trigger needs a new verification.'
+      : 'The SRE Agent integration is not configured for this app.';
+    return { kind: 'unconfigured', message, missing: status.missing };
+  }
   if (!status.operatorAllowed) return { kind: 'forbidden', message: 'Your account is not on the list of operators who may start SRE Agent investigations.' };
   if (status.ledger !== 'ready') {
     const text = { missing: 'The SreAgentInvestigations table does not exist yet. Apply fabric/sre-agent.kql.', schema_mismatch: 'The SreAgentInvestigations table does not match the expected schema. Apply the reviewed fabric/sre-agent.kql.', unavailable: 'The investigation ledger could not be reached by the function.', unconfigured: 'The investigation ledger is not configured.', ready: '' }[status.ledger];

@@ -1,0 +1,10 @@
+# Minimal collector shape for mocked Terraform plans only. Render real profiles
+# with scripts/render-collector-profile.py and validate them with the pinned collector.
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318

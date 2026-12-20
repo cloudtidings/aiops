@@ -36,7 +36,6 @@
   ],
   "dataAgentElements": {
     "functions": [
-      "AiopsRequests",
       "SreAgentFreshness",
       "SreAgentServiceHealth",
       "SreAgentErrorHotspots",
@@ -50,9 +49,13 @@
   },
   "neverExposeToAgents": [
     "AiopsLogs",
+    "AiopsRequests",
     "AiopsRequestSources",
     "OTELLogs",
+    "OTELTraces",
+    "OTELMetrics",
     "AppTraces",
+    "AppRequests",
     "ContainerLogV2"
   ],
   "kustoTools": [

@@ -32,6 +32,33 @@ test('an unconfigured integration reports secret names only and never starts any
   assert.equal(net.calls.length, 0);
 });
 
+test('nothing is posted to a trigger whose Review mode has not been attested for that host and trigger', async () => {
+  const { SRE_TRIGGER_REVIEW_VERIFIED: _omitted, ...without } = SECRETS;
+  const cases = {
+    missing: without,
+    'another trigger': { ...SECRETS, SRE_TRIGGER_REVIEW_VERIFIED: 'review-verified:sre-fixture--abc123.eastus2.azuresre.ai:another-trigger' },
+    'legacy id-only value': { ...SECRETS, SRE_TRIGGER_REVIEW_VERIFIED: 'review-verified:trigger-fixture' },
+    'agent host changed, trigger id unchanged': { ...SECRETS, SRE_TRIGGER_URL: 'https://sre-other--def456.eastus2.azuresre.ai/api/v1/httptriggers/trigger/trigger-fixture' },
+  };
+  for (const [label, secrets] of Object.entries(cases)) {
+    const run = setup({ secrets });
+    const report = await run.call(status);
+    assert.equal(report.status.configured, false, label);
+    assert.deepEqual(report.status.missing, ['SRE_TRIGGER_REVIEW_VERIFIED'], label);
+    assert.equal(report.status.agentHost, null, label);
+    for (const raw of [investigate(), investigate(validContext(), 1), JSON.stringify({ operation: 'refresh', investigationId: 'f'.repeat(32) }),
+      JSON.stringify({ operation: 'record', investigationId: 'f'.repeat(32), threadId: 'thread-1' })]) {
+      const refused = await run.call(raw);
+      assert.deepEqual([refused.ok, refused.code], [false, 'not_configured'], label);
+    }
+    assert.equal(run.net.calls.length, 0, `${label}: no trigger, token or thread call`);
+    assert.equal(run.ledger.appends.length, 0, label);
+  }
+  const attested = setup();
+  assert.equal((await attested.call(investigate())).ok, true, 'the matching host and trigger attestation does post');
+  assert.equal(triggerCalls(attested.net).length, 1);
+});
+
 test('only configured operators can use the integration, and others learn nothing about it', async () => {
   const stranger = setup({ email: 'stranger@elsewhere.test' });
   const denied = await stranger.call(investigate());

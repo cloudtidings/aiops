@@ -22,14 +22,14 @@ for it, or leaves it to you.
 | Explore and analyze | KQL queryset with Copilot | KQL editor; Copilot turns questions into KQL | Optional |
 | Explore and analyze | Notebooks | Kusto Spark connector or Python Kusto client | Optional |
 | Explore and analyze | OneLake | OneLake availability exposes tables as Delta | Optional |
-| Alert and act | Activator | Rules on KQL results; Teams, email, or Power Automate | Optional; compared in the on-call app |
-| Alert and act | Operations agent | Watches KQL data against goals and recommends actions | Optional (preview) |
+| Alert and act | Activator | Rules on KQL results; Teams, email, or Power Automate | Optional; staged by [AIOps monitoring](aiops-monitoring.md) and compared in the on-call app |
+| Alert and act | Operations agent | Watches KQL data against goals and recommends actions | Optional (preview); staged stopped with no actions as `aiops-opsagent`: [setup](sre-agent.md#6-operations-agent) |
 | AI agents | Eventhouse remote MCP server | Microsoft-hosted MCP endpoint per KQL database | Optional; verified with this sample |
 | AI agents | Fabric RTI MCP server | Local open-source MCP server (`uvx`) | Optional |
 | AI agents | Azure Managed Grafana MCP server | Built into the Grafana instance | Available on the deployed Grafana; verified |
 | AI agents | Agent Skills | `SKILL.md` instructions that agents load on demand | Included: [`otel-eventhouse-investigation`](../.github/skills/otel-eventhouse-investigation/SKILL.md) |
-| AI agents | Fabric data agent | Natural-language Q&A over the KQL database | Optional |
-| AI agents | Azure SRE Agent | Kusto and Fabric MCP connectors with the agent's managed identity, plus built-in Azure tools for the pipeline | Proposed design: [Azure SRE Agent integration](sre-agent.md) |
+| AI agents | Fabric data agent | Natural-language Q&A over the KQL database | Optional; staged as a draft `aiops-dataagent` over bounded read-only functions: [setup](sre-agent.md#5-data-agent) |
+| AI agents | Azure SRE Agent | Azure Data Explorer connector with a read-only identity and fixed Kusto tools, plus built-in Azure tools for the pipeline | Staged, review only and off by default: [Azure SRE Agent integration](sre-agent.md), after [AIOps infrastructure](aiops-infrastructure.md) and [AIOps monitoring](aiops-monitoring.md) |
 | Developers | Kusto REST API and SDKs | `POST <query-uri>/v1/rest/query` with an Entra token | Used by [`apps/telemetry/kusto.mjs`](../apps/telemetry/kusto.mjs) |
 | Developers | Fabric REST API | Workspace and item management | Used by [`scripts/bootstrap-fabric.py`](../scripts/bootstrap-fabric.py) |
 

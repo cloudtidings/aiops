@@ -26,6 +26,7 @@ declare module '@microsoft/fabric-user-data-functions' {
     SRE_CALLER_CLIENT_ID: string;
     SRE_CALLER_CLIENT_SECRET: string;
     SRE_TRIGGER_URL: string;
+    SRE_TRIGGER_REVIEW_VERIFIED: string;
     SRE_OPERATORS: string;
     SRE_LEDGER_CLIENT_ID: string;
     SRE_LEDGER_CLIENT_SECRET: string;

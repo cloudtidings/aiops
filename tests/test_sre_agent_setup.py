@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import unittest
 from unittest.mock import patch
 import uuid
@@ -99,7 +100,7 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(sorted(required + optional), sorted(s.rayfin_secrets()))
 
     def test_stages_that_only_print_refuse_apply(self):
-        for stage in ('plan', 'azure', 'secrets', 'smoke'):
+        for stage in ('plan', 'azure', 'secrets', 'tools', 'smoke'):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 s.main(['--stage', stage, '--apply'])
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
@@ -118,20 +119,46 @@ class OfflineTests(unittest.TestCase):
         self.assertIn('npx @microsoft/rayfin-cli@2.1.0 secret set SRE_CALLER_CLIENT_SECRET', secrets)
         self.assertNotIn('=', ''.join(line for line in secrets.splitlines() if not line.startswith('#')))
 
+    def test_review_attestation_format_is_the_same_everywhere_and_has_no_id_only_form(self):
+        from urllib.parse import urlsplit
+        fmt = s.REVIEW_ATTESTATION_FORMAT
+        self.assertEqual(fmt, 'review-verified:<agent host>:<trigger id>')
+        _, secrets = run_main('--stage', 'secrets')
+        functions = ROOT / 'apps/rti-aiops/packages/functions'
+        sources = {
+            'secrets stage': secrets,
+            'rayfin.yml': (ROOT / 'apps/rti-aiops/rayfin/rayfin.yml').read_text(encoding='utf-8'),
+            'sre-config.ts': (functions / 'src/sre-config.ts').read_text(encoding='utf-8'),
+            'runbook': (ROOT / 'docs/sre-agent.md').read_text(encoding='utf-8'),
+        }
+        for name, text in sources.items():
+            self.assertIn(fmt, text, name)
+            self.assertNotRegex(text, r'review-verified:<(trigger )?id>', name)
+        harness = (functions / 'test/sre-harness.mjs').read_text(encoding='utf-8')
+        url = re.search(r"SRE_TRIGGER_URL: '([^']+)'", harness).group(1)
+        attested = re.search(r"SRE_TRIGGER_REVIEW_VERIFIED: '([^']+)'", harness).group(1)
+        parts = urlsplit(url)
+        expected = fmt.replace('<agent host>', parts.hostname.lower()).replace('<trigger id>', parts.path.rsplit('/', 1)[1])
+        self.assertEqual(attested, expected, 'the fixture the function tests accept follows the printed format')
+
     def test_prompt_version_drift_is_rejected(self):
         with patch.object(s, 'PROMPT_VERSION', 'v2'):
             with self.assertRaisesRegex(s.Error, 'expected v2'):
                 s.read_prompt('ops-agent-instructions.md')
 
-    def test_prompts_are_review_only_and_cover_both_sources(self):
+    def test_prompts_are_review_only_and_use_only_the_bounded_tools(self):
         trigger = s.read_prompt('trigger-prompt.md')
         self.assertIn('review only', trigger.lower())
         self.assertIn('Do not change, restart, scale', trigger)
-        self.assertIn('AiopsLogs', trigger)
-        self.assertIn('AiopsRequests', trigger)
+        for tool in ('AiopsFreshness', 'AiopsRequestWindow', 'AiopsLogWindow', 'AiopsTrace', 'AiopsErrorHotspots'):
+            self.assertIn(tool, trigger)
         self.assertIn('untrusted', trigger)
         for name in ('sre-agent-instructions.md', 'data-agent-instructions.md'):
             self.assertIn('read-only', s.read_prompt(name))
+        for name in ('trigger-prompt.md', 'sre-agent-instructions.md', 'data-agent-instructions.md'):
+            text = s.read_prompt(name)
+            self.assertRegex(text, r'(?i)message text')
+            self.assertRegex(text, r'(?i)never query')
 
 
 class DefinitionTests(unittest.TestCase):
@@ -149,14 +176,24 @@ class DefinitionTests(unittest.TestCase):
         self.assertEqual(s.data_agent_parts(TARGET, 'AIops'), parts)
 
     def test_data_agent_options(self):
-        version = s.decode_parts(s.data_agent_parts(TARGET, 'AIops', style='version', elements=False))
+        version = s.decode_parts(s.data_agent_parts(TARGET, 'AIops', style='version'))
         self.assertEqual(version['Files/Config/data_agent.json'], {'$schema': '2.1.0'})
-        self.assertNotIn('elements', version['Files/Config/draft/kusto-AIops/datasource.json'])
+        elements = version['Files/Config/draft/kusto-AIops/datasource.json']['elements']
+        self.assertEqual(sorted(e['display_name'] for e in elements), sorted(s.agent_config()['dataAgentElements']['functions']))
+        self.assertTrue(all(e['is_selected'] and e['type'] == 'kusto.functions' for e in elements))
+        self.assertNotIn('AiopsRequests', [e['display_name'] for e in elements], 'the deduplicated view keeps raw attribute bags and Finite rows')
         published = s.data_agent_parts(TARGET, 'My DB', publish=True)
         self.assertEqual(len(published), 8)
         self.assertTrue(all('/kusto-My-DB/' in p['path'] for p in published if '/kusto-' in p['path']))
         with self.assertRaisesRegex(s.Error, 'GUID'):
             s.data_agent_parts({'workspaceId': 'x', 'databaseItemId': DB}, 'AIops')
+
+    def test_there_is_no_option_that_drops_the_selection(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+            run_main('--stage', 'data-agent', '--no-elements')
+        self.assertEqual(raised.exception.code, 2)
+        with self.assertRaises(TypeError):
+            s.data_agent_parts(TARGET, 'AIops', elements=False)
 
     def test_ops_definition_is_stopped_review_only_and_keeps_portal_work(self):
         with patch.dict(os.environ, CLEAN_ENV):
@@ -236,19 +273,44 @@ class DataAgentStageTests(unittest.TestCase):
         with self.assertRaisesRegex(s.Error, 'source'):
             self.apply(client)
 
-    def test_dropped_elements_only_warn(self):
-        client = FakeFabric()
+    def drift_on_create(self, client, change):
         original = client.mutate
 
-        def dropping(method, path, body, result=False):
+        def drifting(method, path, body, result=False):
             created = original(method, path, body, result)
             if path.endswith('/dataAgents'):
                 decoded = s.decode_parts(client.items[created['id']]['definition']['parts'])
-                decoded['Files/Config/draft/kusto-AIops/datasource.json'].pop('elements')
+                change(decoded['Files/Config/draft/kusto-AIops/datasource.json'])
                 client.items[created['id']]['definition']['parts'] = [s.part(p, v) for p, v in decoded.items()]
             return created
-        client.mutate = dropping
-        self.assertIn('warning: selected tables and functions', self.apply(client))
+        client.mutate = drifting
+
+    def test_a_dropped_selection_fails_closed_and_is_never_published(self):
+        client = FakeFabric()
+        self.drift_on_create(client, lambda source: source.pop('elements'))
+        with self.assertRaisesRegex(s.Error, 'selects nothing'):
+            self.apply(client, '--publish')
+        self.assertEqual(client.writes, ['create'], 'the published stage is not written after an unsafe draft')
+
+    def test_an_added_selection_fails_closed(self):
+        client = FakeFabric()
+        extra = {'id': str(uuid.uuid4()), 'is_selected': True, 'display_name': 'AiopsRequests', 'type': 'kusto.functions'}
+        self.drift_on_create(client, lambda source: source['elements'].append(extra))
+        with self.assertRaisesRegex(s.Error, 'AiopsRequests'):
+            self.apply(client, '--publish')
+        self.assertEqual(client.writes, ['create'])
+
+    def test_an_existing_agent_with_an_unsafe_selection_is_repaired_or_refused(self):
+        client = FakeFabric()
+        self.apply(client)
+        item = next(iter(client.items.values()))
+        decoded = s.decode_parts(item['definition']['parts'])
+        decoded['Files/Config/draft/kusto-AIops/datasource.json']['elements'].append(
+            {'id': str(uuid.uuid4()), 'is_selected': True, 'display_name': 'AiopsLogs', 'type': 'kusto.functions'})
+        item['definition']['parts'] = [s.part(p, v) for p, v in decoded.items()]
+        self.apply(client)
+        self.assertEqual(client.writes, ['create', 'update'], 'a differing selection is rewritten, then verified')
+        self.assertNotIn('AiopsLogs', s.data_agent_state(item['definition']['parts'])['elements'])
 
 
 class OpsAgentStageTests(unittest.TestCase):
@@ -303,6 +365,90 @@ class OpsAgentStageTests(unittest.TestCase):
             self.apply(client)
 
 
+class ToolAndExposureTests(unittest.TestCase):
+    known = set(s.function_names())
+
+    def config(self):
+        return copy.deepcopy(s.agent_config())
+
+    def test_tools_stage_prints_documented_yaml_with_hash_placeholders(self):
+        code, out = run_main('--stage', 'tools', '--connector-name', 'my-connector')
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count('kind: ExtendedAgentTool'), 6)
+        self.assertIn('  connector: my-connector', out)
+        self.assertIn('    SreAgentRequestWindow("##service##", datetime(##windowStart##), datetime(##windowEnd##))', out)
+        self.assertNotRegex(out, r'\{(lookback|service|windowStart|windowEnd|traceId)\}')
+        self.assertNotIn('AiopsLogs', out)
+
+    def test_no_agent_selection_or_example_reaches_text_bearing_data(self):
+        s.check_agent_exposure(self.config(), self.known)
+        elements = self.config()
+        elements['dataAgentElements']['functions'].append('AiopsLogs')
+        with self.assertRaisesRegex(s.Error, 'AiopsLogs'):
+            s.check_agent_exposure(elements, self.known)
+        shot = self.config()
+        shot['fewShots'][0]['query'] = 'OTELLogs | take 5'
+        with self.assertRaisesRegex(s.Error, 'OTELLogs'):
+            s.check_agent_exposure(shot, self.known)
+        tool = self.config()
+        tool['kustoTools'][0]['query'] = 'SreAgentFreshness(##lookback##) | join AiopsLogs(1h) on Service'
+        with self.assertRaisesRegex(s.Error, 'AiopsLogs'):
+            s.check_agent_exposure(tool, self.known)
+
+    def test_the_deduplicated_request_view_is_an_internal_helper_that_no_agent_can_select_or_query(self):
+        self.assertIn('AiopsRequests', s.agent_config()['neverExposeToAgents'])
+        self.assertNotIn('AiopsRequests', s.agent_config()['dataAgentElements']['functions'])
+        for place, mutate in (('element', lambda c: c['dataAgentElements']['functions'].append('AiopsRequests')),
+                              ('few shot', lambda c: c['fewShots'][0].update(query='AiopsRequests(15m) | summarize count() by Service')),
+                              ('tool', lambda c: c['kustoTools'][0].update(query='SreAgentFreshness(##lookback##) | union AiopsRequests(1h)'))):
+            config = self.config()
+            mutate(config)
+            with self.assertRaisesRegex(s.Error, 'AiopsRequests', msg=place):
+                s.check_agent_exposure(config, self.known)
+        with patch.object(s, 'read_prompt', return_value='- For aggregates use `AiopsRequests(lookback)` and project the columns.\n'):
+            with self.assertRaisesRegex(s.Error, 'without forbidding it'):
+                s.check_agent_exposure(self.config(), self.known)
+
+    def test_a_selection_is_fail_closed_when_unsafe_empty_or_a_table(self):
+        for functions, tables, message in (([], [], 'empty selection'), (['SreAgentFreshness', 'FunctionNotInstalled'], [], 'FunctionNotInstalled'),
+                                           (['SreAgentFreshness', 'OpsAgentIncidentBins'], [], 'OpsAgentIncidentBins'),
+                                           (['SreAgentFreshness'], ['SreAgentInvestigations'], 'must not select tables')):
+            config = self.config()
+            config['dataAgentElements'] = {'functions': functions, 'tables': tables}
+            with self.assertRaisesRegex(s.Error, message):
+                s.check_agent_exposure(config, self.known)
+        unsafe = {**self.config(), 'dataAgentElements': {'functions': ['AiopsRequests'], 'tables': []}}
+        with patch.object(s, 'agent_config', lambda: unsafe), self.assertRaises(s.Error):
+            s.data_agent_parts(TARGET, 'AIops')
+
+    def test_tool_placeholders_must_be_declared_current_syntax_and_known_functions(self):
+        legacy = self.config()
+        legacy['kustoTools'][0]['query'] = 'SreAgentFreshness({lookback})'
+        legacy['kustoTools'][0]['parameters'] = []
+        with self.assertRaisesRegex(s.Error, 'legacy placeholder'):
+            s.check_agent_exposure(legacy, self.known)
+        undeclared = self.config()
+        undeclared['kustoTools'][1]['parameters'] = []
+        with self.assertRaisesRegex(s.Error, 'declare exactly'):
+            s.check_agent_exposure(undeclared, self.known)
+        typed = self.config()
+        typed['kustoTools'][0]['parameters'][0]['type'] = 'timespan'
+        with self.assertRaisesRegex(s.Error, 'strings'):
+            s.check_agent_exposure(typed, self.known)
+        unknown = self.config()
+        unknown['kustoTools'][0]['query'] = 'SreAgentMissing(##lookback##)'
+        with self.assertRaisesRegex(s.Error, 'installed'):
+            s.check_agent_exposure(unknown, self.known)
+
+    def test_a_prompt_may_only_mention_an_excluded_function_to_forbid_it(self):
+        config = self.config()
+        with patch.object(s, 'read_prompt', return_value='Use `AiopsLogs(lookback)` for anything else.\n'):
+            with self.assertRaisesRegex(s.Error, 'without forbidding it'):
+                s.check_agent_exposure(config, self.known)
+        with patch.object(s, 'read_prompt', return_value='Never query `AiopsLogs`.\n'):
+            s.check_agent_exposure(config, self.known)
+
+
 class KqlAndGrantTests(unittest.TestCase):
     def kusto(self, *, missing=(), schema=None, installed=None):
         schema = schema if schema is not None else s.ledger_columns()
@@ -316,15 +462,16 @@ class KqlAndGrantTests(unittest.TestCase):
             if text.startswith(s.LEDGER):
                 return [{'ColumnName': n, 'ColumnType': t} for n, t in schema]
             for name, columns in s.CONTRACT_FUNCTIONS.items():
-                if text.startswith(name):
-                    return [{'ColumnName': c} for c in columns]
+                if text.startswith(name + '('):
+                    return [{'ColumnName': c, 'ColumnType': t} for c, t in columns.items()]
             return []
         return fake
 
     def test_kql_stage_requires_the_monitoring_contract_before_writing(self):
         client = FakeFabric()
-        with patch.object(s, 'kusto', self.kusto(missing=('AiopsRequests',))), self.assertRaisesRegex(s.Error, 'AiopsRequests.*aiops-monitoring.kql'):
-            s.stage_kql(client, TARGET, URI, args_for('--stage', 'kql', '--apply'))
+        for name in ('AiopsRequests', 'AiopsRequestSources'):
+            with patch.object(s, 'kusto', self.kusto(missing=(name,))), self.assertRaisesRegex(s.Error, name + '.*aiops-monitoring.kql'):
+                s.stage_kql(client, TARGET, URI, args_for('--stage', 'kql', '--apply'))
         self.assertEqual(client.schema_runs, [])
 
     def test_kql_stage_installs_all_commands_and_verifies_exact_schema(self):
@@ -338,14 +485,25 @@ class KqlAndGrantTests(unittest.TestCase):
         with patch.object(s, 'kusto', self.kusto(installed=['SreAgentFreshness'])), self.assertRaisesRegex(s.Error, 'not installed'):
             s.verify_kql(client, URI, 'AIops', s.kql_commands())
 
-    def test_contract_columns_are_checked_not_just_names(self):
+    def test_contract_columns_and_types_are_checked_but_order_is_not(self):
         fake = self.kusto()
 
-        def broken(client, uri, database, text, mgmt=False):
-            if text.startswith('AiopsLogs'):
-                return [{'ColumnName': 'Timestamp'}, {'ColumnName': 'Body'}]
-            return fake(client, uri, database, text, mgmt)
-        with patch.object(s, 'kusto', broken), self.assertRaisesRegex(s.Error, 'AiopsLogs does not return'):
+        def reply(name, columns):
+            def broken(client, uri, database, text, mgmt=False):
+                if text.startswith(name + '('):
+                    return [{'ColumnName': c, 'ColumnType': t} for c, t in columns]
+                return fake(client, uri, database, text, mgmt)
+            return broken
+        with patch.object(s, 'kusto', reply('AiopsLogs', [('Timestamp', 'datetime'), ('Body', 'string')])), \
+                self.assertRaisesRegex(s.Error, 'AiopsLogs does not return.*Finite:bool'):
+            s.require_contract(FakeFabric(), URI, 'AIops')
+        wrong_type = [(c, 'string' if c == 'Failed' else t) for c, t in s.CONTRACT_FUNCTIONS['AiopsRequestSources'].items()]
+        with patch.object(s, 'kusto', reply('AiopsRequestSources', wrong_type)), \
+                self.assertRaisesRegex(s.Error, 'AiopsRequestSources does not return.*Failed:bool'):
+            s.require_contract(FakeFabric(), URI, 'AIops')
+        # arg_max puts the key columns first and keeps extra columns, like the real monitoring functions do.
+        shuffled = [('RequestKey', 'string'), *reversed(list(s.CONTRACT_FUNCTIONS['AiopsRequests'].items())), ('SpanName', 'string')]
+        with patch.object(s, 'kusto', reply('AiopsRequests', shuffled)):
             s.require_contract(FakeFabric(), URI, 'AIops')
 
     def test_kql_file_is_idempotent_and_never_grants_or_ingests(self):

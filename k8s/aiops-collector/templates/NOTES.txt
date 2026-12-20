@@ -1,0 +1,7 @@
+Collector-only RTI AIOps gateway installed in {{ .Release.Namespace }}. No workloads or synthetic traffic were installed.
+
+Producers in {{ if .Values.producerNamespaces }}{{ join ", " .Values.producerNamespaces }}{{ else }}no namespace (none admitted yet){{ end }} may send OTLP HTTP to:
+  http://otel-collector.{{ .Release.Namespace }}.svc.cluster.local:4318
+
+Only services approved in the rendered profile are exported. Verify workload identity token exchange,
+self-metrics (aiops.collector=aks) and approved signals in the AIops database before onboarding more producers.

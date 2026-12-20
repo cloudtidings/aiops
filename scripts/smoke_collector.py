@@ -198,6 +198,7 @@ def demo_traffic(endpoint, read_logs, marker):
 # Values that must never reach the sink from the production profile.
 SECRETS = ['SECRET_RESOURCE', 'SECRET_SCOPE', 'SECRET_USER', 'SECRET_URL', 'SECRET_SQL', 'SECRET_STATUS',
            'SECRET_EVENT', 'SECRET_METRIC', 'SECRET_TOKEN', 'SECRET_QUERY', 'SECRET_MAP', 'SECRET_TAIL',
+           'SECRET_SPAN_STATE', 'SECRET_LINK_STATE', 'SECRET_LINK_ATTRIBUTE',
            'alice@example.com', 'bob@example.com', 'abcdefghijklmnopqrstuvwxyz', '4111 1111', '10.1.2.3', '987654321']
 
 
@@ -251,7 +252,13 @@ def production_traffic(endpoint, read_logs, marker, body_mode):
     bodies = [{'stringValue': sensitive}, {'stringValue': 'x' * 3000 + ' SECRET_TAIL'},
               {'kvlistValue': {'values': [emit.attribute('card', 'SECRET_MAP')]}}]
     approved = otlp_resource('orders-api')
-    emit.send(endpoint, 'traces', otlp_span(approved, 'GET /orders/987654321?email=bob@example.com', now))
+    linked = otlp_span(approved, 'GET /orders/987654321?email=bob@example.com', now)
+    span = linked['resourceSpans'][0]['scopeSpans'][0]['spans'][0]
+    span['traceState'] = 'vendor=SECRET_SPAN_STATE'
+    span['links'] = [{'traceId': secrets.token_hex(16), 'spanId': secrets.token_hex(8),
+                      'traceState': 'vendor=SECRET_LINK_STATE',
+                      'attributes': [emit.attribute('private.link', 'SECRET_LINK_ATTRIBUTE')]} for _ in range(2)]
+    emit.send(endpoint, 'traces', linked)
     emit.send(endpoint, 'traces', otlp_span(otlp_resource('payments-worker'), 'POST /payments', now))
     emit.send(endpoint, 'logs', otlp_logs(approved, bodies, now))
     emit.send(endpoint, 'metrics', otlp_metrics(approved, ['http.server.request.duration', 'otelcol_spoof'], now))
@@ -265,6 +272,7 @@ def production_traffic(endpoint, read_logs, marker, body_mode):
         emit.send(endpoint, 'metrics', otlp_metrics(resource, [label.lower()], now))
 
     expected = ['service.name: Str(orders-api)', 'service.name: Str(payments-worker)', 'GET /orders/{id}',
+                span['traceId'], span['spanId'],
                 'POST /payments', 'http.route: Str(/orders/{id})', 'http.response.status_code: Int(500)',
                 'event.name: Str(payment.failed)', 'http.server.request.duration', 'Status message : \n',
                 'service.instance.id: Str(replica-1)', *SELF_AFTER_TRAFFIC, *filter(None, [marker])]
@@ -273,7 +281,8 @@ def production_traffic(endpoint, read_logs, marker, body_mode):
                      '[structured body removed by collector policy]']
     else:
         expected += ['Body: Str([body removed by collector policy])']
-    forbidden = [*SECRETS, *rejected, *(label.lower() for label in rejected), 'unapproved-service', 'SPOOF_COLLECTOR',
+    forbidden = [*SECRETS, *(link['traceId'] for link in span['links']), *rejected, *(label.lower() for label in rejected),
+                 'unapproved-service', 'SPOOF_COLLECTOR',
                  'spoofed-cluster', 'private.payload', 'enduser.id', 'url.full', 'db.statement', 'user.id', 'scope.secret',
                  'exception.message', *SELF_FORBIDDEN]
     wait_for(read_logs, expected, forbidden, 'Production profile leaked or admitted data')
@@ -295,7 +304,7 @@ def main(argv=None):
             with collector(text, extra_env, platform) as (endpoint, read_logs):
                 production_traffic(endpoint, read_logs, marker, body_mode)
             print(f'Production {platform} profile passed: approved logs/traces/metrics, self-metrics, '
-                  f'rejected producers and {body_mode} log bodies.')
+                  f'rejected producers, stripped links and trace state, {body_mode} log bodies.')
 
 
 if __name__ == '__main__':
