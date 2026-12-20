@@ -1,5 +1,6 @@
 locals {
-  workload_namespace        = var.production == null ? "otel-demo" : "aiops"
+  demo_workload_namespace   = "otel-demo"
+  workload_namespace        = var.production == null ? local.demo_workload_namespace : "aiops"
   collector_service_account = "otel-collector"
 }
 

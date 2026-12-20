@@ -38,58 +38,58 @@ variables {
   tags                         = {}
 }
 
-run "internal_managed_identity_runtime" {
+run "production_without_synthetic_job_or_duplicate_workspace" {
   command = plan
 
   module {
     source = "./modules/collector"
   }
 
-  run "production_without_synthetic_job_or_duplicate_workspace" {
-    command = plan
-
-    module {
-      source = "./modules/collector"
+  variables {
+    production = {
+      workspace_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-aiops/providers/Microsoft.OperationalInsights/workspaces/aiops-workspace"
     }
+    collector_config = yamlencode({
+      receivers  = { otlp = { protocols = { http = { endpoint = "0.0.0.0:4318" } } } }
+      extensions = { health_check = { endpoint = "0.0.0.0:13133" } }
+    })
+  }
 
-    variables {
-      production = {
-        workspace_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-aiops/providers/Microsoft.OperationalInsights/workspaces/aiops-workspace"
-      }
-      collector_config = yamlencode({
-        receivers  = { otlp = { protocols = { http = { endpoint = "0.0.0.0:4318" } } } }
-        extensions = { health_check = { endpoint = "0.0.0.0:13133" } }
-      })
-    }
+  assert {
+    condition = (
+      length(azurerm_container_app_job.synthetic) == 0 &&
+      length(azurerm_log_analytics_workspace.platform) == 0 &&
+      output.demo_job_name == "" &&
+      output.platform_log_analytics_workspace_id == var.production.workspace_id &&
+      !azurerm_container_app.collector.ingress[0].external_enabled &&
+      !azurerm_container_app.collector.ingress[0].allow_insecure_connections &&
+      azurerm_container_app.collector.template[0].min_replicas == 2
+    )
+    error_message = "Production must use the shared workspace and only internal HTTPS, without a synthetic job."
+  }
+}
 
-    assert {
-      condition = (
-        length(azurerm_container_app_job.synthetic) == 0 &&
-        length(azurerm_log_analytics_workspace.platform) == 0 &&
-        output.demo_job_name == "" &&
-        output.platform_log_analytics_workspace_id == var.production.workspace_id &&
-        !azurerm_container_app.collector.ingress[0].external_enabled &&
-        !azurerm_container_app.collector.ingress[0].allow_insecure_connections &&
-        azurerm_container_app.collector.template[0].min_replicas == 2
-      )
-      error_message = "Production must use the shared workspace and only internal HTTPS, without a synthetic job."
+run "reject_demo_filter_in_production" {
+  command = plan
+
+  module {
+    source = "./modules/collector"
+  }
+
+  variables {
+    production = {
+      workspace_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-aiops/providers/Microsoft.OperationalInsights/workspaces/aiops-workspace"
     }
   }
 
-  run "reject_demo_filter_in_production" {
-    command = plan
+  expect_failures = [azurerm_container_app.collector]
+}
 
-    module {
-      source = "./modules/collector"
-    }
+run "internal_managed_identity_runtime" {
+  command = plan
 
-    variables {
-      production = {
-        workspace_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-aiops/providers/Microsoft.OperationalInsights/workspaces/aiops-workspace"
-      }
-    }
-
-    expect_failures = [azurerm_container_app.collector]
+  module {
+    source = "./modules/collector"
   }
 
   assert {

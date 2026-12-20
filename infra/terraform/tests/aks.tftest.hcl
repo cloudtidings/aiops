@@ -7,10 +7,11 @@ mock_provider "azurerm" {
       oidc_issuer_url = "https://westus3.oic.prod-aks.azure.com/00000000-0000-0000-0000-000000000002/00000000-0000-0000-0000-000000000003/"
     }
 
-    mock_resource "azurerm_monitor_data_collection_rule" {
-      defaults = {
-        id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/dev-rg-frti/providers/Microsoft.Insights/dataCollectionRules/containers"
-      }
+  }
+
+  mock_resource "azurerm_monitor_data_collection_rule" {
+    defaults = {
+      id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/dev-rg-frti/providers/Microsoft.Insights/dataCollectionRules/containers"
     }
   }
 }
@@ -94,69 +95,6 @@ run "authorized_api_server_ranges" {
     source = "./modules/aks"
   }
 
-  run "production_private_cluster_and_container_logs" {
-    command = plan
-
-    module {
-      source = "./modules/aks"
-    }
-
-    variables {
-      production = {
-        workspace_id    = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-aiops/providers/Microsoft.OperationalInsights/workspaces/aiops-workspace"
-        private_cluster = true
-        zones           = ["1", "2", "3"]
-      }
-      node_count   = 3
-      node_vm_size = "Standard_D4ds_v5"
-    }
-
-    assert {
-      condition = (
-        azurerm_kubernetes_cluster.main.sku_tier == "Standard" &&
-        azurerm_kubernetes_cluster.main.private_cluster_enabled &&
-        length(azurerm_kubernetes_cluster.main.api_server_access_profile) == 0 &&
-        azurerm_kubernetes_cluster.main.default_node_pool[0].node_count == 3 &&
-        azurerm_kubernetes_cluster.main.default_node_pool[0].vm_size == "Standard_D4ds_v5" &&
-        toset(azurerm_kubernetes_cluster.main.default_node_pool[0].zones) == toset(var.production.zones) &&
-        azurerm_federated_identity_credential.collector.subject == "system:serviceaccount:aiops:otel-collector"
-      )
-      error_message = "The production cluster must be private, zonal, Standard and trust only the production collector subject."
-    }
-
-    assert {
-      condition = (
-        azurerm_kubernetes_cluster.main.oms_agent[0].msi_auth_for_monitoring_enabled &&
-        azurerm_kubernetes_cluster.main.oms_agent[0].log_analytics_workspace_id == var.production.workspace_id &&
-        azurerm_monitor_data_collection_rule_association.containers[0].target_resource_id == azurerm_kubernetes_cluster.main.id &&
-        azurerm_monitor_data_collection_rule_association.containers[0].data_collection_rule_id == azurerm_monitor_data_collection_rule.containers[0].id &&
-        one(azurerm_monitor_data_collection_rule.containers[0].destinations[0].log_analytics).workspace_resource_id == var.production.workspace_id &&
-        jsondecode(one(azurerm_monitor_data_collection_rule.containers[0].data_sources[0].extension).extension_json).dataCollectionSettings.enableContainerLogV2 &&
-        toset(one(azurerm_monitor_data_collection_rule.containers[0].data_flow).streams) == toset(["Microsoft-ContainerLogV2"])
-      )
-      error_message = "Associate the Container Insights V2 stream and managed monitoring agent with the approved workspace."
-    }
-  }
-
-  run "reject_unrestricted_production_api" {
-    command = plan
-
-    module {
-      source = "./modules/aks"
-    }
-
-    variables {
-      production = {
-        workspace_id    = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-aiops/providers/Microsoft.OperationalInsights/workspaces/aiops-workspace"
-        private_cluster = false
-        zones           = []
-      }
-      authorized_ip_ranges = ["0.0.0.0/0"]
-    }
-
-    expect_failures = [var.production]
-  }
-
   variables {
     authorized_ip_ranges = ["203.0.113.10/32"]
   }
@@ -165,4 +103,67 @@ run "authorized_api_server_ranges" {
     condition     = toset(azurerm_kubernetes_cluster.main.api_server_access_profile[0].authorized_ip_ranges) == toset(["203.0.113.10/32"])
     error_message = "Supplied ranges must restrict the public API server."
   }
+}
+
+run "production_private_cluster_and_container_logs" {
+  command = plan
+
+  module {
+    source = "./modules/aks"
+  }
+
+  variables {
+    production = {
+      workspace_id    = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-aiops/providers/Microsoft.OperationalInsights/workspaces/aiops-workspace"
+      private_cluster = true
+      zones           = ["1", "2", "3"]
+    }
+    node_count   = 3
+    node_vm_size = "Standard_D4ds_v5"
+  }
+
+  assert {
+    condition = (
+      azurerm_kubernetes_cluster.main.sku_tier == "Standard" &&
+      azurerm_kubernetes_cluster.main.private_cluster_enabled &&
+      length(azurerm_kubernetes_cluster.main.api_server_access_profile) == 0 &&
+      azurerm_kubernetes_cluster.main.default_node_pool[0].node_count == 3 &&
+      azurerm_kubernetes_cluster.main.default_node_pool[0].vm_size == "Standard_D4ds_v5" &&
+      toset(azurerm_kubernetes_cluster.main.default_node_pool[0].zones) == toset(var.production.zones) &&
+      azurerm_federated_identity_credential.collector.subject == "system:serviceaccount:aiops:otel-collector"
+    )
+    error_message = "The production cluster must be private, zonal, Standard and trust only the production collector subject."
+  }
+
+  assert {
+    condition = (
+      azurerm_kubernetes_cluster.main.oms_agent[0].msi_auth_for_monitoring_enabled &&
+      azurerm_kubernetes_cluster.main.oms_agent[0].log_analytics_workspace_id == var.production.workspace_id &&
+      azurerm_monitor_data_collection_rule_association.containers[0].target_resource_id == azurerm_kubernetes_cluster.main.id &&
+      azurerm_monitor_data_collection_rule_association.containers[0].data_collection_rule_id == azurerm_monitor_data_collection_rule.containers[0].id &&
+      one(azurerm_monitor_data_collection_rule.containers[0].destinations[0].log_analytics).workspace_resource_id == var.production.workspace_id &&
+      jsondecode(one(azurerm_monitor_data_collection_rule.containers[0].data_sources[0].extension).extension_json).dataCollectionSettings.enableContainerLogV2 &&
+      toset(one(azurerm_monitor_data_collection_rule.containers[0].data_flow).streams) == toset(["Microsoft-ContainerLogV2"])
+    )
+    error_message = "Associate the Container Insights V2 stream and managed monitoring agent with the approved workspace."
+  }
+}
+
+run "reject_unrestricted_production_api" {
+  command = plan
+
+  module {
+    source = "./modules/aks"
+  }
+
+  variables {
+    production = {
+      workspace_id    = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-aiops/providers/Microsoft.OperationalInsights/workspaces/aiops-workspace"
+      private_cluster = false
+      zones           = []
+    }
+    authorized_ip_ranges = ["0.0.0.0/0"]
+  }
+
+  expect_failures = [var.production]
 }
