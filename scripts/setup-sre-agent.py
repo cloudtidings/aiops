@@ -117,6 +117,52 @@ def agent_config():
     return config
 
 
+PLACEHOLDER = re.compile(r'##(\w+)##')
+
+
+def check_agent_exposure(config, known_functions):
+    """Fails when a tool, element, example or prompt would let an agent reach text-bearing data."""
+    never = set(config['neverExposeToAgents'])
+    exposed = set(config['dataAgentElements']['functions']) | set(config['dataAgentElements']['tables'])
+    if exposed & never:
+        raise Error('The Data Agent selects data that agents must never see: ' + ', '.join(sorted(exposed & never)))
+    texts = [shot['query'] for shot in config['fewShots']] + [tool['query'] for tool in config['kustoTools']]
+    for text in texts:
+        reached = sorted(name for name in never if re.search(rf'\b{name}\b', text))
+        if reached:
+            raise Error('An example or tool query reads ' + ', '.join(reached) + '.')
+    for tool in config['kustoTools']:
+        names = {p['name'] for p in tool['parameters']}
+        if set(PLACEHOLDER.findall(tool['query'])) != names:
+            raise Error(f'Tool {tool["name"]} must declare exactly the ##parameter## placeholders its query uses.')
+        if re.search(r'\{\w+\}|\$\w+', tool['query']):
+            raise Error(f'Tool {tool["name"]} uses a legacy placeholder; use ##name##.')
+        if any(p['type'] != 'string' for p in tool['parameters']):
+            raise Error(f'Tool {tool["name"]} parameters must be strings, the documented portal type.')
+        called = set(re.findall(r'\b((?:SreAgent|OpsAgent)\w+)\(', tool['query']))
+        if not called or called - known_functions:
+            raise Error(f'Tool {tool["name"]} must call installed SreAgent or OpsAgent functions only.')
+    for name in sorted(p.name for p in CONFIG.glob('*.md')):
+        for number, line in enumerate(read_prompt(name).splitlines(), 1):
+            if any(re.search(rf'\b{item}\b', line) for item in never if item in ('AiopsLogs', 'AiopsRequestSources')) \
+                    and not re.search(r'\b(never|do not|not available)\b', line.lower()):
+                raise Error(f'{name} line {number} mentions a function agents must not use without forbidding it.')
+
+
+def kusto_tools_yaml(config, connector, database):
+    """Renders the documented ExtendedAgentTool YAML (Query mode, ##parameter## placeholders)."""
+    documents = []
+    for tool in config['kustoTools']:
+        lines = ['api_version: azuresre.ai/v2', 'kind: ExtendedAgentTool', 'metadata:', f'  name: {tool["name"]}', 'spec:',
+                 '  type: KustoTool', f'  connector: {connector}', '  mode: Query', f'  database: {json.dumps(database)}',
+                 f'  description: {json.dumps(tool["description"])}', '  toolMode: Auto', '  query: |-', f'    {tool["query"]}',
+                 '  parameters:']
+        for item in tool['parameters']:
+            lines += [f'    - name: {item["name"]}', f'      type: {item["type"]}', f'      description: {json.dumps(item["description"])}']
+        documents.append('\n'.join(lines))
+    return '\n---\n'.join(documents) + '\n'
+
+
 def ts_block(path, marker):
     text = path.read_text(encoding='utf-8')
     start = text.index(marker)
