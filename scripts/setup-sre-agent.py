@@ -35,8 +35,8 @@ PROMPT_VERSION = 'v1'
 OWNER = 'Managed by RTI AIOps SRE Agent setup: '
 LEDGER = 'SreAgentInvestigations'
 OPS_PART = 'Configurations.json'
-STAGES = ('plan', 'kql', 'grants', 'azure', 'secrets', 'data-agent', 'ops-agent', 'smoke', 'rollback')
-PRINT_ONLY = ('plan', 'azure', 'secrets')
+STAGES = ('plan', 'kql', 'grants', 'azure', 'secrets', 'tools', 'data-agent', 'ops-agent', 'smoke', 'rollback')
+PRINT_ONLY = ('plan', 'azure', 'secrets', 'tools')
 REQUEST_COLUMNS = {'Timestamp': 'datetime', 'Source': 'string', 'Service': 'string', 'DurationMs': 'real', 'Failed': 'bool',
                    'TraceID': 'string', 'SpanID': 'string', 'Finite': 'bool'}
 # Columns the SRE functions read, by name and type. Column order is not part of the contract: the monitoring
@@ -163,8 +163,8 @@ def data_agent_parts(target, database_name, *, style='url', elements=True, publi
         'workspaceId': guid(target['workspaceId'], 'workspace id'),
         'displayName': database_name,
         'type': 'kusto',
-        'userDescription': 'RTI AIOps telemetry through the AiopsLogs and AiopsRequests contract, plus the SRE Agent investigation ledger.',
-        'dataSourceInstructions': 'Use the SreAgent* functions first. Use AiopsLogs and AiopsRequests for anything else. Never query raw tables.',
+        'userDescription': 'RTI AIOps telemetry through bounded SreAgent* functions and the deduplicated AiopsRequests function, plus the SRE Agent investigation ledger.',
+        'dataSourceInstructions': 'Use the SreAgent* functions first. Use AiopsRequests only for aggregates and never project its attribute columns. Never query AiopsLogs, AiopsRequestSources or raw tables; log message text is not available to this agent.',
     }
     if elements:
         datasource['elements'] = [
