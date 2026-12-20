@@ -38,7 +38,8 @@ internal static class Program
                     tables.Add(new TableSymbol(table.Groups[1].Value, "(" + table.Groups[2].Value + ")"));
                     continue;
                 }
-                var function = ParseFunction(command, file);
+                // schema.kql only supplies the raw tables; its dashboard functions depend on views that are not loaded here.
+                var function = file.EndsWith("schema.kql") ? null : ParseFunction(command, file);
                 if (function != null) functions.Add(function);
             }
         }
@@ -47,7 +48,7 @@ internal static class Program
 
         var members = new List<Symbol>(tables);
         foreach (var f in functions)
-            members.Add(new FunctionSymbol(f.Name, "(" + f.Parameters + ") {\n" + f.Body + "\n}"));
+            members.Add(new FunctionSymbol(f.Name, "(" + f.Parameters + ")", "{\n" + f.Body + "\n}", (string?)null));
         var database = new DatabaseSymbol("AIops", members);
         var globals = GlobalState.Default.WithCluster(new ClusterSymbol("aiops", database)).WithDatabase(database);
 
