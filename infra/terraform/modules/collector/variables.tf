@@ -1,6 +1,6 @@
 variable "collector_config" {
   type        = string
-  description = "Unmodified contents of the shared collector/cloud.yaml configuration."
+  description = "Unmodified contents of the selected collector configuration."
 }
 
 variable "collector_identity_client_id" {
@@ -51,6 +51,12 @@ variable "location" {
 variable "project" {
   type        = string
   description = "Project identifier for resource names."
+}
+
+variable "production" {
+  type        = object({ workspace_id = string })
+  description = "Use the shared production diagnostics destination and omit the synthetic job."
+  default     = null
 }
 
 variable "resource_group_name" {

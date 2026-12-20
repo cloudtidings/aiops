@@ -1,0 +1,216 @@
+"""No credentials, Terraform executable or network access needed."""
+
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+import uuid
+
+SPEC = importlib.util.spec_from_file_location("infra", Path(__file__).resolve().parents[1] / "scripts/aiops-infra.py")
+infra = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(infra)
+
+
+def uid():
+    return str(uuid.uuid4())
+
+
+class InfraTests(unittest.TestCase):
+    def setUp(self):
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        self.folder = Path(private.name).resolve()
+        self.file = self.folder / "test.local.json"
+        self.settings = dict(tenant_id=uid(), subscription_id=uid(), resource_group_name="rg-aiops",
+                             location="australiaeast", state_resource_group="state", state_storage_account="teststate",
+                             state_container="tfstate", capacity_id=uid(), workspace_id=uid())
+        self.file.write_text(json.dumps(self.settings))
+        self.args = ["--settings", str(self.file)]
+        self.account = dict(tenantId=self.settings["tenant_id"], id=self.settings["subscription_id"],
+                            state="Enabled", environmentName="AzureCloud")
+        self.group = dict(id=infra.group_id(self.settings), location="australiaeast",
+                          properties={"provisioningState": "Succeeded"})
+        self.output = io.StringIO()
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(contextlib.redirect_stdout(self.output))
+        stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        stack.enter_context(patch.object(infra.subprocess, "run", side_effect=AssertionError("unexpected tool invocation")))
+        stack.enter_context(patch.object(infra.bootstrap, "FabricClient", side_effect=AssertionError("unexpected Fabric access")))
+
+    def test_preview_and_missing_approvals_never_contact_services(self):
+        infra.main([])
+        self.assertIn("OFFLINE PLAN", self.output.getvalue())
+        for args in (["init"], ["fabric"], ["apply-foundation", "--approve"],
+                     ["apply-runtime", "--reviewed-sha256", "a" * 64, "--grant-verified"],
+                     ["plan-runtime"], ["plan-foundation", "--approve"]):
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                infra.main(args + self.args)
+
+    def test_reject_wrong_active_target_before_any_terraform_command(self):
+        for account, group in ((dict(self.account, tenantId=uid()), self.group),
+                               (dict(self.account, id=uid()), self.group),
+                               (self.account, dict(self.group, location="westus3")),
+                               (self.account, dict(self.group, id=self.group["id"] + "-other"))):
+            with self.subTest(group=group), patch.object(infra, "az_read", side_effect=[account, group]), \
+                    patch.object(infra, "terraform") as tf, self.assertRaises(infra.Error):
+                infra.main(["init", "--approve"] + self.args)
+            tf.assert_not_called()
+
+    def test_explicit_backend_and_identity_separation(self):
+        cached = self.folder / ".terraform" / "terraform.tfstate"
+        cached.parent.mkdir()
+        backend = infra.backend(self.settings)
+        cached.write_text(json.dumps({"backend": {"type": "azurerm", "config": backend}}))
+        with patch.object(infra, "az_read", side_effect=[self.account, self.group]), patch.object(infra, "terraform") as tf:
+            infra.main(["init", "--approve"] + self.args)
+            self.assertIn("-backend-config=key=aiops/prod/infrastructure.tfstate", tf.call_args.args)
+            self.assertNotIn("-migrate-state", tf.call_args.args)
+        with self.assertRaisesRegex(infra.Error, "Backend"):
+            infra.check_backend(self.folder, dict(backend, key="dev.tfstate"))
+        (cached.parent / "environment").write_text("demo")
+        with self.assertRaisesRegex(infra.Error, "default Terraform workspace"):
+            infra.check_backend(self.folder, backend)
+        with patch.object(infra, "terraform", return_value={"tenant_id": {"value": uid()}}), \
+                self.assertRaisesRegex(infra.Error, "Foundation"):
+            infra.foundation(self.folder, self.settings)
+
+    def test_production_inputs_separate_grant_from_runtime_and_reject_demo(self):
+        deploy = infra.inputs(self.settings, False)
+        self.assertFalse(any(value for key, value in deploy.items() if key.startswith("deploy_")))
+        self.assertFalse(deploy["create_resource_group"])
+        settings = dict(self.settings, aks_admin_principal_id=uid(), aks_admin_principal_type="Group",
+                        collector_config_path=str(infra.ROOT / "collector" / "cloud.yaml"))
+        with self.assertRaisesRegex(infra.Error, "demonstration"):
+            infra.inputs(settings, True)
+        path = self.folder / "collector.local.yaml"
+        path.write_text("receivers: {}")
+        settings["collector_config_path"] = str(path)
+        deploy = infra.inputs(settings, True)
+        self.assertEqual({k for k, v in deploy.items() if k.startswith("deploy_") and v},
+                         {"deploy_aks", "deploy_collector"})
+        profile = deploy["aiops"]
+        self.assertEqual((profile["node_count"], profile["node_vm_size"], profile["zones"]),
+                         (3, "Standard_D4ds_v5", ["1", "2", "3"]))
+        self.assertFalse(profile["allow_restricted_public_api"])
+        for ranges, opt_in in (([], True), (["0.0.0.0/0"], True), (["203.0.113.10/32"], False)):
+            with self.assertRaises(infra.Error):
+                infra.inputs(dict(settings, aks_authorized_ip_ranges=ranges, allow_restricted_public_api=opt_in), True)
+        public = infra.inputs(dict(settings, aks_authorized_ip_ranges=["203.0.113.10/32"],
+                                   allow_restricted_public_api=True, zones=[]), True)
+        self.assertEqual(public["aks_authorized_ip_ranges"], ["203.0.113.10/32"])
+        self.assertEqual(public["aiops"]["zones"], [])
+        self.file.write_text(json.dumps(dict(settings, node_count=4, zones=["1", "2"])))
+        infra.main(["preview"] + self.args)
+        self.assertIn("private Standard AKS, 4 x Standard_D4ds_v5, zones ['1', '2']", self.output.getvalue())
+        self.assertNotIn(settings["aks_admin_principal_id"], self.output.getvalue())
+        with self.assertRaisesRegex(infra.Error, "workspace"):
+            infra.inputs(dict(settings, existing_workspace_id=infra.group_id(settings) + "-other"), False)
+
+    def test_fabric_reuse_is_read_only_and_parent_checked(self):
+        client = Mock()
+        workspace, house, db = self.settings["workspace_id"], uid(), uid()
+        base = "/workspaces/" + workspace
+        client.list_all.side_effect = {
+            "/capacities": [{"id": self.settings["capacity_id"], "state": "Active"}],
+            "/workspaces": [{"id": workspace, "displayName": "AIops Workspace"}],
+            base + "/eventhouses": [{"id": house, "displayName": "AIops"}],
+            base + "/kqlDatabases": [{"id": db, "displayName": "AIops"}],
+        }.__getitem__
+        props = dict(parentEventhouseItemId=house, queryServiceUri="https://example.kusto.fabric.microsoft.com")
+        client.request.side_effect = lambda method, path: (200, {}, {
+            base: {"capacityId": self.settings["capacity_id"]}, base + "/kqlDatabases/" + db: {"properties": props}
+        }[path])
+        with patch.object(infra.bootstrap, "FabricClient", return_value=client):
+            self.assertEqual(infra.fabric_target(self.settings, create=True), props["queryServiceUri"])
+            props["parentEventhouseItemId"] = uid()
+            with self.assertRaisesRegex(infra.Error, "Eventhouse"):
+                infra.fabric_target(self.settings, create=True)
+            client.mutate.assert_not_called()
+            client.execute_schema_commands.assert_not_called()
+
+    def test_fabric_missing_workspace_is_not_permission_to_create(self):
+        client = Mock()
+        client.list_all.side_effect = lambda path: (
+            [{"id": self.settings["capacity_id"], "state": "Active"}] if path == "/capacities" else [])
+        with patch.object(infra.bootstrap, "FabricClient", return_value=client), \
+                patch.object(infra.bootstrap, "bootstrap", return_value={"workspaceId": uid(), "queryServiceUri": "uri"}) as create:
+            with self.assertRaisesRegex(infra.Error, "not visible"):
+                infra.fabric_target(dict(self.settings, create_workspace=True), create=True)
+            create.assert_not_called()
+            self.settings.pop("workspace_id")
+            infra.fabric_target(dict(self.settings, create_workspace=True), preview=True)
+            self.assertIn("create AIops Workspace", self.output.getvalue())
+            create.assert_not_called()
+            infra.fabric_target(dict(self.settings, create_workspace=True), create=True)
+            args = create.call_args.args[1]
+            self.assertEqual((args.workspace_name, args.eventhouse_name, args.database_name),
+                             ("AIops Workspace", "AIops", "AIops"))
+            self.assertFalse(args.update_schema or args.grafana_principal_id)
+
+    def test_grant_is_print_only_and_runtime_uses_discovered_database(self):
+        client_id = uid()
+        uri = "https://example.kusto.fabric.microsoft.com"
+        collector = self.folder / "collector.local.yaml"
+        collector.write_text("receivers: {}")
+        self.settings.update(collector_config_path=str(collector), aks_admin_principal_id=uid(),
+                             aks_admin_principal_type="Group")
+        self.file.write_text(json.dumps(self.settings))
+        with patch.object(infra, "verify_target") as verify, patch.object(infra, "check_backend"), \
+                patch.object(infra, "foundation", return_value=client_id), \
+                patch.object(infra, "fabric_target", return_value=uri) as target, patch.object(infra, "run_plan") as plan:
+            infra.main(["grant"] + self.args)
+            plan.assert_not_called()
+            self.assertIn(f".add database ['AIops'] ingestors ('aadapp={client_id};{self.settings['tenant_id']}')",
+                          self.output.getvalue())
+            infra.main(["plan-runtime", "--grant-verified"] + self.args)
+            self.assertEqual(verify.call_count, 2)
+            self.assertTrue(all(not call.kwargs["create"] for call in target.call_args_list))
+            folder, phase, values, digest = plan.call_args.args
+            self.assertEqual((folder, phase, digest), (self.folder, "runtime", None))
+            self.assertEqual((values["kusto_database"], values["kusto_cluster_uri"]), ("AIops", uri))
+
+    def test_only_reviewed_non_destructive_saved_plan_can_apply(self):
+        path = self.folder / "foundation.tfplan"
+        values = infra.inputs(self.settings, False)
+        change = {"type": "azurerm_log_analytics_workspace", "mode": "managed", "change": {"actions": ["create"]}}
+        plan = dict(variables={k: {"value": v} for k, v in values.items()}, applyable=True, resource_changes=[change])
+        calls = []
+
+        def terraform(folder, command, *args, **kwargs):
+            calls.append(command)
+            if command == "plan":
+                self.assertEqual(json.loads(Path(args[1].removeprefix("-var-file=")).read_text()), values)
+                path.write_bytes(b"test saved plan")
+            elif command == "show":
+                return plan
+            elif command == "apply":
+                self.assertEqual(args, ("-input=false", str(path)))
+
+        with patch.object(infra, "terraform", side_effect=terraform):
+            infra.run_plan(self.folder, "foundation", values, None)
+            self.assertEqual(calls, ["plan", "show"])
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertIn(digest, self.output.getvalue())
+            with self.assertRaisesRegex(infra.Error, "SHA-256"):
+                infra.run_plan(self.folder, "foundation", values, "0" * 64)
+            with self.assertRaisesRegex(infra.Error, "mismatch"):
+                infra.run_plan(self.folder, "foundation", dict(values, subscription_id=uid()), digest)
+            for actions in (["delete"], ["create", "delete"], ["delete", "create"], ["forget"]):
+                change["change"]["actions"] = actions
+                with self.assertRaises(infra.Error):
+                    infra.run_plan(self.folder, "foundation", values, digest)
+            self.assertNotIn("apply", calls)
+            change["change"]["actions"] = ["create"]
+            change["type"] = "azurerm_container_app_job"
+            with self.assertRaisesRegex(infra.Error, "out-of-scope"):
+                infra.run_plan(self.folder, "foundation", values, digest)
+            change["type"] = "azurerm_log_analytics_workspace"
+            infra.run_plan(self.folder, "foundation", values, digest)
+            self.assertEqual(calls[-2:], ["show", "apply"])
+            self.assertEqual(calls.count("plan"), 1)

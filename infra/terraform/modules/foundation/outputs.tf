@@ -48,6 +48,11 @@ output "resource_group_name" {
   value       = local.resource_group_name
 }
 
+output "resource_group_location" {
+  description = "Actual location of the selected group."
+  value       = var.create_resource_group ? azurerm_resource_group.main[0].location : data.azurerm_resource_group.existing[0].location
+}
+
 output "tenant_id" {
   description = "Tenant UUID for the KQL aadapp grant."
   value       = data.azurerm_client_config.current.tenant_id

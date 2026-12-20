@@ -16,7 +16,7 @@ const draft = () => ({
 const json = (body, status = 200, headers = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers });
 const entitiesOf = (definition) => JSON.parse(Buffer.from(definition.parts[0].payload, 'base64').toString('utf8'));
 
-function fixture({ longRunning = false, foreignOperation = false, failedOperation = false } = {}) {
+function fixture({ longRunning = false, foreignOperation = false, failedOperation = false, databases = ['AIops'] } = {}) {
   const items = new Map();
   const calls = [];
   let pending;
@@ -32,7 +32,7 @@ function fixture({ longRunning = false, foreignOperation = false, failedOperatio
     assert(url.pathname.startsWith(`/v1/workspaces/${workspaceId}/items`));
     const suffix = url.pathname.split('/items')[1];
     if (init.method === 'GET' && !suffix) {
-      return json({ value: url.searchParams.get('type') === 'KQLDatabase' ? [{ id: databaseId, displayName: 'observability', type: 'KQLDatabase' }] : [...items.values()].map(({ definition, ...item }) => item) });
+      return json({ value: url.searchParams.get('type') === 'KQLDatabase' ? databases.map((displayName, index) => ({ id: index ? `99999999-9999-4999-8999-99999999999${index}` : databaseId, displayName, type: 'KQLDatabase' })) : [...items.values()].map(({ definition, ...item }) => item) });
     }
     if (init.method === 'POST' && !suffix) {
       const { definition, ...item } = body;
@@ -55,7 +55,7 @@ function fixture({ longRunning = false, foreignOperation = false, failedOperatio
     }
     throw new Error(`Unexpected request ${init.method} ${url}`);
   };
-  const service = () => new AlertService(workspaceId, appId, 'fixture-token', fetcher, async () => {});
+  const service = (databaseName) => new AlertService(workspaceId, appId, 'fixture-token', fetcher, async () => {}, databaseName);
   return { items, calls, service };
 }
 
@@ -138,4 +138,14 @@ test('permission failures and failed LROs are surfaced without reporting success
   await assert.rejects(denied.handle({ operation: 'list' }), /Contributor access/);
   const { service } = fixture({ longRunning: true, failedOperation: true });
   await assert.rejects(service().handle({ operation: 'save', draft: draft(), ruleId: 900_001, enabled: false }), /operation Failed/);
+});
+
+test('the KQL database is the configured one, never a hardcoded name', async () => {
+  const configured = fixture({ databases: ['Other', 'AIops'] });
+  assert.equal((await configured.service('AIops').handle({ operation: 'list' })).databaseItemId, '99999999-9999-4999-8999-999999999991');
+  const renamed = fixture({ databases: ['Telemetry'] });
+  assert.equal((await renamed.service().handle({ operation: 'list' })).databaseItemId, databaseId, 'a single database is unambiguous');
+  await assert.rejects(renamed.service('observability').handle({ operation: 'list' }), /configured KQL database was not found/);
+  await assert.rejects(configured.service().handle({ operation: 'list' }), /AIOPS_KQL_DATABASE/);
+  await assert.rejects(fixture({ databases: [] }).service().handle({ operation: 'list' }), /AIOPS_KQL_DATABASE/);
 });

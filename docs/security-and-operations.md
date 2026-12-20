@@ -58,10 +58,19 @@ that exceeds the retry window or queue capacity can drop telemetry. The sample
 does not implement durable buffering, exactly-once delivery, multi-region recovery,
 or end-to-end availability guarantees.
 
-Use Container Apps platform and console logs in the dedicated Log Analytics
-workspace to investigate the pipeline itself. Do not set the cloud exporter to
-debug payload logging for real data. Add independent ingestion freshness and
-collector-health monitoring before relying on this path operationally.
+Use Container Apps platform/console logs and AKS replica health to investigate
+the pipeline itself. Do not enable debug payload logging for real data. Both
+collectors scrape their own loopback-only metrics even when producers are
+idle. Their separate exporter still depends on the same Eventhouse. Follow
+[Fabric Activator monitoring](aiops-monitoring.md) to install freshness,
+pressure and failure rules, configure an independent watchdog and verify
+isolated Teams/email receipts. No public metrics ingress is needed.
+
+Mirrored logs can contain real data outside the synthetic transform. Review
+source minimization, reader and rule-owner access, alert dimensions and
+retention before combining them. Never publish combined evidence as a static
+snapshot. Keep routing addresses private; restrict definition exports and
+do not treat a successful API response as proof of delivery.
 
 ## Cost and lifecycle
 

@@ -48,6 +48,28 @@ variable "node_vm_size" {
   description = "VM size for the single system node pool."
 }
 
+variable "production" {
+  description = "Use Standard AKS with Container Insights. Only explicitly restricted public API access may substitute for a private cluster."
+  type = object({
+    workspace_id    = string
+    private_cluster = bool
+    zones           = list(string)
+  })
+  default = null
+
+  validation {
+    condition = var.production == null ? true : (
+      var.production.private_cluster ? length(var.authorized_ip_ranges) == 0 : (
+        length(var.authorized_ip_ranges) > 0 && alltrue([
+          for cidr in var.authorized_ip_ranges :
+          can(cidrnetmask(cidr)) && can(regex("/(2[4-9]|3[0-2])$", cidr)) && !startswith(cidr, "0.")
+        ])
+      )
+    )
+    error_message = "Private AKS does not accept authorized ranges. Restricted public API access requires explicit IPv4 /24 to /32 ranges."
+  }
+}
+
 variable "project" {
   type        = string
   description = "Project identifier for resource names."

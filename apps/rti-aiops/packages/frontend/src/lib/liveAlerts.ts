@@ -1,22 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RayfinClient } from '@microsoft/rayfin-client';
 import { ensureSignedInWithFabric, initEmbeddedAuth } from '@microsoft/rayfin-auth-provider-fabric';
 import { monitorToDraft, type AlertRequest, type AlertResponse, type Monitor } from '@oncall';
-import type { AppFunctionsSchema } from '../../../functions/src/types';
-
-const env = import.meta.env;
-const configured = Boolean(env.VITE_RAYFIN_API_URL && env.VITE_RAYFIN_PUBLISHABLE_KEY && env.VITE_FABRIC_WORKSPACE_ID && env.VITE_FABRIC_ITEM_ID);
-const client = configured ? new RayfinClient<Record<string, never>, AppFunctionsSchema>({
-  baseUrl: env.VITE_RAYFIN_API_URL,
-  publishableKey: env.VITE_RAYFIN_PUBLISHABLE_KEY,
-  authStorage: false,
-}) : null;
-const options = {
-  workspaceId: env.VITE_FABRIC_WORKSPACE_ID,
-  projectId: env.VITE_FABRIC_ITEM_ID,
-  fabricPortalUrl: env.VITE_FABRIC_PORTAL_URL || 'https://app.fabric.microsoft.com',
-  returnOrigin: window.location.origin,
-};
+import { rayfinClient as client, rayfinConfigured as configured, rayfinOptions as options } from './rayfin';
 
 export const alertError = (error: unknown) => error instanceof Error ? error.message : 'Fabric could not complete this operation. Refresh and retry.';
 

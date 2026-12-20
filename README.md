@@ -164,6 +164,10 @@ Activator rules. Its current backend expects a KQL database named
 `observability` in the app's workspace; follow the app-specific setup guidance
 rather than assuming the baseline `Observability` name works unchanged.
 
+The [Azure SRE Agent runbook](docs/sre-agent.md) stages a review-only hand-off
+from RTI AIOps pages to an Azure SRE Agent, plus a Fabric Data Agent and
+Operations Agent over the same KQL database. Nothing there is deployed by default.
+
 ---
 
 ## Local Development

@@ -24,6 +24,13 @@ producer after proving the complete ingestion and query path in your tenant.
 
 ## Existing telemetry inputs for RTI AIOps
 
+For the optional combined source profile, follow [Eventhouse monitoring and
+Fabric Activator](aiops-monitoring.md). It adds Mirror Azure Monitor
+`AppTraces`, `AppRequests` and `ContainerLogV2`, normalized evidence and
+request history, and a separate collector self-metrics path. The original
+OTEL-only live queries remain the default. The operational rules run in
+Fabric, not in the app's historical preview.
+
 The standalone [`rti-aiops`](../apps/rti-aiops/) app uses the existing ingestion
 path rather than introducing a second producer or query identity:
 
@@ -59,7 +66,7 @@ the browser-local page timeline an operational audit log.
 | Existing Azure resource diagnostics | Evaluate Event Hubs/Eventstream or other supported connectors separately from the OTLP path. |
 | Buffered telemetry handoff | Use the [buffered architecture guide](buffered-architecture.md) and optional Event Hubs Bicep/Terraform foundation; complete the additional Kafka/Eventstream/projection profile separately. |
 | Higher-volume recurring queries | Measure materialized-view cardinality and cost; choose appropriate partitioning, cache, and retention. |
-| Alerting | Add freshness/error/latency rules, explicit no-data and query-error behavior, contact points, and delivery tests. |
+| Alerting | Stage [Fabric Activator monitoring](aiops-monitoring.md), verify the independent watchdog and test both delivery channels before enabling. |
 | Detailed trace visualization | Add a trace waterfall or service-dependency view while preserving trace correlation. |
 | Multi-team use | Define dedicated workspaces/databases and deployment identities, data access boundaries, and query governance. |
 | Repeated deployments | Add environment-specific CI with workload federation and explicit deployment gates. Current CI validates without Azure credentials. |

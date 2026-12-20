@@ -1,4 +1,11 @@
+moved {
+  from = azurerm_log_analytics_workspace.platform
+  to   = azurerm_log_analytics_workspace.platform[0]
+}
+
 resource "azurerm_log_analytics_workspace" "platform" {
+  count = var.production == null ? 1 : 0
+
   name                            = "${var.environment}-law-${var.project}"
   resource_group_name             = var.resource_group_name
   location                        = var.location
@@ -25,7 +32,7 @@ resource "azurerm_container_app_environment" "main" {
 resource "azurerm_monitor_diagnostic_setting" "platform" {
   name                           = "platform-logs"
   target_resource_id             = azurerm_container_app_environment.main.id
-  log_analytics_workspace_id     = azurerm_log_analytics_workspace.platform.id
+  log_analytics_workspace_id     = var.production == null ? azurerm_log_analytics_workspace.platform[0].id : var.production.workspace_id
   log_analytics_destination_type = "Dedicated"
 
   enabled_log {
@@ -50,6 +57,18 @@ resource "azurerm_container_app" "collector" {
   workload_profile_name        = "Consumption"
   tags                         = var.tags
 
+  lifecycle {
+    precondition {
+      condition = var.production == null || (
+        !strcontains(var.collector_config, "filter/synthetic") &&
+        !strcontains(var.collector_config, "transform/demo") &&
+        try(yamldecode(var.collector_config).receivers.otlp.protocols.http.endpoint == "0.0.0.0:4318", false) &&
+        try(yamldecode(var.collector_config).extensions.health_check.endpoint == "0.0.0.0:13133", false)
+      )
+      error_message = "Provide a reviewed production configuration with OTLP HTTP on 4318, health on 13133 and no demo selectors."
+    }
+  }
+
   identity {
     type         = "UserAssigned"
     identity_ids = [var.collector_identity_id]
@@ -68,8 +87,8 @@ resource "azurerm_container_app" "collector" {
   }
 
   template {
-    min_replicas = 1
-    max_replicas = 1
+    min_replicas = var.production == null ? 1 : 2
+    max_replicas = var.production == null ? 1 : 2
 
     container {
       name   = "collector"
@@ -132,7 +151,14 @@ resource "azurerm_container_app" "collector" {
   }
 }
 
+moved {
+  from = azurerm_container_app_job.synthetic
+  to   = azurerm_container_app_job.synthetic[0]
+}
+
 resource "azurerm_container_app_job" "synthetic" {
+  count = var.production == null ? 1 : 0
+
   name                         = "${var.environment}-job-${var.project}"
   resource_group_name          = var.resource_group_name
   location                     = var.location

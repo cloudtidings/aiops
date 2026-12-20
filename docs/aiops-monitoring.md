@@ -1,0 +1,289 @@
+# RTI AIOps: Eventhouse monitoring and Fabric Activator
+
+This is an **opt-in** profile. Fabric Activator evaluates the rules independently
+of open browsers, demo shifts, and Grafana. Nothing here creates a workspace,
+changes permissions, starts a collector, or sends a notification by default.
+The app's rule simulator is not the production evaluator. For investigation,
+Rayfin, the Fabric Data Agent and Operations Agent, see [SRE agent](sre-agent.md).
+
+## 1. Establish the boundary and run offline checks
+
+Use Python 3.10+, Node 24+ and the pinned Collector Contrib 0.141.0. From
+the checkout root:
+
+```powershell
+python scripts\deploy-aiops-monitoring.py
+python scripts\deploy-aiops-monitoring.py --test-delivery
+python -m unittest discover -s tests -p test_aiops_monitoring.py
+node --test "apps/telemetry/test/*.test.mjs" "apps/telemetry/client/test/*.test.mjs"
+python scripts\smoke_collector.py
+```
+
+The first two commands generate stopped definitions in memory, without sign-in
+or contacts. The smoke test uses Docker or an absolute path in `OTELCOL_BIN`
+to the verified native binary. It replaces both remote sinks with debug sinks,
+shortens the scrape interval and uses local ports. Never use real telemetry
+for this test. [CI](../.github/workflows/validate.yml) also validates the actual
+exporter configurations before the smoke test.
+
+For the following **live gates**, obtain separate approval per change. Use a
+dedicated CLI session in the right tenant. The [deployment tool](../scripts/deploy-aiops-monitoring.py)
+resolves existing names exactly, rejects ambiguity and verifies the database
+parent. Defaults and overrides, reused on each invocation:
+
+```powershell
+$target = @('--workspace','AIops Workspace','--eventhouse','AIops','--database','AIops','--app','rti-aiops-app')
+```
+
+`--app` is the managed Activator item prefix, not an app deployment.
+Require active supported capacity, a database schema administrator for KQL
+installation and an approved Fabric user with item read/write for Reflex
+authoring. The running rule owner, watchdog, app readers and agent identities
+each need appropriate database read access **and** access to the shortcut
+data. Test as each identity. Do not grant schema administration to readers.
+The collectors only need ingestion rights, not mirror access.
+
+## 2. Prepare the database and Mirror Azure Monitor shortcuts
+
+1. Confirm the [base schema](../fabric/schema.kql) exists in the **AIops KQL
+   database inside AIops Eventhouse**. Do not apply a bootstrap schema update
+   over unrelated objects. Save prior definitions privately before changes.
+2. Identify the Log Analytics workspace(s) backing Application Insights and
+   AKS Container Insights. Verify collection of `AppTraces`, `AppRequests`
+   and `ContainerLogV2` and stable service labels. Use [Mirror Azure Monitor](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial)
+   with an approved connection and the narrowest selectable scope. Check
+   region/preview support, permissions, and any additional sibling tables
+   exposed. The repository's [catalog helper](../scripts/create-azmon-mirrored-catalog.py)
+   targets the **root** scope; do not use it without approval for that scope.
+   Reuse a matching catalog. Allow initial sync (often several minutes),
+   verify refresh status and compare discovered tables to the approved set.
+3. For each table, map the catalog's OneLake `Tables/dbo/<table>` to a
+   queryable **external Delta table** with exactly the name above. A link
+   alone is insufficient. Check `.show external tables` first; do not replace
+   an unrelated shortcut. Read the actual Delta schema and map its types.
+   Template for the database administrator, substituting reviewed values
+   privately, once per table:
+
+   ```kusto
+   .create external table ['<table>'] (<mapped columns>) kind=delta
+   (h@'abfss://<workspace>@onelake.dfs.fabric.microsoft.com/<catalog-item>/Tables/dbo/<table>;impersonate')
+   ```
+
+   ```kusto
+   .alter external table ['<table>'] policy query_acceleration '{"IsEnabled":true,"Hot":"1.00:00:00","MaxAge":"00:05:00","HotDateTimeColumn":"TimeGenerated"}'
+   ```
+
+   Verify `.show external table ['<table>'] policy query_acceleration` and
+   index refresh. Stop if [acceleration](https://learn.microsoft.com/en-us/kusto/management/alter-query-acceleration-policy-command)
+   is unsupported or not enabled. Check `external_table('<table>') | getschema`
+   and `external_table('<table>') | summarize Rows=count(), Latest=max(TimeGenerated)`
+   for **each** name. Resolve missing tables, denied reads or schema mismatches
+   first; they are not empty results.
+4. Require datetime `TimeGenerated`, trace `Message`, request `DurationMs`
+   and `Success`, and container `LogMessage`. Verify role names, container
+   names or pod labels, severity, W3C identifiers and timestamp units against
+   private samples. Missing optional properties yield empty identifiers,
+   unknown severity or `unknown` service, never invented identities. Resolve
+   unclassified traffic and collisions before enabling. Scope to an approved
+   environment: equal service names in one source share an alert dimension.
+   Do not put PII, tokens or request payloads in service names. Review and
+   redact bodies **upstream** before granting app or agent access.
+
+## 3. Verify each collector separately
+
+Deploy the reviewed [Container Apps](../collector/cloud.yaml) and
+[AKS](../k8s/otel-demo/files/collector.yaml) configurations through their
+existing [cloud](deployment.md) and [Helm](aks-demo.md) change paths, with
+`KUSTO_CLUSTER_URI` set to the query URI and `KUSTO_DATABASE` to the intended
+database. Preserve managed identity on Container Apps and workload identity
+on AKS. No new ingress or Service port is required.
+
+`prometheus/self` scrapes only `127.0.0.1:8888` every 30 seconds. The
+allowlist retains uptime, exporter queue size/capacity, send/enqueue failures
+and receiver refusals. The dedicated `metrics/self` pipeline drops its own
+receiver/exporter series, strips unrelated labels, tags the platform and uses
+its own bounded queue and exporter. OTLP producers still pass the unchanged
+synthetic filter; this is **not** authorization to accept production OTLP.
+Replace the demo producer policy only after a separate review. The two
+exporters share credentials and the destination: use the independent fault
+path below even when collector dashboards look healthy.
+
+```kusto
+OTELMetrics
+| where Timestamp > ago(10m) and isnotempty(ResourceAttributes['aiops.collector'])
+| summarize Last=max(Timestamp), Samples=count() by Platform=tostring(ResourceAttributes['aiops.collector']),
+    MetricName, Signal=tostring(MetricAttributes['data_type'])
+```
+
+Expect both `container-apps` and `aks`, uptime and all three queues even
+without a running manual job. Verify process identity on the metric attributes,
+and that no self-exporter series re-enter the pipeline. A stopped collector
+and a broken export route both stop its heartbeat; use platform logs to
+distinguish them. This profile expects one deployment per platform.
+
+## 4. Install KQL, pin the inventory, then opt in the app
+
+```powershell
+python scripts\deploy-aiops-monitoring.py @target --apply --install-kql
+```
+
+This applies [ordered KQL commands](../fabric/aiops-monitoring.kql), not
+the entire database definition, then probes all four query families. Changes
+are not transactional. Fix a rejected command and rerun. `AiopsExpected`
+is preserved by `.create-merge`. In a private administration session review
+the candidate inventory:
+
+```kusto
+AiopsFreshness(now()) | where Service !in ('*','unknown') | distinct Source, Service
+```
+
+Pin approved **continuous** pairs in `AiopsExpected(Source:string,Service:string)`
+using a reviewed `.set-or-replace AiopsExpected <| datatable(Source:string,Service:string)[...]`
+with the entire authoritative inventory. Include absent services and remove
+retired ones deliberately. Do not pin finite jobs. Source sentinels (`*`)
+and automatically observed pairs from the past day supplement this table;
+without pins a disappeared service ages out after a day. All six sources
+are expected. Finite `demo.synthetic=true`, environment `demo`, non-AKS
+events are excluded from operational evaluation, not the continuous AKS
+demo. Map any additional scheduled jobs explicitly before adoption.
+
+Verify `AiopsLogs(15m)` and `AiopsRequests(15m)` in the target database.
+Both expose `Timestamp`, `Source`, `Service`, `TraceID`, `SpanID`; logs add
+`SeverityNumber`, `Body`, requests add `DurationMs`, `Failed`. Trace levels
+0-4 map to 5/9/13/17/21. `AiopsRequestSources` keeps one observation per
+source and trace/span pair. The app/agent request function prefers the OTEL
+server span over its AppRequests copy; siblings with distinct spans count
+separately. Missing IDs cannot prove duplication and remain separate. Check
+cross-source ID overlap, service mapping, sampling and clock skew. Rates
+describe observed rows, not extrapolated sampled traffic. Do not sum the
+two sources' alert counts as unique incidents.
+
+Set `VITE_AIOPS_SOURCES=combined` alongside the four public Entra/Kusto
+settings in the approved live build. For a local loopback API set the same
+variable on its Node process. Rebuild/restart and reconnect. Leave unset
+or use `otel` to keep the original OTEL path. Snapshot export is not a
+mirror export. The [shared queries](../apps/telemetry/query-bundle.mjs)
+load multi-day 5-minute request history, correlated request and log evidence,
+additional OTEL spans and workload metrics. Collector internals are not
+business metrics. Detail samples are capped; use KQL for full investigations.
+The bundle marks missing signals `no-data`; a failed or partial query rejects
+the refresh. A stale prior bundle or labeled snapshot is **not** a new
+successful observation.
+
+## 5. Validate thresholds and the independent fault path
+
+Inspect `AiopsFreshness(now())`, `AiopsPerformance(now())`,
+`AiopsLogErrors(now())` and `AiopsCollector(now())`. Each scheduled source
+evaluates every 5 minutes at the end of its UTC interval with a 2-minute
+ingestion allowance. Adjust thresholds in KQL after measuring real delay,
+volume and quiet periods. An event rule evaluates each row, not one shared
+threshold transition across services.
+
+| Signal | Initial behavior |
+| --- | --- |
+| Workload freshness per source and service | OTEL logs/traces/metrics stale at 5 min, stopped at 15; mirrored traces/requests/container logs stale at 15, stopped at 45. No observation in discovery range: `no-data`, null age. |
+| Requests | Per source/service, raw 15-minute window, at least 40 requests: failed percentage >=5 or Kusto `percentile(DurationMs,95)` >=1000 ms. Approximate percentile of individual durations, never an average of bucket p95s. Below 40: `low-volume`, not a healthy decision. |
+| Logs | At least 10 severity >=17 events per source/service in 15 min. All severities unknown: `invalid-data`. |
+| Collector heartbeat | Stale at 3 min, stopped at 10; absent for the full 1-hour scan: `no-data`. Not proof of process death. |
+| Export pressure/loss | Peak queue occupancy >=80% per channel over 3 min; missing size/capacity is `no-data`. Send-failure counters first appear after traffic. A counter seen within the hour on an active process but missing for 5 min yields `no-data`. Positive send-failure, enqueue-failure or refusal increments over 5 min trigger independently, split by metric and process before summing. A reset starts a new baseline; send retries are not necessarily lost records. |
+
+`breach`, `stale`, `stopped`, `invalid-data` and `no-data` notify each poll
+while present. Missing requests yield null values rather than a zero error
+rate or latency. Freshness covers vanished pairs even when performance has
+no current rows. Measure fan-out and apply approved downstream incident
+deduplication keyed by source/service/signal; resolve after verified recovery.
+
+**Required independent watchdog:** a failed KQL query cannot emit its own
+failure row. Schedule this **read-only** command every five minutes outside
+Fabric and the monitored collectors, with an isolated Azure CLI managed
+identity session, `KUSTO_CLUSTER_URI` and a four-minute job timeout:
+
+```powershell
+python scripts\deploy-aiops-monitoring.py @target --watch
+```
+
+It executes the same four queries independently, rejects HTTP errors,
+incomplete Kusto v2 frames, unexpected schemas and absent status rows, prints
+`AIOPS_QUERY_ERROR` with the failing family and exits nonzero. A successful
+empty data window produces explicit status rows and `AIOPS_QUERY_OK`.
+Forward stdout and job status to a separate monitoring workspace, **not**
+through these exporters. For a scheduled Container Apps job, enable console
+and system logs and create an Azure Monitor scheduled log alert (5-minute
+frequency, 15-minute lookback, result count >0) to an independently tested
+operations action group. Example for [resource-specific console logs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/containerappconsolelogs):
+
+```kusto
+ContainerAppConsoleLogs
+| where TimeGenerated > ago(15m) and JobName startswith '<watchdog-job>'
+| summarize Failures=countif(Log startswith 'AIOPS_QUERY_ERROR'),
+    Completed=countif(Log startswith 'AIOPS_WATCH_OK')
+| where Failures > 0 or Completed == 0
+```
+
+Map the actual job/stream fields before enabling. Also alarm on failed job
+executions, Container Apps replica loss/restarts, AKS unavailable replicas,
+collector exporter errors and Fabric Monitoring Hub **Activator** query or
+action failures. The probe's identity can succeed while the rule owner's
+connection fails. Check capacity, owner credentials, external-table access,
+schema drift, throttling and ingestion errors; never substitute zero. In an
+isolated target test denied reads, a stopped scheduler, a stopped collector
+and a healthy empty table separately. Verify out-of-band receipt even during
+Fabric unavailability. Do not enable production until this routing is proven.
+
+## 6. Stage stopped rules, test delivery, then enable
+
+Supply comma-separated approved Teams user addresses and email addresses via
+private process settings `AIOPS_TEAMS`, `AIOPS_EMAIL`, `AIOPS_TEST_TEAMS` and
+`AIOPS_TEST_EMAIL`. The test destinations must not overlap either production
+list. Check group membership and forwarding manually. Never put these values
+in Vite, the repository, arguments or logs. Restrict access to Fabric
+definitions, which necessarily contain the recipients.
+
+1. `python scripts\deploy-aiops-monitoring.py @target --apply` probes queries
+   and creates or reconciles **stopped** rules. Review the database binding,
+   schedule, ownership, per-event fields and both actions for each family.
+   The [adapter](../scripts/monitoring-reflex.mjs) reuses the shared
+   [Activator builder](../apps/oncall/src/activator.ts) and emits
+   [ReflexEntities.json](https://learn.microsoft.com/en-us/rest/api/fabric/articles/item-management/definitions/reflex-definition)
+   with the [Fabric KQL database binding](https://github.com/microsoft/skills-for-fabric/blob/main/plugins/fabric-skills/skills/activator-authoring-cli/references/kql-source.md).
+   It never imports demo paging placeholders. Existing unmanaged items or
+   wrong database bindings are rejected. Keep these two items script-owned.
+2. **Sends test notifications only with explicit approval:**
+   `python scripts\deploy-aiops-monitoring.py @target --apply --test-delivery`.
+   A separate canary item prints a synthetic event due in ten minutes,
+   eligible in one advancing interval only and expiring 20 minutes after due.
+   No telemetry is written. Inspect run/action history, confirm actual receipt
+   in both test destinations and record UTC delivery times privately. An API
+   success or queued action is not a receipt.
+3. `python scripts\deploy-aiops-monitoring.py @target --apply --verify-delivery`
+   prompts without echo for the two independent codes from the messages and
+   stops the canary. This is operator-assisted verification, not a mailbox
+   API. Do not read codes from the definition. Missing, mismatched or expired
+   receipts block promotion. On failure use `--apply --stop-test` and check
+   tenant policy, permissions, throttling, quarantine and delivery history.
+4. **Production delivery gate:** after separate approval, run
+   `python scripts\deploy-aiops-monitoring.py @target --apply --enable`.
+   Re-enter both codes within one hour of the due time. Only the reviewed
+   stopped definition and matching production contacts can be started.
+   Check persisted `shouldRun`, next evaluation and action history in Fabric.
+   Test destinations validate the delivery mechanism, not production mailbox
+   routing. Do not send an unapproved production test.
+
+## 7. Cost and rollback
+
+Budget for continuous self-metrics even when manual jobs stop, managed
+streaming overhead, hot Delta indexes, mirror/Log Analytics retention,
+Activator evaluation and action quotas, external watchdog compute and log
+alerts. Four queries every five minutes plus the watchdog mean 2,304
+executions/day before app polling, detail/history, retries or canaries.
+Measure scan volume, especially 24-hour inventory and seven-day history;
+right-size before increasing service cardinality. Pausing capacity stops
+evaluation, not the Azure resources.
+
+Stop production with `--apply --disable` and the test with `--apply --stop-test`
+using the same target. Verify both stopped; if APIs fail, stop them in
+Activator and check for already queued actions. Revert the app to `otel`,
+restore prior collector revisions and prior function definitions in dependency
+order. Remove only dedicated items, inventory, acceleration and shortcuts after
+checking app and agent dependencies. Do not delete shared mirrors, workspaces
+or raw telemetry. Retain external monitoring until rollback is verified.

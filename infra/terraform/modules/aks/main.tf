@@ -1,19 +1,17 @@
 locals {
-  # The Helm chart refuses to install unless its release namespace and service
-  # account match this federated subject.
-  workload_namespace        = "otel-demo"
+  workload_namespace        = var.production == null ? "otel-demo" : "aiops"
   collector_service_account = "otel-collector"
 }
 
 resource "azurerm_kubernetes_cluster" "main" {
-  name                = "${var.environment}-aks-${var.project}"
-  resource_group_name = var.resource_group_name
-  location            = var.location
-  dns_prefix          = "${var.environment}-aks-${var.project}"
-  node_resource_group = "${var.resource_group_name}-aks-nodes"
-  kubernetes_version  = var.kubernetes_version
-  # Free control plane for a demo; use Standard for an uptime SLA.
-  sku_tier                          = "Free"
+  name                              = "${var.environment}-aks-${var.project}"
+  resource_group_name               = var.resource_group_name
+  location                          = var.location
+  dns_prefix                        = "${var.environment}-aks-${var.project}"
+  node_resource_group               = "${var.resource_group_name}-aks-nodes"
+  kubernetes_version                = var.kubernetes_version
+  sku_tier                          = var.production == null ? "Free" : "Standard"
+  private_cluster_enabled           = var.production == null ? false : var.production.private_cluster
   automatic_upgrade_channel         = "patch"
   node_os_upgrade_channel           = "NodeImage"
   oidc_issuer_enabled               = true
@@ -26,6 +24,7 @@ resource "azurerm_kubernetes_cluster" "main" {
     name                        = "system"
     vm_size                     = var.node_vm_size
     node_count                  = var.node_count
+    zones                       = var.production == null ? null : var.production.zones
     os_sku                      = "AzureLinux"
     os_disk_type                = var.node_os_disk_type
     os_disk_size_gb             = 64
@@ -39,6 +38,15 @@ resource "azurerm_kubernetes_cluster" "main" {
 
   identity {
     type = "SystemAssigned"
+  }
+
+  dynamic "oms_agent" {
+    for_each = var.production == null ? [] : [var.production]
+
+    content {
+      log_analytics_workspace_id      = oms_agent.value.workspace_id
+      msi_auth_for_monitoring_enabled = true
+    }
   }
 
   # One fixed node pool; node auto-provisioning stays off.

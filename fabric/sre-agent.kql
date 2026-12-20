@@ -1,0 +1,131 @@
+// Azure SRE Agent integration for RTI AIOps. Apply to the KQL database that holds the
+// AIops telemetry (database AIops in Eventhouse AIops by default). Apply AFTER
+// fabric/aiops-monitoring.kql: the functions below are built on its AiopsLogs and
+// AiopsRequests contract, so the agent sees OTEL, Application Insights and
+// Container Insights data identically, and creation fails early if the contract
+// is missing. Run through scripts/setup-sre-agent.py or one command at a time as
+// a database admin. Every command is idempotent.
+
+// Append-only investigation ledger. Each row is a full snapshot of one attempt; readers
+// take the newest revision of an attempt with arg_max(UpdatedAt, *) by InvestigationId, Attempt.
+// Column order is the contract of the Rayfin function and the app; do not reorder.
+.create-merge table SreAgentInvestigations (InvestigationId:string, Attempt:int, PageId:long, PageTriggeredAt:datetime, Service:string, RuleId:long, Signal:string, Level:string, WindowStart:datetime, WindowEnd:datetime, TraceIds:dynamic, ThreadId:string, Status:string, Detail:string, Trigger:string, RequestedBy:string, AgentHost:string, ContractVersion:string, Nonce:string, UpdatedAt:datetime)
+
+.alter-merge table SreAgentInvestigations policy retention softdelete = 90d
+
+.create-or-alter function with (folder='SreAgent', docstring='Latest revision of every investigation attempt.') SreAgentInvestigationsLatest() {
+    SreAgentInvestigations
+    | summarize arg_max(UpdatedAt, *) by InvestigationId, Attempt
+}
+
+// One row per investigation: the newest attempt that has a thread, otherwise the newest attempt.
+// The requester hash, nonce and agent host are left out so agents and reports never see them.
+.create-or-alter function with (folder='SreAgent', docstring='One row per investigation for the app and reports.') SreAgentInvestigationsEffective() {
+    SreAgentInvestigationsLatest()
+    | extend HasThread=isnotempty(ThreadId) and Status in ('Accepted', 'Running', 'Completed', 'Failed', 'Unrecognized')
+    | extend Rank=iff(HasThread, 1000000, 0) + Attempt
+    | summarize arg_max(Rank, *) by InvestigationId
+    | project-away Rank, HasThread, RequestedBy, Nonce, AgentHost
+}
+
+// Read-only tools for the SRE Agent connector and the Data Agent. Every function is time bounded and row
+// limited, never runs management commands, and truncates log bodies so one noisy line cannot flood a thread.
+.create-or-alter function with (folder='SreAgent', docstring='Which log and request sources reported recently. Absent data is not a healthy signal.') SreAgentFreshness(lookback:timespan = 15m) {
+    let expected = datatable(Signal:string, Source:string)['logs', 'OTELLogs', 'logs', 'AppTraces', 'logs', 'ContainerLogV2', 'requests', 'OTELTraces', 'requests', 'AppRequests'];
+    let seen = union
+        (AiopsLogs(lookback) | summarize Rows=count(), Latest=max(Timestamp) by Source | extend Signal='logs'),
+        (AiopsRequests(lookback) | summarize Rows=count(), Latest=max(Timestamp) by Source | extend Signal='requests');
+    expected
+    | join kind=fullouter seen on Signal, Source
+    | project Signal=coalesce(Signal, Signal1), Source=coalesce(Source, Source1), Rows=coalesce(Rows, long(0)), Latest, AgeMinutes=round(datetime_diff('second', now(), Latest) / 60.0, 1), State=iff(isnull(Latest), 'no-data', 'seen')
+    | order by Signal asc, Source asc
+}
+
+.create-or-alter function with (folder='SreAgent', docstring='Request volume, failures and P95 latency per service and source.') SreAgentServiceHealth(lookback:timespan = 15m) {
+    AiopsRequests(lookback)
+    | summarize Requests=count(), Failed=countif(Failed == true), Unknown=countif(isnull(Failed)), P95Ms=round(percentile(DurationMs, 95), 1) by Service, Source
+    | extend ErrorRatePct=iff(Requests > 0, round(100.0 * Failed / Requests, 2), real(null))
+    | order by ErrorRatePct desc, Requests desc
+    | take 50
+}
+
+.create-or-alter function with (folder='SreAgent', docstring='Services with the most failed requests and error logs.') SreAgentErrorHotspots(lookback:timespan = 15m) {
+    let failedRequests = AiopsRequests(lookback)
+        | where Failed == true
+        | summarize FailedRequests=count() by Service;
+    let errorLogs = AiopsLogs(lookback)
+        | where SeverityNumber >= 17
+        | summarize ErrorLogs=count() by Service;
+    failedRequests
+    | join kind=fullouter errorLogs on Service
+    | project Service=coalesce(Service, Service1), FailedRequests=coalesce(FailedRequests, long(0)), ErrorLogs=coalesce(ErrorLogs, long(0))
+    | order by FailedRequests desc, ErrorLogs desc
+    | take 20
+}
+
+.create-or-alter function with (folder='SreAgent', docstring='Slowest requests with trace IDs for drill-down.') SreAgentSlowestRequests(lookback:timespan = 15m, maxRows:int = 20) {
+    let limit = iff(maxRows > 100, 100, iff(maxRows < 1, 1, maxRows));
+    AiopsRequests(lookback)
+    | order by DurationMs desc
+    | take limit
+    | project Timestamp, Source, Service, DurationMs=round(DurationMs, 1), Failed, TraceID, SpanID
+}
+
+// Requests per five minutes for one service (or all services when empty) in an explicit window. A page hand-off
+// carries exactly these inputs: service, window start and window end.
+.create-or-alter function with (folder='SreAgent', docstring='Request, failure and latency trend for a service inside an explicit window.') SreAgentRequestWindow(serviceName:string, windowStart:datetime, windowEnd:datetime) {
+    let lookback = iff(now() - windowStart < 1m, 1m, iff(now() - windowStart > 7d, 7d, now() - windowStart));
+    AiopsRequests(lookback)
+    | where Timestamp between (windowStart .. windowEnd) and (isempty(serviceName) or Service == serviceName)
+    | summarize Requests=count(), Failed=countif(Failed == true), P95Ms=round(percentile(DurationMs, 95), 1) by Service, Bin=bin(Timestamp, 5m)
+    | extend ErrorRatePct=iff(Requests > 0, round(100.0 * Failed / Requests, 2), real(null))
+    | order by Bin asc, Service asc
+    | take 500
+}
+
+.create-or-alter function with (folder='SreAgent', docstring='Error logs for a service inside an explicit window. Bodies are truncated.') SreAgentLogWindow(serviceName:string, windowStart:datetime, windowEnd:datetime, minSeverity:int = 17) {
+    let lookback = iff(now() - windowStart < 1m, 1m, iff(now() - windowStart > 7d, 7d, now() - windowStart));
+    AiopsLogs(lookback)
+    | where Timestamp between (windowStart .. windowEnd) and SeverityNumber >= minSeverity and (isempty(serviceName) or Service == serviceName)
+    | project Timestamp, Source, Service, SeverityNumber, Body=substring(Body, 0, 400), TraceID, SpanID
+    | order by Timestamp desc
+    | take 100
+}
+
+.create-or-alter function with (folder='SreAgent', docstring='Requests and log lines that share one trace ID, oldest first.') SreAgentTrace(traceId:string, lookback:timespan = 24h) {
+    let id = traceId;
+    union
+        (AiopsRequests(lookback) | where TraceID =~ id | project Timestamp, Kind='request', Source, Service, SpanID, DurationMs=round(DurationMs, 1), Failed, Detail=''),
+        (AiopsLogs(lookback) | where TraceID =~ id | project Timestamp, Kind='log', Source, Service, SpanID, DurationMs=real(null), Failed=bool(null), Detail=substring(Body, 0, 400))
+    | order by Timestamp asc
+    | take 200
+}
+
+// Operations Agent playbooks discover alert fields from a real schema, so the incident entity is a stored
+// function whose OUTPUT COLUMNS are the alert fields. One row is one five-minute incident bin.
+.create-or-alter function with (folder='SreAgent', docstring='Five-minute incident bins. Output columns are the Operations Agent alert fields.') OpsAgentIncidentBins(lookback:timespan = 24h) {
+    let requests = AiopsRequests(lookback)
+        | summarize RequestCount=count(), FailedRequests=countif(Failed == true), P95Ms=round(percentile(DurationMs, 95), 1), AffectedServices=dcountif(Service, Failed == true), TopFailingServices=make_set_if(Service, Failed == true, 3) by IncidentBin=bin(Timestamp, 5m);
+    let logs = AiopsLogs(lookback)
+        | summarize ErrorLogs=countif(SeverityNumber >= 17) by IncidentBin=bin(Timestamp, 5m);
+    requests
+    | join kind=fullouter logs on IncidentBin
+    | project IncidentBin=coalesce(IncidentBin, IncidentBin1), RequestCount=coalesce(RequestCount, long(0)), FailedRequests=coalesce(FailedRequests, long(0)),
+        ErrorRatePct=iff(coalesce(RequestCount, long(0)) > 0, round(100.0 * coalesce(FailedRequests, long(0)) / RequestCount, 2), real(null)),
+        P95Ms, ErrorLogs=coalesce(ErrorLogs, long(0)), AffectedServices=coalesce(AffectedServices, long(0)), TopFailingServices
+    | order by IncidentBin asc
+}
+
+// Grants are separate, reviewed commands. Replace every placeholder; these are principal IDs, not secrets.
+// The scripts print them and never run them. Run each one as a database admin.
+//
+// Ledger writer (the Rayfin function's dedicated Entra application): append rows, and read for deduplication.
+// Database Viewer also exposes the telemetry tables to this application, so keep its secret only in Rayfin.
+//   .add table SreAgentInvestigations ingestors ('aadapp=<LEDGER_CLIENT_ID>;<TENANT_ID>') 'RTI AIOps ledger writer'
+//   .add database <DATABASE> viewers ('aadapp=<LEDGER_CLIENT_ID>;<TENANT_ID>') 'RTI AIOps ledger reader'
+//
+// Azure SRE Agent connector identity: read only.
+//   .add database <DATABASE> viewers ('aadapp=<AGENT_IDENTITY_CLIENT_ID>;<TENANT_ID>') 'Azure SRE Agent (read-only)'
+//
+// Operators who open the SRE page read the ledger as themselves with an ordinary database viewer grant.
+// Revoke with the matching .drop commands (see docs/sre-agent.md, Rollback).

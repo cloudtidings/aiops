@@ -10,10 +10,10 @@ output "collector_internal_endpoint" {
 
 output "demo_job_name" {
   description = "Manual synthetic telemetry job name."
-  value       = azurerm_container_app_job.synthetic.name
+  value       = var.production == null ? azurerm_container_app_job.synthetic[0].name : ""
 }
 
 output "platform_log_analytics_workspace_id" {
   description = "ARM ID of the platform diagnostics workspace."
-  value       = azurerm_log_analytics_workspace.platform.id
+  value       = azurerm_monitor_diagnostic_setting.platform.log_analytics_workspace_id
 }

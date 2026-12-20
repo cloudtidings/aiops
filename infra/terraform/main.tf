@@ -1,10 +1,11 @@
 locals {
+  production          = var.aiops != null
   resource_group_name = coalesce(var.resource_group_name, "${var.environment}-rg-${var.project}")
   tags = merge({
     Environment = var.environment
     Project     = var.project
     ManagedBy   = "Terraform"
-    Purpose     = "Observability demo"
+    Purpose     = local.production ? "RTI AIOps" : "Observability demo"
   }, var.tags)
 }
 
@@ -43,9 +44,10 @@ module "collector" {
   kusto_cluster_uri            = var.kusto_cluster_uri
   kusto_database               = var.kusto_database
   collector_image              = var.collector_image
-  collector_config             = file("${path.module}/../../collector/cloud.yaml")
+  collector_config             = local.production ? (var.deploy_collector ? file(var.aiops.collector_config_path) : "") : file("${path.module}/../../collector/cloud.yaml")
+  production                   = local.production ? { workspace_id = local.aiops_workspace_id } : null
   emitter_image                = var.emitter_image
-  emitter_source               = file("${path.module}/../../demo/emit.py")
+  emitter_source               = local.production ? "" : file("${path.module}/../../demo/emit.py")
 }
 
 module "aks" {
@@ -65,9 +67,14 @@ module "aks" {
   admin_principal_type  = var.aks_admin_principal_type
   authorized_ip_ranges  = var.aks_authorized_ip_ranges
   kubernetes_version    = var.aks_kubernetes_version
-  node_count            = var.aks_node_count
+  node_count            = local.production ? var.aiops.node_count : var.aks_node_count
   node_os_disk_type     = var.aks_node_os_disk_type
-  node_vm_size          = var.aks_node_vm_size
+  node_vm_size          = local.production ? var.aiops.node_vm_size : var.aks_node_vm_size
+  production = local.production ? {
+    workspace_id    = local.aiops_workspace_id
+    private_cluster = !var.aiops.allow_restricted_public_api
+    zones           = var.aiops.zones
+  } : null
 }
 
 module "event_hubs" {

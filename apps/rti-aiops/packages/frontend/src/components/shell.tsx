@@ -24,6 +24,9 @@ import { href, navigate, paths, type Route, type Section, sectionOf } from '../l
 import { useToast } from '../lib/toast';
 import { Avatar } from './ui';
 
+/** Display label only. Set VITE_FABRIC_WORKSPACE_NAME to match the deployed workspace. */
+const WORKSPACE_NAME = (import.meta.env.VITE_FABRIC_WORKSPACE_NAME as string | undefined)?.trim() || 'AIops Workspace';
+
 export const SECTIONS: { id: Section; label: string; to: string }[] = [
   { id: 'overview', label: 'Overview', to: paths.overview() },
   { id: 'pages', label: 'Pages', to: paths.pages() },
@@ -63,9 +66,9 @@ function Rail({ onNavigate }: { onNavigate?: () => void }) {
       <div className="rail__sep" aria-hidden />
       <ul>
         <li>
-          <span className="rail__item rail__item--static" title="Workspace fabric-rti-monitoring">
+          <span className="rail__item rail__item--static" title={`Workspace ${WORKSPACE_NAME}`}>
             <Folder size={20} aria-hidden strokeWidth={1.6} />
-            <span>fabric-rti…</span>
+            <span>{WORKSPACE_NAME.length > 11 ? `${WORKSPACE_NAME.slice(0, 10)}…` : WORKSPACE_NAME}</span>
           </span>
         </li>
         <li>
@@ -111,7 +114,7 @@ function TopBar({ onMenu, menuOpen }: { onMenu: () => void; menuOpen: boolean })
         </a>
         <nav className="topbar__crumbs" aria-label="Location">
           <span className="topbar__ws">
-            <Folder size={14} aria-hidden /> fabric-rti-monitoring
+            <Folder size={14} aria-hidden /> {WORKSPACE_NAME}
           </span>
           <span aria-hidden className="topbar__slash">
             /

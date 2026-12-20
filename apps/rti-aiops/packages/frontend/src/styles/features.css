@@ -1551,3 +1551,38 @@
   color: var(--brand);
   text-decoration: underline;
 }
+
+.sre-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sre-row .input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.sre-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-block: 12px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.sre-checks {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.sre-checks li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}

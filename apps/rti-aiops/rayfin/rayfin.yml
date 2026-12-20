@@ -34,3 +34,34 @@ services:
     buildCommand: npm run build
     auth:
       type: application
+# Names only. Set values with `rayfin secret set <NAME>` after the first `rayfin up`;
+# see docs/sre-agent.md. Never commit values.
+secrets:
+  - name: SRE_TENANT_ID
+    description: Entra tenant that issues the SRE Agent caller and ledger tokens.
+  - name: SRE_CALLER_CLIENT_ID
+    description: Client ID of the dedicated caller application that may only write threads on the SRE Agent.
+  - name: SRE_CALLER_CLIENT_SECRET
+    description: Client secret of the caller application.
+  - name: SRE_TRIGGER_URL
+    description: Review-mode HTTP trigger URL of the SRE Agent. Its host also selects the thread API.
+  - name: SRE_OPERATORS
+    description: Comma separated operator emails or @domain suffixes allowed to investigate.
+  - name: SRE_LEDGER_CLIENT_ID
+    description: Client ID of the application that appends to the SreAgentInvestigations ledger.
+  - name: SRE_LEDGER_CLIENT_SECRET
+    description: Client secret of the ledger application.
+  - name: AIOPS_KQL_QUERY_URI
+    description: Query URI of the AIops Eventhouse KQL database.
+  - name: AIOPS_KQL_DATABASE
+    description: Name of the KQL database that holds the telemetry and the ledger.
+  - name: SRE_TRIGGER_TOKEN_SCOPE
+    description: Optional trigger token scope, https://management.azure.com/.default or the SRE Agent application scope.
+  - name: SRE_THREAD_LINK_TEMPLATE
+    description: Optional portal thread link containing {threadId} once.
+  - name: SRE_MAX_INVESTIGATIONS_PER_HOUR
+    description: Optional investigation budget per hour, 1 to 200. Defaults to 20.
+  - name: AIOPS_DATA_AGENT_NAME
+    description: Optional Fabric Data Agent name used for the link. Defaults to aiops-dataagent.
+  - name: AIOPS_OPS_AGENT_NAME
+    description: Optional Fabric Operations Agent name used for the link. Defaults to aiops-opsagent.

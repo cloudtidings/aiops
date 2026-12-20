@@ -4,6 +4,13 @@ An alternative to the existing Bicep deployment, not a replacement or automatic
 migration. Follow the [Terraform deployment guide](../../docs/terraform-deployment.md)
 for backend setup, staged deployment, Fabric grants, and the synthetic job.
 
+For **production RTI AIOps** use the [dedicated runbook](../../docs/aiops-infrastructure.md)
+instead. The optional `aiops` object selects an existing group, shared Azure
+Monitor foundation, private Standard AKS and internal Container Apps without a
+demo job. Never switch a demo state to this profile. The collector module's
+`moved` blocks preserve existing demo workspace and job addresses when adding
+conditional creation.
+
 | Path | Responsibility |
 | --- | --- |
 | `main.tf` | Root orchestration and shared naming/tags. |
@@ -22,7 +29,8 @@ Default tags are `Environment`, `Project`, `ManagedBy`, and `Purpose`.
 The shared collector configuration and emitter are loaded from their existing
 repository files, not copied into this tree.
 
-All five billable feature flags default to false. The default application plan
+All five billable feature flags default to false and `aiops` defaults to null.
+The default application plan
 creates only a resource group and the collector identity. The separate backend
 bootstrap does create billable storage if explicitly applied.
 

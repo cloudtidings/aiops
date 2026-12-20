@@ -19,7 +19,7 @@ export type Route =
   | { name: 'ruleEdit'; id: number }
   | { name: 'analytics' }
   | { name: 'assistant' }
-  | { name: 'sreAgent' }
+  | { name: 'sreAgent'; id: string | null }
   | { name: 'settings' }
   | { name: 'notFound'; path: string };
 
@@ -69,7 +69,8 @@ export function parseHash(hash: string): ParsedRoute {
       case 'assistant':
         return { name: 'assistant' };
       case 'sre-agent':
-        return { name: 'sreAgent' };
+        if (id === undefined) return { name: 'sreAgent', id: null };
+        return /^[0-9a-f]{32}$/.test(id) && sub === undefined ? { name: 'sreAgent', id } : { name: 'notFound', path };
       case 'settings':
         return { name: 'settings' };
       default:
@@ -148,7 +149,7 @@ export const paths = {
   ruleEdit: (id: number) => `/rules/${id}/edit`,
   analytics: () => '/analytics',
   assistant: () => '/assistant',
-  sreAgent: () => '/sre-agent',
+  sreAgent: (investigationId?: string) => (investigationId ? `/sre-agent/${investigationId}` : '/sre-agent'),
   settings: () => '/settings',
 };
 

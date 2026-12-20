@@ -1,11 +1,11 @@
 output "aks_cluster_name" {
-  description = "AKS demo cluster name, or an empty string when disabled."
+  description = "AKS cluster name, or an empty string when disabled."
   value       = var.deploy_aks ? module.aks[0].cluster_name : ""
 }
 
 output "aks_helm_values" {
   description = "Non-secret Helm values for k8s/otel-demo. Write to a git-ignored *.local.yaml file; empty when AKS is disabled."
-  value = var.deploy_aks ? yamlencode({
+  value = var.deploy_aks && !local.production ? yamlencode({
     clusterName = module.aks[0].cluster_name
     kusto = {
       clusterUri = var.kusto_cluster_uri
@@ -82,7 +82,7 @@ output "grafana_resource_name" {
 
 output "platform_log_analytics_workspace_id" {
   description = "Platform diagnostics workspace ARM ID, or an empty string when disabled."
-  value       = var.deploy_collector ? module.collector[0].platform_log_analytics_workspace_id : ""
+  value       = local.production ? local.aiops_workspace_id : (var.deploy_collector ? module.collector[0].platform_log_analytics_workspace_id : "")
 }
 
 output "resource_group_id" {
@@ -91,7 +91,7 @@ output "resource_group_id" {
 }
 
 output "resource_group_name" {
-  description = "Resource group containing the Azure demonstration."
+  description = "Resource group containing the Azure infrastructure."
   value       = module.foundation.resource_group_name
 }
 

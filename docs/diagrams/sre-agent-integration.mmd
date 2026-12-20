@@ -2,99 +2,67 @@ flowchart LR
   subgraph legend["Legend"]
     direction TB
     lgExisting["Existing in this sample"]
-    lgDiscovery["Discovery · proposed"]
-    lgBasic["Basic · proposed"]
-    lgAdvanced["Advanced · proposed"]
+    lgStaged["Staged by setup-sre-agent.py · dry run first"]
+    lgPortal["Portal or role administrator gate"]
   end
 
   subgraph people["People"]
-    operator["On-call operator\nsre.azure.com chat · Teams"]
-    approver["Approver\nApproves one exact plan"]
+    operator["Operator\nRTI AIOps page · sre.azure.com"]
   end
 
-  subgraph azure["Azure Resources"]
-    collector["OpenTelemetry Collector\nContainer Apps · internal ingress"]
-    aks["Optional AKS · otel-demo\nServices + in-cluster collector"]
-    la["Log Analytics\nPlatform and collector diagnostics"]
-    grafana["Azure Managed Grafana\nMCP endpoint /api/azure-mcp"]
-    amalerts["Azure Monitor alert rules\nCollector restarts · exporter errors · AKS health"]
-    actionid["Action identity\nNarrow write scope · approval only"]
+  subgraph sources["Telemetry sources"]
+    otel["OpenTelemetry\nOTELLogs · OTELTraces"]
+    azmon["Azure Monitor\nAppTraces · AppRequests · ContainerLogV2"]
   end
 
-  subgraph fabric["Microsoft Fabric workspace"]
-    eh[("Eventhouse · Observability\nOTEL raw tables · 1m views · serving functions")]
-    activator["Activator rules\nRTI On-Call alerts"]
-    fabricmcp["Fabric Core MCP\nWorkspace and item reads"]
-    app["RTI AIOps Rayfin app\nSRE Agent page"]
-    fn["Rayfin Functions backend\nHand-off and status writer"]
-    invtable[("SreAgentInvestigations\nPage ↔ thread · status")]
+  subgraph fabric["Microsoft Fabric · AIops Workspace"]
+    eh[("Eventhouse and KQL database · AIops\nAiopsLogs · AiopsRequests contract")]
+    activator["Activator rules\nMonitoring pages"]
+    app["RTI AIOps app · rti-aiops-app\nPage detail · SRE Agent page"]
+    fn["Rayfin Functions · sreAgent\nOperator check · validation · one POST"]
+    secrets["Rayfin managed secrets\nCaller and ledger credentials"]
+    ledger[("SreAgentInvestigations\nAppend-only ledger · 90 days")]
+    tools["SreAgent functions\nBounded read-only KQL"]
+    dataagent["Data Agent · aiops-dataagent\nDraft bound to the KQL database"]
+    opsagent["Operations Agent · aiops-opsagent\nStopped · no actions · playbook in portal"]
   end
 
-  subgraph sre["Azure SRE Agent · *.azuresre.ai"]
-    agent["meta_agent\nRead-only by default · Review run mode"]
-    uami["Agent user-assigned identity\nReader on RG · database Viewer"]
-    builtin["Built-in tools\nAzure Monitor · Log Analytics · Resource Graph · AKS diagnostics"]
-    investigator["Custom agent otel-investigator\nSkill workflow + 7 Kusto tools"]
-    knowledge["Knowledge\notel-eventhouse-investigation · runbooks"]
-    incident["Incident platform · Azure Monitor\nResponse plans by severity"]
-    sched["Scheduled task\nTelemetry freshness · environment aks"]
-    trigger["HTTP trigger\nthreads/write on the agent"]
-    subgraph connectors["Connectors"]
-      kusto["eventhouse-otel\nAzure Data Explorer · Azure MCP Kusto"]
-      fabricsre["FabricSRE\nFabric Core MCP · read tools only"]
-      code["Code access\nThis GitHub repository · read"]
-      grafanamcp["grafana · fallback\nMCP Streamable HTTP · Viewer token"]
-      notify["Teams · Outlook\nNotifications"]
-    end
+  subgraph sre["Azure SRE Agent · sre-aiops · rg-aiops"]
+    trigger["HTTP trigger · Review mode\nOne thread per page"]
+    agent["Agent · read-only tools\nReview run mode"]
+    connector["Eventhouse connector\nDatabase Viewer only"]
+    builtin["Built-in Azure tools\nReader on the resource group"]
   end
 
-  collector -->|"OTLP export · ingestor identity"| eh
-  aks -->|"OTLP export"| eh
-  collector -.->|"Diagnostics"| la
-  grafana -->|"Grafana identity · Viewer"| eh
+  otel -->|"OTLP"| eh
+  azmon -->|"Mirror or exporter"| eh
   eh -->|"KQL rules"| activator
-
-  operator -->|"Ask"| agent
-  uami -.-> builtin
-  uami -.-> kusto
-  agent --> builtin
-  builtin -->|"Reader"| collector
-  builtin -->|"Reader"| la
-  builtin -->|"kubectl read"| aks
-  agent --> kusto
-  agent --> fabricsre
-  agent --> code
-  kusto -->|"Read-only KQL"| eh
-  fabricsre --> fabricmcp
-
-  agent --> investigator
-  knowledge -.->|"Instructions"| investigator
-  investigator --> kusto
-  investigator --> grafanamcp
-  grafanamcp --> grafana
-  amalerts -->|"Alerts"| incident
-  incident -->|"Start investigation"| agent
-  sched -->|"Every 15 min"| agent
-  agent -->|"Summaries"| notify
-  notify --> operator
-
   activator -->|"Page created"| app
-  app -->|"Investigate with SRE Agent"| fn
-  fn -->|"Page context · ARM caller via secret or Logic App"| trigger
-  trigger -->|"New thread"| agent
-  fn -->|"Thread ID · user's Fabric token"| invtable
-  invtable -->|"Read-only KQL · signed-in viewer"| app
-  app -.->|"Deep link to thread"| agent
-  agent -->|"Approval request"| approver
-  approver -->|"Approve once"| actionid
-  actionid -.->|"Approved change only"| aks
+  operator -->|"Investigate with SRE Agent"| app
+  app -->|"Validated page context · session token"| fn
+  secrets -.-> fn
+  fn -->|"ARM token · POST once"| trigger
+  trigger -->|"202 · threadId"| fn
+  fn -->|"Append status · ledger identity"| ledger
+  fn -->|"azuresre.dev token · GET thread"| agent
+  ledger -->|"Read-only KQL · signed-in viewer"| app
+  app -.->|"Deep link"| agent
+
+  trigger --> agent
+  agent --> connector
+  connector -->|"Read-only KQL"| tools
+  tools --> eh
+  agent --> builtin
+  dataagent --> tools
+  opsagent -->|"OpsAgentIncidentBins"| tools
+  operator -->|"Ask"| dataagent
+  agent -->|"Report · no changes"| operator
+  opsagent -.->|"Message destination · portal"| operator
 
   classDef existing fill:#e6f3f0,stroke:#117865,color:#0b3d33
-  classDef discovery fill:#eaf2fb,stroke:#0f6cbd,stroke-dasharray:5 4,color:#0f3a66
-  classDef basic fill:#f2ecfa,stroke:#7a4fb5,stroke-dasharray:5 4,color:#3b2163
-  classDef advanced fill:#fdf0e6,stroke:#ca5010,stroke-dasharray:5 4,color:#5c2406
+  classDef staged fill:#fdf0e6,stroke:#ca5010,color:#5c2406
+  classDef portal fill:#f2ecfa,stroke:#7a4fb5,stroke-dasharray:5 4,color:#3b2163
 
-  class lgExisting,collector,aks,la,grafana,eh,activator existing
-  class lgDiscovery,agent,uami,builtin,kusto,fabricsre,fabricmcp,code discovery
-  class lgBasic,investigator,knowledge,incident,sched,amalerts,grafanamcp,notify basic
-  class lgAdvanced,app,fn,invtable,trigger,actionid advanced
+  class lgExisting,otel,azmon,eh,activator,app existing
+  class lgStaged,fn,ledger,tools,dataagent,opsagent staged
+  class lgPortal,trigger,agent,connector,builtin,secrets portal

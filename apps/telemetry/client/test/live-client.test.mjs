@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
 import { readLiveConfig, telemetryTransport, validateTarget } from '../live-config.ts';
 import { createBrowserCommand, createBrowserQuery, parseKustoRows } from '../kusto-browser.ts';
 import { createHistoryCache, createRefreshGate, initialRefreshState, liveSuccess, refreshFailure } from '../refresh-state.ts';
@@ -7,6 +8,14 @@ import { createHistoryCache, createRefreshGate, initialRefreshState, liveSuccess
 const target = { uri: 'https://example.z1.kusto.fabric.microsoft.com', database: 'demo' };
 const bundle = { schemaVersion: 1, source: 'live', generatedAt: '2026-11-25T08:00:00Z' };
 const response = { Tables: [{ TableName: 'PrimaryResult', Columns: [{ ColumnName: 'count' }], Rows: [[2]] }] };
+
+test('combined sources require explicit opt-in on the actual live client target', () => {
+  const env = { VITE_ENTRA_CLIENT_ID: randomUUID(), VITE_ENTRA_TENANT_ID: randomUUID(),
+    VITE_KUSTO_CLUSTER_URI: target.uri, VITE_KUSTO_DATABASE: target.database };
+  assert.deepEqual(readLiveConfig(env).config.target, target);
+  assert.equal(readLiveConfig({ ...env, VITE_AIOPS_SOURCES: 'combined' }).config.target.sources, 'combined');
+  assert.ok(readLiveConfig({ ...env, VITE_AIOPS_SOURCES: 'typo' }).error);
+});
 
 test('only HTTPS Fabric cluster origins can receive tokens', () => {
   assert.deepEqual(validateTarget(`${target.uri}/`, ' demo '), target);
@@ -39,6 +48,11 @@ test('403 and HTTP-200 partial failures never produce a live bundle', async () =
   await assert.rejects(createBrowserQuery(async () => 'test-only', async () => new Response(null, { status: 403 }))('print 1', target), /viewer access/);
   assert.throws(() => parseKustoRows({ ...response, Exceptions: [{}] }), /incomplete/);
   assert.throws(() => parseKustoRows({ Tables: [...response.Tables, { TableName: 'QueryStatus', Columns: [{ ColumnName: 'Severity' }], Rows: [[2]] }] }), /partial/);
+  assert.throws(() => parseKustoRows({ Tables: [...response.Tables, { TableName: 'Table_1',
+    Columns: [{ ColumnName: 'Severity' }, { ColumnName: 'StatusCode' }], Rows: [[1, 1]] }] }), /partial/);
+  assert.throws(() => parseKustoRows({ Tables: [{ ...response.Tables[0], Rows: [[]] }] }), /incomplete/);
+  assert.throws(() => parseKustoRows({ Tables: [...response.Tables, { TableName: 'QueryCompletionInformation',
+    Columns: [{ ColumnName: 'StatusCode' }], Rows: [[1]] }] }), /did not complete/);
 });
 
 test('roster commands use the management endpoint and surface failed writes without retries', async () => {

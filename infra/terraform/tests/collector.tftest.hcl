@@ -45,6 +45,53 @@ run "internal_managed_identity_runtime" {
     source = "./modules/collector"
   }
 
+  run "production_without_synthetic_job_or_duplicate_workspace" {
+    command = plan
+
+    module {
+      source = "./modules/collector"
+    }
+
+    variables {
+      production = {
+        workspace_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-aiops/providers/Microsoft.OperationalInsights/workspaces/aiops-workspace"
+      }
+      collector_config = yamlencode({
+        receivers  = { otlp = { protocols = { http = { endpoint = "0.0.0.0:4318" } } } }
+        extensions = { health_check = { endpoint = "0.0.0.0:13133" } }
+      })
+    }
+
+    assert {
+      condition = (
+        length(azurerm_container_app_job.synthetic) == 0 &&
+        length(azurerm_log_analytics_workspace.platform) == 0 &&
+        output.demo_job_name == "" &&
+        output.platform_log_analytics_workspace_id == var.production.workspace_id &&
+        !azurerm_container_app.collector.ingress[0].external_enabled &&
+        !azurerm_container_app.collector.ingress[0].allow_insecure_connections &&
+        azurerm_container_app.collector.template[0].min_replicas == 2
+      )
+      error_message = "Production must use the shared workspace and only internal HTTPS, without a synthetic job."
+    }
+  }
+
+  run "reject_demo_filter_in_production" {
+    command = plan
+
+    module {
+      source = "./modules/collector"
+    }
+
+    variables {
+      production = {
+        workspace_id = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-aiops/providers/Microsoft.OperationalInsights/workspaces/aiops-workspace"
+      }
+    }
+
+    expect_failures = [azurerm_container_app.collector]
+  }
+
   assert {
     condition = (
       !azurerm_container_app.collector.ingress[0].external_enabled &&
@@ -69,15 +116,15 @@ run "internal_managed_identity_runtime" {
 
   assert {
     condition = (
-      azurerm_container_app_job.synthetic.template[0].container[0].command == tolist(["python3", "-c", var.emitter_source]) &&
-      azurerm_container_app_job.synthetic.template[0].container[0].args == tolist([
+      azurerm_container_app_job.synthetic[0].template[0].container[0].command == tolist(["python3", "-c", var.emitter_source]) &&
+      azurerm_container_app_job.synthetic[0].template[0].container[0].args == tolist([
         "--endpoint", "https://${azurerm_container_app.collector.ingress[0].fqdn}",
         "--count", "60", "--interval", "1",
       ]) &&
-      length(azurerm_container_app_job.synthetic.manual_trigger_config) == 1 &&
-      length(azurerm_container_app_job.synthetic.schedule_trigger_config) == 0 &&
-      length(azurerm_container_app_job.synthetic.event_trigger_config) == 0 &&
-      azurerm_container_app_job.synthetic.replica_retry_limit == 0
+      length(azurerm_container_app_job.synthetic[0].manual_trigger_config) == 1 &&
+      length(azurerm_container_app_job.synthetic[0].schedule_trigger_config) == 0 &&
+      length(azurerm_container_app_job.synthetic[0].event_trigger_config) == 0 &&
+      azurerm_container_app_job.synthetic[0].replica_retry_limit == 0
     )
     error_message = "The job must use the shared emitter against the stable internal endpoint, run manually, and remain bounded without retries."
   }
@@ -86,8 +133,8 @@ run "internal_managed_identity_runtime" {
     condition = (
       azurerm_container_app_environment.main.logs_destination == "azure-monitor" &&
       azurerm_monitor_diagnostic_setting.platform.target_resource_id == azurerm_container_app_environment.main.id &&
-      azurerm_monitor_diagnostic_setting.platform.log_analytics_workspace_id == azurerm_log_analytics_workspace.platform.id &&
-      !azurerm_log_analytics_workspace.platform.local_authentication_enabled
+      azurerm_monitor_diagnostic_setting.platform.log_analytics_workspace_id == azurerm_log_analytics_workspace.platform[0].id &&
+      !azurerm_log_analytics_workspace.platform[0].local_authentication_enabled
     )
     error_message = "Platform logs must use Azure Monitor diagnostics without a shared-key Log Analytics connection."
   }

@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
     "build": "tsc --noEmit && vite build",
     "build:fabric": "tsc --noEmit && vite build",
     "preview": "vite preview --port 5184 --strictPort"

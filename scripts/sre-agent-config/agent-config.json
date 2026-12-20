@@ -1,0 +1,80 @@
+{
+  "promptVersion": "v1",
+  "fewShots": [
+    {
+      "question": "Which services have the highest error rate in the last 15 minutes?",
+      "query": "SreAgentServiceHealth(15m)"
+    },
+    {
+      "question": "Is telemetry still arriving from every source?",
+      "query": "SreAgentFreshness(15m)"
+    },
+    {
+      "question": "Which services have the most failed requests and error logs in the last hour?",
+      "query": "SreAgentErrorHotspots(1h)"
+    },
+    {
+      "question": "What are the slowest requests in the last 30 minutes?",
+      "query": "SreAgentSlowestRequests(30m, 20)"
+    },
+    {
+      "question": "Show request failures for the checkout service between two times.",
+      "query": "SreAgentRequestWindow('checkout', datetime(2026-01-01T10:00:00Z), datetime(2026-01-01T10:30:00Z))"
+    },
+    {
+      "question": "What happened in trace 0123456789abcdef0123456789abcdef?",
+      "query": "SreAgentTrace('0123456789abcdef0123456789abcdef', 24h)"
+    },
+    {
+      "question": "Which SRE Agent investigations were started today and how did they end?",
+      "query": "SreAgentInvestigationsEffective() | where UpdatedAt > ago(1d) | project UpdatedAt, PageId, Service, Signal, Level, Status, Detail | order by UpdatedAt desc | take 50"
+    }
+  ],
+  "dataAgentElements": {
+    "functions": [
+      "AiopsLogs",
+      "AiopsRequests",
+      "SreAgentFreshness",
+      "SreAgentServiceHealth",
+      "SreAgentErrorHotspots",
+      "SreAgentSlowestRequests",
+      "SreAgentRequestWindow",
+      "SreAgentLogWindow",
+      "SreAgentTrace",
+      "SreAgentInvestigationsEffective"
+    ],
+    "tables": []
+  },
+  "kustoTools": [
+    {
+      "name": "AiopsFreshness",
+      "description": "Which log and request sources reported recently. Missing data is not healthy.",
+      "query": "SreAgentFreshness(15m)"
+    },
+    {
+      "name": "AiopsServiceHealth",
+      "description": "Requests, failures and P95 latency per service and source.",
+      "query": "SreAgentServiceHealth({lookback})"
+    },
+    {
+      "name": "AiopsErrorHotspots",
+      "description": "Services with the most failed requests and error logs.",
+      "query": "SreAgentErrorHotspots({lookback})"
+    },
+    {
+      "name": "AiopsRequestWindow",
+      "description": "Request, failure and latency trend for one service in an explicit window.",
+      "query": "SreAgentRequestWindow('{service}', datetime({windowStart}), datetime({windowEnd}))"
+    },
+    {
+      "name": "AiopsLogWindow",
+      "description": "Truncated error logs for one service in an explicit window.",
+      "query": "SreAgentLogWindow('{service}', datetime({windowStart}), datetime({windowEnd}))"
+    },
+    {
+      "name": "AiopsTrace",
+      "description": "Requests and logs that share one trace id.",
+      "query": "SreAgentTrace('{traceId}', 24h)"
+    }
+  ]
+}

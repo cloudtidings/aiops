@@ -254,7 +254,7 @@ export function buildHistory(rows, { bucketMinutes, from }) {
     .map((row) => ({
       t: iso(Date.parse(row.t)),
       service: row.service,
-      ...(row.sources ? { sources: row.sources } : {}),
+      ...(row.sources ? { sources: typeof row.sources === 'string' ? JSON.parse(row.sources) : row.sources } : {}),
       requests: Number(row.requests) || 0,
       errors: Number(row.errors) || 0,
       avgMs: round(Number(row.avgMs)),

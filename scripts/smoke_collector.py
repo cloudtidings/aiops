@@ -95,6 +95,18 @@ def run(config_path, extra_env, marker):
                 raise RuntimeError('Collector did not become healthy')
             time.sleep(0.5)
 
+        deadline = time.monotonic() + 20
+        idle = ['otelcol_process_uptime', 'otelcol_exporter_queue_size', 'otelcol_exporter_queue_capacity',
+                'data_type: Str(traces)', 'service.instance.id: Str(',
+                'aiops.collector: Str(' + ('aks' if marker else 'container-apps') + ')']
+        while True:
+            logs = read_logs()
+            if all(item in logs for item in idle):
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError(f'Missing idle collector evidence: {[item for item in idle if item not in logs]}')
+            time.sleep(0.5)
+
         forbidden = 'REMOVE_ME_FROM_TELEMETRY'
         payloads = emit.make_payloads(4)
         for signal, payload in payloads.items():
@@ -128,9 +140,8 @@ def run(config_path, extra_env, marker):
         while True:
             logs = read_logs()
             expected = ['Synthetic request completed', 'demo.request', 'demo.request.duration',
-                        'otelcol_process_uptime', 'otelcol_exporter_queue_size', 'otelcol_exporter_queue_capacity',
-                        'data_type: Str(traces)', 'service.instance.id: Str(', 'otelcol_exporter_send_failed_spans',
-                        'aiops.collector: Str(' + ('aks' if marker else 'container-apps') + ')',
+                        *(f'otelcol_exporter_send_failed_{suffix}' for suffix in ('spans', 'metric_points', 'log_records')),
+                        'otelcol_receiver_refused_spans',
                         'demo.inventory', 'demo.shipping', 'demo.notifications', *filter(None, [marker])]
             if all(item in logs for item in expected):
                 break

@@ -15,6 +15,7 @@ import {
 import { dateTime, duration, formatMonitorValue, inMinutes, stepResponders, type Lookup, type OnCallModel, type Page } from '@oncall';
 import { CommentDialog, IncidentDialog, ReassignDialog, SnoozeDialog } from '../components/dialogs';
 import { KeyValue, Timeline } from '../components/oncall';
+import { PageSreProvider, SreCommand, SreInvestigationCard } from '../components/sre';
 import { targetSummary } from '../components/flow';
 import {
   AvatarStack,
@@ -251,7 +252,7 @@ export function PageDetail({ id }: { id: number }) {
   };
 
   return (
-    <>
+    <PageSreProvider page={page}>
       <Crumbs items={[{ label: 'Pages', to: paths.pages() }, { label: `#${page.id}` }]} />
       <ViewHeader
         eyebrow={`Activator alert #${page.id}`}
@@ -278,6 +279,8 @@ export function PageDetail({ id }: { id: number }) {
         <Command icon={BellOff} label="Snooze" onClick={() => setDialog('snooze')} disabled={page.status !== 'triggered'} title={page.status === 'triggered' ? undefined : 'Only triggered pages can be snoozed'} />
         <Command icon={Siren} label="Declare incident" onClick={() => setDialog('incident')} disabled={Boolean(page.incidentId)} />
         <Command icon={MessageSquareText} label="Comment" onClick={() => setDialog('comment')} />
+        <CommandDivider />
+        <SreCommand />
       </CommandBar>
 
       {page.description && <p className="lede">{page.description}</p>}
@@ -302,6 +305,8 @@ export function PageDetail({ id }: { id: number }) {
               </div>
             )}
           </section>
+
+          <SreInvestigationCard />
 
           <Card title="Timeline" icon={ListOrdered} subtitle="Activator, Power Automate and responder actions, from OnCallPageEvents" flush>
             <Timeline page={page} />
@@ -338,6 +343,6 @@ export function PageDetail({ id }: { id: number }) {
       {dialog === 'snooze' && <SnoozeDialog page={page} onClose={() => setDialog(null)} />}
       {dialog === 'incident' && <IncidentDialog page={page} onClose={() => setDialog(null)} />}
       {dialog === 'comment' && <CommentDialog page={page} onClose={() => setDialog(null)} />}
-    </>
+    </PageSreProvider>
   );
 }

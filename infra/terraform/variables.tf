@@ -1,6 +1,6 @@
 variable "aks_admin_principal_id" {
   type        = string
-  description = "Entra object ID receiving AKS RBAC Cluster Admin and Cluster User on the demo cluster. Required with deploy_aks."
+  description = "Entra object ID receiving AKS RBAC Cluster Admin and Cluster User on this cluster. Required with deploy_aks."
   default     = ""
 
   validation {
@@ -25,7 +25,7 @@ variable "aks_admin_principal_type" {
 
 variable "aks_authorized_ip_ranges" {
   type        = list(string)
-  description = "Optional CIDR ranges allowed to reach the AKS API server. Empty keeps a public, Entra-authenticated endpoint."
+  description = "CIDRs for the public AKS API server. Empty means public in the demo, private in the AIOps profile."
   default     = []
 
   validation {
@@ -82,13 +82,13 @@ variable "create_resource_group" {
 
 variable "deploy_aks" {
   type        = bool
-  description = "Opt in to a billable AKS cluster whose Helm-deployed demo apps send continuous telemetry, after Fabric bootstrap and ingestion grants."
+  description = "Opt in to a billable AKS cluster after Fabric bootstrap and ingestion grants. Workloads are deployed separately."
   default     = false
 }
 
 variable "deploy_collector" {
   type        = bool
-  description = "Opt in to the billable collector runtime and manual job after Fabric bootstrap and ingestion grants."
+  description = "Opt in to the billable collector runtime after Fabric bootstrap and ingestion grants. Only the demo includes a manual job."
   default     = false
 }
 

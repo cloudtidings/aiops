@@ -70,6 +70,7 @@ export class AlertService {
     private readonly token: string,
     private readonly fetcher: typeof fetch = fetch,
     private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    private readonly databaseName?: string,
   ) {
     assert(GUID.test(workspaceId) && GUID.test(appId), 'Invalid app coordinates.');
     this.root = `/workspaces/${workspaceId}/items`;
@@ -170,8 +171,9 @@ export class AlertService {
   async handle(request: AlertRequest): Promise<AlertResponse> {
     assert(request && ['list', 'save', 'delete'].includes(request.operation), 'Choose a supported alert operation.');
     const databases = await this.items('KQLDatabase');
-    const database = databases.find((item) => item.displayName === 'observability');
-    assert(database, 'The observability KQL database was not found in this app workspace.');
+    // Without a configured name, a single database is unambiguous. Never guess among several.
+    const database = this.databaseName ? databases.find((item) => item.displayName === this.databaseName) : databases.length === 1 ? databases[0] : undefined;
+    assert(database, this.databaseName ? 'The configured KQL database was not found in this app workspace.' : 'Set the AIOPS_KQL_DATABASE secret; this workspace does not contain exactly one KQL database.');
     const result = { workspaceId: this.workspaceId, databaseItemId: database.id };
     if (request.operation === 'list') {
       const items = (await this.items('Reflex')).filter((item) => item.description?.startsWith(this.owner));

@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Offline by default. Install KQL, reconcile stopped Reflex rules, or run one read-only probe."""
+
+import argparse
+import base64
+import copy
+import getpass
+import http.client
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location('bootstrap', ROOT / 'scripts/bootstrap-fabric.py')
+bootstrap = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(bootstrap)
+Error = bootstrap.FabricError
+PART = 'ReflexEntities.json'
+OWNER = 'Managed by RTI AIOps monitoring: '
+GROUPS = ('AiopsFreshness', 'AiopsPerformance', 'AiopsLogErrors', 'AiopsCollector')
+PARAMS = 'declare query_parameters(startTime:datetime, endTime:datetime);\n'
+
+
+def source_query(name):
+    return PARAMS + f"""{name}(endTime - 1ms)
+| where Timestamp >= startTime and Timestamp < endTime
+| project Timestamp, Source, Service, Signal, State, Value,
+    Notify=iff(State in ('breach','stale','stopped','invalid-data','no-data'), 1, 0)"""
+
+
+def contacts(test=False):
+    prefix = 'AIOPS_TEST_' if test else 'AIOPS_'
+    result = {}
+    for channel in ('teams', 'email'):
+        key = prefix + channel.upper()
+        values = sorted(set(v.strip().lower() for v in os.environ.get(key, '').split(',')))
+        if any(not re.fullmatch(r'[^@\s,;<>]+@[\w.-]+\.[a-z]{2,}', v)
+               or v.endswith(('.invalid', '.example', '.test')) for v in values):
+            raise Error(f'Supply approved, comma-separated addresses in {key}.')
+        result[channel] = values
+    return result
+
+
+def isolated_contacts():
+    prod, test = contacts(), contacts(True)
+    if set(prod['teams'] + prod['email']).intersection(test['teams'] + test['email']):
+        raise Error('Test recipients must be isolated from all production recipients.')
+    return test
+
+
+def render(target, destinations, start=False, canary=False):
+    now = int(time.time() * 1000)
+    groups = [{'name': name, 'query': source_query(name)} for name in GROUPS]
+    challenges = None
+    if canary:
+        # Only one advancing source interval can contain this future instant.
+        due = now + 600_000
+        groups = [{'name': 'Delivery canary', 'query': PARAMS +
+                   f'print Timestamp=unixtime_milliseconds_todatetime({due}), Notify=1\n'
+                   '| where Timestamp >= startTime and Timestamp < endTime and now() < Timestamp + 20m'}]
+        challenges = {key: secrets.token_hex(8) for key in ('teams', 'email')}
+    data = dict(target=target, contacts=destinations, groups=groups, start=start, now=now, challenges=challenges)
+    result = subprocess.run(['node', str(ROOT / 'scripts/monitoring-reflex.mjs')],
+                            input=json.dumps(data), text=True, capture_output=True, timeout=30)
+    if result.returncode:
+        raise Error('Reflex rendering failed. Use Node 24+ and the shared on-call exporter.')
+    return json.loads(result.stdout)
+
+
+def resolve(client, args):
+    def lookup(path, name):
+        item = bootstrap.unique_named(client.list_all(path), name)
+        if not item:
+            raise Error(f'Missing or inaccessible target: {name}.')
+        return item['id']
+
+    workspace = lookup('/workspaces', args.workspace)
+    base = '/workspaces/' + workspace
+    eventhouse = lookup(base + '/eventhouses', args.eventhouse)
+    database = lookup(base + '/kqlDatabases', args.database)
+    _, _, item = client.request('GET', base + '/kqlDatabases/' + database)
+    properties = item['properties']
+    if properties.get('parentEventhouseItemId') != eventhouse:
+        raise Error('KQL database is not a child of the selected Eventhouse.')
+    uri = properties['queryServiceUri']
+    bootstrap.kusto_management_url(uri)
+    return {'workspaceId': workspace, 'databaseItemId': database}, uri
+
+
+def check_frames(frames):
+    if not isinstance(frames, list) or not frames:
+        raise Error('Missing query response.')
+    completion = frames[-1]
+    if (frames[0].get('FrameType') != 'DataSetHeader' or completion.get('FrameType') != 'DataSetCompletion'
+            or completion.get('HasErrors') is not False
+            or completion.get('Cancelled') or any(f.get('OneApiErrors') or f.get('error') for f in frames)):
+        raise Error('Incomplete, cancelled or failed query.')
+    primary = [f for f in frames if f.get('TableKind') == 'PrimaryResult']
+    names = ['Timestamp', 'Source', 'Service', 'Signal', 'State', 'Value', 'Notify']
+    if len(primary) != 1 or [c['ColumnName'] for c in primary[0]['Columns']] != names:
+        raise Error('Unexpected monitoring result schema.')
+    rows = primary[0]['Rows']
+    if not rows or any(len(row) != len(names) or not all(row[:5]) or row[6] not in (0, 1)
+                       or (row[5] is None and row[4] not in ('invalid-data', 'no-data'))
+                       or row[4] not in ('no-data', 'invalid-data', 'breach', 'stale', 'stopped', 'ok', 'low-volume')
+                       for row in rows):
+        raise Error('Missing or malformed monitoring status rows.')
+    return rows
+
+
+def probe(client, uri, database, name):
+    url = bootstrap.kusto_management_url(uri).removesuffix('/v1/rest/mgmt') + '/v2/rest/query'
+    csl = source_query(name).replace(PARAMS, 'let endTime=now()-2m; let startTime=endTime-5m;\n')
+    body = {'db': database, 'csl': csl, 'properties': {'Options': {
+        'request_readonly': True, 'servertimeout': '00:00:40', 'results_progressive_enabled': False}}}
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), headers={
+        'Authorization': 'Bearer ' + client.kusto_token_provider(), 'Content-Type': 'application/json'})
+    with client.opener.open(request, timeout=50) as response:
+        return check_frames(json.load(response))
+
+
+def watch(client, uri, database):
+    failures = []
+    for name in GROUPS:
+        try:
+            rows = probe(client, uri, database, name)
+        except (Error, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError) as exc:
+            failures.append(name)
+            reason = f'HTTP {exc.code}' if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__
+            print(f'AIOPS_QUERY_ERROR {name} {reason}: check identity, capacity, schema and shortcuts.', flush=True)
+        else:
+            print(f'AIOPS_QUERY_OK {name} rows={len(rows)} no-data={sum(r[4] == "no-data" for r in rows)}', flush=True)
+    if failures:
+        raise Error('Unverified monitoring queries: ' + ', '.join(failures))
+    print('AIOPS_WATCH_OK', flush=True)
+
+
+def read_entities(client, path):
+    result = client.mutate('POST', path + '/getDefinition', None, result=True)
+    parts = [p for p in result['definition']['parts'] if p['path'] == PART]
+    if len(parts) != 1 or parts[0]['payloadType'] != 'InlineBase64':
+        raise Error('Missing Reflex definition.')
+    return json.loads(base64.b64decode(parts[0]['payload'], validate=True))
+
+
+def canonical(entities):
+    result = sorted(copy.deepcopy(entities), key=lambda e: e['uniqueIdentifier'])
+    for entity in result:
+        payload = entity['payload']
+        for parameter in payload.get('queryParameters', []):
+            if parameter['type'] in ('DURATION_START', 'DURATION_END'):
+                parameter.pop('value', None)
+        definition = payload.get('definition', {})
+        if 'instance' in definition:
+            definition['instance'] = json.loads(definition['instance'])
+    return result
+
+
+def rules(entities):
+    return [e['payload']['definition'] for e in entities if e['payload'].get('definition', {}).get('type') == 'Rule']
+
+
+def verify_receipts(entities, target, destinations):
+    sources = [e['payload'] for e in entities if e['type'] == 'kqlSource-v1']
+    if len(sources) != 1 or sources[0]['eventhouseItem']['itemId'] != target['databaseItemId']:
+        raise Error('Wrong canary database.')
+    due = re.search(r'unixtime_milliseconds_todatetime\((\d+)\)', sources[0]['query']['queryString'])
+    if not due or not 0 <= time.time()*1000 - int(due[1]) < 3_600_000:
+        raise Error('Canary not due or older than one hour. Run a fresh delivery test.')
+    tokens = {}
+    for rule in rules(entities):
+        steps = json.loads(rule['instance'])['steps']
+        action = next(s for s in steps if s['name'] == 'ActStep')['rows'][0]
+        channel, key = {'TeamsMessage': ('teams', 'recipients'), 'EmailMessage': ('email', 'sentTo')}[action['kind']]
+        args = {a['name']: a for a in action['arguments']}
+        if [v['value'] for v in args[key]['values']] != destinations[channel]:
+            raise Error('Test contacts have changed. Run a new delivery test.')
+        tokens[channel] = args['optionalMessage']['values'][0]['value'].split('Receipt: ')[-1]
+    if set(tokens) != {'teams', 'email'} or not all(re.fullmatch('[a-f0-9]{16}', v) for v in tokens.values()):
+        raise Error('Missing canary receipt challenges.')
+    for channel, expected in tokens.items():
+        if not secrets.compare_digest(getpass.getpass(f'Code received via test {channel}: ').strip(), expected):
+            raise Error(f'Unverified {channel} receipt. Production rules unchanged.')
+
+
+def reconcile(client, target, app, desired=None, *, canary=False, stop=False, verify=False):
+    base = '/workspaces/' + target['workspaceId'] + '/items'
+    suffix = 'delivery canary' if canary else 'monitoring'
+    name = f'{app} - {suffix}'
+    owner = OWNER + name
+    item = bootstrap.unique_named(client.list_all(base), name, case_sensitive=False)
+    if item and (item['type'] != 'Reflex' or item.get('description') != owner):
+        raise Error('Same-name unmanaged item. Refusing to overwrite it.')
+    enabling = not canary and desired and any(r['settings']['shouldRun'] for r in rules(desired))
+    if not item and enabling:
+        raise Error('Stage and review stopped rules before enabling.')
+    if not item and (stop or verify):
+        raise Error(f'No managed {suffix} item to inspect.')
+    if item:
+        path = base + '/' + item['id']
+        current = read_entities(client, path)
+        sources = [e['payload']['eventhouseItem'] for e in current if e['type'] == 'kqlSource-v1']
+        if not sources or not rules(current) or any(s['itemId'] != target['databaseItemId']
+                                                   or s['workspaceId'] != target['workspaceId'] for s in sources):
+            raise Error('Unexpected managed definition or target. Inspect the item.')
+        if verify:
+            verify_receipts(current, target, isolated_contacts())
+        if stop or verify:
+            desired = copy.deepcopy(current)
+            for rule in rules(desired):
+                rule['settings']['shouldRun'] = False
+        elif canary and any(r['settings']['shouldRun'] for r in rules(current)):
+            raise Error('Canary already armed. Verify or stop it before rearming.')
+        elif not any(r['settings']['shouldRun'] for r in rules(desired)) and any(
+                r['settings']['shouldRun'] for r in rules(current)):
+            raise Error('Disable running rules explicitly before staging changes.')
+        if canonical(current) == canonical(desired):
+            print(f'{suffix}: unchanged.')
+            return
+        if enabling:
+            staged = copy.deepcopy(desired)
+            for rule in rules(staged):
+                rule['settings']['shouldRun'] = False
+            if canonical(current) != canonical(staged):
+                raise Error('Stage and review the exact stopped definition and contacts before enabling.')
+    definition = {'definition': {'parts': [bootstrap.definition_part(PART, json.dumps(desired))]}}
+    if item:
+        client.mutate('POST', path + '/updateDefinition', definition)
+    else:
+        item = client.mutate('POST', base, dict(definition, type='Reflex', displayName=name, description=owner), result=True)
+        path = base + '/' + item['id']
+    if canonical(read_entities(client, path)) != canonical(desired):
+        raise Error('Persisted definition differs. Inspect and stop unexpected running rules immediately.')
+    print(f'{suffix}: verified persisted definition; running={any(r["settings"]["shouldRun"] for r in rules(desired))}.')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--workspace', default='AIops Workspace')
+    parser.add_argument('--eventhouse', default='AIops')
+    parser.add_argument('--database', default='AIops')
+    parser.add_argument('--app', default='rti-aiops-app')
+    parser.add_argument('--apply', action='store_true')
+    actions = parser.add_mutually_exclusive_group()
+    for action in ('install-kql', 'enable', 'disable', 'test-delivery', 'verify-delivery', 'stop-test', 'watch'):
+        actions.add_argument('--' + action, action='store_true')
+    args = parser.parse_args(argv)
+    commands = bootstrap.split_schema_commands((ROOT / 'fabric/aiops-monitoring.kql').read_text())
+    if args.watch and args.apply:
+        parser.error('--watch is read-only; omit --apply')
+    if not args.apply and not args.watch:
+        target = {'workspaceId': str(uuid.uuid4()), 'databaseItemId': str(uuid.uuid4())}
+        entities = render(target, {'email': ['dry-run@example.invalid'], 'teams': ['dry-run@example.invalid']},
+                          canary=args.test_delivery)
+        print(f'DRY RUN (offline): {args.workspace} / {args.eventhouse} / {args.database} / {args.app}')
+        print(f'{len(commands)} KQL commands; {len(rules(entities))} stopped rules. No writes or deliveries.')
+        return
+    client = bootstrap.FabricClient(request_headers={'x-ms-fabric-skill': 'azmon-mirroredcatalogs-operations-cli'})
+    if args.watch:
+        watch(client, os.environ.get('KUSTO_CLUSTER_URI', ''), args.database)
+        return
+    target, uri = resolve(client, args)
+    if args.install_kql:
+        client.execute_schema_commands(uri, args.database, commands)
+        watch(client, uri, args.database)
+    elif args.disable or args.stop_test:
+        reconcile(client, target, args.app, canary=args.stop_test, stop=True)
+    elif args.test_delivery:
+        reconcile(client, target, args.app, render(target, isolated_contacts(), True, True), canary=True)
+    elif args.verify_delivery:
+        reconcile(client, target, args.app, canary=True, verify=True)
+    else:
+        desired = render(target, contacts(), args.enable)
+        watch(client, uri, args.database)
+        if args.enable:
+            reconcile(client, target, args.app, canary=True, verify=True)
+        reconcile(client, target, args.app, desired)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Error as exc:
+        sys.exit(str(exc))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration, EOFError, subprocess.TimeoutExpired) as exc:
+        sys.exit(f'Monitoring failed ({type(exc).__name__}). Check configuration and persisted state.')

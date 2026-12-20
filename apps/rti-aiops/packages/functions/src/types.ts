@@ -21,4 +21,8 @@ export type AppFunctionsSchema = {
     input: { request: string };
     output: string;
   };
+  sreAgent: {
+    input: { request: string };
+    output: string;
+  };
 };

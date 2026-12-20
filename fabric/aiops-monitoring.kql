@@ -45,7 +45,8 @@
             TraceID=tostring(column_ifexists('OperationId','')), SpanID=tostring(column_ifexists('Id','')), ParentID=tostring(column_ifexists('ParentId','')),
             SpanName=tostring(column_ifexists('Name','request')), ResourceAttributes=dynamic({}), TraceAttributes=dynamic({}), Finite=false)
     | extend Service=coalesce(Service,'unknown'), TraceID=tolower(TraceID), SpanID=tolower(SpanID), ParentID=tolower(ParentID)
-    | extend RequestKey=iff(isnotempty(TraceID) and isnotempty(SpanID), strcat(TraceID, '/', SpanID), tostring(new_guid()))
+    | extend RequestKey=iff(isnotempty(TraceID) and isnotempty(SpanID) and not(TraceID matches regex '^0+$') and not(SpanID matches regex '^0+$'),
+        strcat(TraceID, '/', SpanID), tostring(new_guid()))
     | summarize arg_max(Timestamp, *) by Source, RequestKey
 }
 
@@ -135,13 +136,22 @@
         | join kind=leftouter queue on Source, Channel
         | project Timestamp=asOf, Source, Service='otel-collector', Signal=strcat('queue-',Channel), Value,
             State=case(isnull(Value),'no-data', Value >= 80,'breach','ok');
-    let failures=points
+    let deltas=points
         | where MetricName contains '_failed_' or MetricName startswith 'otelcol_receiver_refused_'
+        | where isnotempty(Instance) and isfinite(MetricValue) and MetricValue >= 0
         | extend Series=tostring(pack_array(Source,Instance,Channel,MetricName))
         | sort by Series asc, Timestamp asc
         | extend Delta=iff(Series == prev(Series) and MetricValue >= prev(MetricValue), MetricValue-prev(MetricValue), MetricValue)
         | where Timestamp > asOf-5m
-        | summarize Value=sum(Delta) by Source, MetricName
-        | project Timestamp=asOf, Source, Service='otel-collector', Signal=MetricName, Value, State=iff(Value > 0,'breach','ok');
+        | summarize Increment=sum(Delta) by Source, MetricName;
+    // Send counters first appear after traffic. Do not require them on a new idle replica.
+    let active=points | where MetricName == 'otelcol_process_uptime' and Timestamp > asOf-3m | distinct Source, Instance;
+    let failures=union deltas, (points
+        | where MetricName startswith 'otelcol_exporter_send_failed_'
+        | join kind=leftsemi active on Source, Instance
+        | distinct Source, MetricName)
+        | summarize Value=max(Increment) by Source, MetricName
+        | project Timestamp=asOf, Source, Service='otel-collector', Signal=MetricName, Value,
+            State=case(isnull(Value),'no-data', Value > 0,'breach','ok');
     union heartbeats, queues, failures
 }

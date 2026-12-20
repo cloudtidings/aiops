@@ -27,7 +27,7 @@ const APP_TITLE = 'On-Call · Fabric Real-Time Intelligence';
 function useRouteTitle(route: Route): string {
   const { onCall } = useData();
   if (route.name === 'assistant') return 'AI chat';
-  if (route.name === 'sreAgent') return 'SRE Agent (mockup)';
+  if (route.name === 'sreAgent') return 'SRE Agent';
   if (!onCall) throw new Error('Route title used before the on-call model loaded');
   const { model, lk } = onCall;
   switch (route.name) {
@@ -119,7 +119,7 @@ function View({ route }: { route: Route }) {
     case 'assistant':
       return <Assistant />;
     case 'sreAgent':
-      return <SreAgent />;
+      return <SreAgent id={route.id} />;
     case 'settings':
       return <Settings />;
     case 'notFound':
@@ -182,7 +182,7 @@ function Routed() {
 
   return (
     <Shell route={route} path={path}>
-      {route.name === 'assistant' || route.name === 'sreAgent' ? <View route={route} /> : <Gate><View route={route} /></Gate>}
+      {route.name === 'assistant' ? <View route={route} /> : <Gate><View route={route} /></Gate>}
     </Shell>
   );
 }
