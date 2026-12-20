@@ -181,6 +181,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn("deployDemoJob=false", runtime)
         demo = next(cmd for _, cmd in deployments if "aiops-demo" in cmd)
         self.assertEqual(demo[demo.index("--resource-group") + 1], "rg-observability-demo-apps")
+        self.assertIn("environmentId=/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.App/managedEnvironments/env", demo)
         start = next(cmd for cmd in commands if cmd[:4] == ["az", "containerapp", "job", "start"])
         self.assertEqual(start[start.index("--resource-group") + 1], "rg-observability-demo-apps")
         self.assertFalse(any("provision-sre-agent.py" in " ".join(cmd) for cmd in commands))

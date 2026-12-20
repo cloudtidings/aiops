@@ -2,6 +2,8 @@
 # Run with Bash, not "source": failures must stop the deployment.
 set -Eeuo pipefail
 umask 077
+# Git Bash must not reinterpret ARM IDs as local filesystem paths.
+export MSYS2_ARG_CONV_EXCL="${MSYS2_ARG_CONV_EXCL:+$MSYS2_ARG_CONV_EXCL;}collectorIdentityId=;environmentId=;logAnalyticsWorkspaceId=;/subscriptions/"
 trap 'printf "Setup failed at line %s. Review the error and deployed resources before retrying.\n" "$LINENO" >&2' ERR
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
