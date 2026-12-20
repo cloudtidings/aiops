@@ -27,9 +27,12 @@ adds what an operator needs during an incident:
 
 ## Architecture
 
-Dashed components are proposed. The colours show the level that introduces
-them. The editable source is
-[`diagrams/sre-agent-integration.mmd`](diagrams/sre-agent-integration.mmd).
+![Proposed Azure SRE Agent integration: built-in tools read the Azure pipeline, read-only connectors query the Eventhouse, alerts, a scheduled task and on-call page hand-offs start investigations, and a person approves any change. Numbered badges mark the Discovery, Basic and Advanced levels.](assets/sre-agent-architecture.png)
+
+The illustration is explanatory. The diagram below and its editable source,
+[`diagrams/sre-agent-integration.mmd`](diagrams/sre-agent-integration.mmd),
+define the design. Dashed components are proposed, and the colours show the
+level that introduces them.
 
 ```mermaid
 flowchart LR
