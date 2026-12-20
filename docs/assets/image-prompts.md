@@ -532,3 +532,87 @@ Right panel titled "Operational summaries" with text "Counts / Errors / Approxim
 Very bottom footnote "OTLP acknowledgement is not proof of completed ingestion."
 Constraints: all cloud-hosted. No application needed. This is a concept diagram, not a fake screenshot or measured benchmark. No price claims. Use only the named product labels. Exact spelling of the three materialized views. Avoid small illegible paragraph text.
 ```
+
+## Azure SRE Agent integration (proposed, `sre-agent-architecture.png`)
+
+Generated with the VS Code GitHub Copilot image generation tool. Image1 is a
+capture of the current `architecture-azure.png`, Image2 is
+`official/aks-reference-sheet.png`, and Image3 is
+`official/consume-reference-sheet.png`. Three edit passes followed, each using
+only the previous render as input.
+
+### Composition
+
+```text
+Use case: infographic-diagram
+Asset type: public GitHub documentation architecture diagram, wide landscape 16:9, high resolution.
+
+Image1 is the STYLE AND LAYOUT REFERENCE. Match its visual style exactly: clean white background, bold navy title typography, a lighter blue subtitle, pale-blue rounded panels with thin azure borders, a teal-bordered Microsoft Fabric panel, white rounded cards with soft shadows, small light-blue chips, azure arrows with one arrowhead and small labels, and a numbered rail of rounded pills at the bottom with circled numbers. Image2 and Image3 are sheets of OFFICIAL product icons with their names written under each icon. Reuse those icons exactly as references, preserving shape, orientation, aspect ratio and colors. Never recolor, crop, rotate, distort or invent product logos. Where no icon is supplied, use a simple neutral navy line glyph that is clearly not a logo. There is no official Azure SRE Agent logo: use a neutral navy line glyph of a shield with a small spark.
+
+Title EXACT: "Azure SRE Agent on OpenTelemetry + Fabric"
+Subtitle EXACT: "Proposed design: investigate the pipeline and its telemetry, with human approval"
+
+Visual convention: components that already exist have SOLID borders. Proposed components have DASHED borders and a small circled level number (1, 2 or 3) in their top-right corner, using the same circle colors as the bottom rail: 1 navy-blue, 2 purple, 3 orange.
+
+Layout: THREE columns plus the bottom rail. Main flow is left to right.
+
+COLUMN 1, left, about 34% of the width, two stacked panels:
+- Top panel "Azure · demo resource group" (official Container Apps icon in the header). A 2-row grid of compact solid cards: "OpenTelemetry Collector" (official OpenTelemetry icon) caption "Container Apps"; "AKS · otel-demo" (official AKS icon) caption "Services + collector"; "Log Analytics" (official Log Analytics icon) caption "Platform diagnostics"; "Managed Grafana" (official Azure Managed Grafana icon) caption "MCP endpoint". Plus one DASHED card with circled 2: "Azure Monitor alerts" (neutral bell glyph) caption "Collector · AKS health".
+- Short vertical azure arrow from the top panel down into the bottom panel, labeled "OTLP · Azure Data Explorer exporter".
+- Bottom panel, teal border, "Microsoft Fabric" (official Fabric icon) with inner label "Workspace". Solid cards: "Eventhouse / KQL database" (official KQL database icon) caption "OTEL tables · views · functions"; "Activator" (neutral lightning glyph) caption "On-call alerts". DASHED cards with circled 3: "RTI AIOps app" (neutral app-window glyph) caption "SRE Agent page"; "SreAgentInvestigations" (neutral table glyph) caption "Page ↔ thread status".
+
+COLUMN 2, center, about 46% of the width. One large pale-blue panel with a DASHED azure border titled "Azure SRE Agent" (neutral shield-with-spark glyph) with a small badge "Proposed". Inside, four stacked group cards, each with a small navy header:
+1. Header "Start investigations". Three dashed tiles: "Azure Monitor" caption "Incident platform" (circled 2); "Scheduled task" caption "Freshness · 15 min" (circled 2); "HTTP trigger" caption "On-call page hand-off" (circled 3).
+2. Header "Agent". Dashed tiles: "meta_agent" caption "Read-only · Review mode" (circled 1); "otel-investigator" caption "Skill + 7 Kusto tools" (circled 2); a small badge with the official managed identity icon labeled "Agent identity" caption "Reader · DB Viewer" (circled 1).
+3. Header "Connectors". This group is the most prominent, slightly taller, with a subtle teal accent border. Dashed tiles: "eventhouse-otel" (official KQL database icon) caption "Azure Data Explorer" (circled 1); "FabricSRE" (official Model Context Protocol icon) caption "Fabric Core MCP" (circled 1); "grafana" (official Azure Managed Grafana icon) caption "MCP fallback" (circled 2); "Code access" (neutral code-brackets glyph) caption "This repository" (circled 1); "Teams · Outlook" (neutral chat-bubble glyph) caption "Notifications" (circled 2). Bottom line inside this card: "Built-in: Azure Monitor · Log Analytics · Resource Graph · AKS".
+4. Header "Govern". Dashed tiles: "Human approval" (neutral check-shield glyph) caption "One exact plan"; "Action identity" (official managed identity icon) caption "Narrow scope · approval only" (circled 3).
+
+COLUMN 3, right, about 14% of the width. Narrow pale-blue panel titled "People" with two cards stacked: "On-call operator" (neutral person glyph) caption "sre.azure.com · Teams"; "Approver" (neutral person-with-check glyph) caption "Approves one plan".
+
+Arrows (each a single azure arrow with one arrowhead and a short label, no crossings):
+- From the right edge of the top Azure panel to the left edge of the "Start investigations" group, labeled "Alerts · Reader".
+- From the right edge of "Eventhouse / KQL database" to the left edge of the "Connectors" group, labeled "Read-only KQL".
+- From the right edge of "RTI AIOps app" to the "HTTP trigger" tile, labeled "Page hand-off".
+- From the right edge of the SRE Agent panel to "On-call operator", labeled "Summaries".
+- From the right edge of the SRE Agent panel to "Approver", labeled "Approval request".
+
+Bottom rail: three numbered pills connected by gray arrows, EXACT text:
+1 (navy-blue circle) "Discovery: agent + read connectors"
+2 (purple circle) "Basic: Kusto tools, alerts, schedules, Teams"
+3 (orange circle) "Advanced: page hand-off + SRE Agent page"
+
+Small legend right under the rail, EXACT: "Solid border: existing in this sample · Dashed border: proposed"
+Footnote, small gray text at the very bottom, EXACT: "Proposed design, not deployed. Read-only by default; every change needs human approval of one exact plan."
+
+Constraints: reference design, not a screenshot. Only product and generic names. No resource names, IDs, regions, prices, metrics, people names or production claims. Every label spelled exactly as written above. Short legible labels, generous spacing, no overlapping text, one arrowhead per arrow.
+```
+
+### Edit 1: level badge and hand-off route
+
+```text
+Edit this architecture diagram. Make ONLY the two changes below and keep every other pixel, label, icon, color, border, spacing and layout exactly as it is. Do not re-letter, re-spell or move any other text.
+
+Change 1: Remove the orange circled number "3" at the top-right corner of the large "Azure SRE Agent" panel header (next to the "Proposed" badge area, far right of the panel title row). Fill that spot with the panel's pale-blue background. Keep the "Proposed" badge. Do not remove the orange "3" on the "HTTP trigger" tile or any other tile.
+
+Change 2: Reroute the arrow labeled "Page hand-off". Today it starts under the "RTI AIOps app" card and ends at the SRE Agent panel next to the "Govern" group, which is wrong. Redraw it so that it starts at the right edge of the "Microsoft Fabric" panel, at the height of the "RTI AIOps app" card, goes right into the white gutter between the left column and the "Azure SRE Agent" panel, then runs straight UP inside that gutter, and ends with a single arrowhead pointing right into the left edge of the "Start investigations" group, just below the existing "Alerts · Reader" arrowhead. Where this vertical line passes the existing "Read-only KQL" arrow, draw a small semicircular line hop (bridge) so the lines do not visually merge. Keep the label "Page hand-off" next to the vertical segment, spelled exactly "Page hand-off". Remove the old segment that ran under the "RTI AIOps app" card and along the bottom toward "Govern". Keep the "Alerts · Reader" and "Read-only KQL" arrows and labels unchanged.
+```
+
+### Edit 2: crossing
+
+```text
+Edit this architecture diagram. Make ONLY the arrow fixes below in the white gutter between the left column and the "Azure SRE Agent" panel. Keep every other pixel, label, icon, color, border, badge, spacing and layout exactly as it is. Do not re-letter, re-spell or move any text anywhere.
+
+Fix 1: The horizontal arrow labeled "Read-only KQL" must be one continuous azure line from the right edge of the "Microsoft Fabric" panel to the left edge of the "Connectors" group, ending with a single clear arrowhead pointing right into the "Connectors" group. It must pass OVER the vertical "Page hand-off" line: at the exact point where the two lines cross, draw a small semicircular line hop (a little arch) in the "Read-only KQL" line so it is obvious the two arrows do not connect.
+
+Fix 2: Remove the small semicircular hop that currently sits on the vertical "Page hand-off" line at the height of the "Agent" group; make that part a plain straight vertical line.
+
+Keep the "Page hand-off" route otherwise as is: from the right edge of the Microsoft Fabric panel, right into the gutter, straight up, ending with one arrowhead into the "Start investigations" group just below the "Alerts · Reader" arrow. Keep the labels "Page hand-off", "Read-only KQL" and "Alerts · Reader" spelled exactly as now.
+```
+
+### Edit 3: hand-off connector
+
+```text
+Edit this architecture diagram. Make ONLY this one change and keep every other pixel, label, icon, color, border, badge, arrow, spacing and layout exactly as it is. Do not re-letter, re-spell or move any text anywhere.
+
+The vertical azure line labeled "Page hand-off" in the white gutter between the "Microsoft Fabric" panel and the "Azure SRE Agent" panel currently starts in empty space at its bottom end. Connect it: draw one short horizontal azure line, same thickness and color, from the right edge of the "Microsoft Fabric" panel, at the height of the middle of the "SreAgentInvestigations" and "RTI AIOps app" cards, straight right to the bottom end of that vertical line, forming a clean right-angle L-shaped connector. No arrowhead on this new segment; the existing single arrowhead at the top end (into "Start investigations") stays. Keep the "Read-only KQL" arrow with its small hop unchanged.
+```
