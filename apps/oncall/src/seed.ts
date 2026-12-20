@@ -270,7 +270,6 @@ function policies(): EscalationPolicy[] {
 }
 
 const TEAM_OF: Record<string, string> = { gateway: 'checkout', checkout: 'checkout', payment: 'payments', inventory: 'fulfillment', shipping: 'fulfillment', notifications: 'fulfillment' };
-const HANDLE: Record<string, string> = { checkout: 'oncall-checkout-experience', payments: 'oncall-payments', fulfillment: 'oncall-fulfillment', platform: 'oncall-platform-sre' };
 
 // Thresholds sit just above each service's typical 10-minute error rate and p95 in the demo
 // workload, which injects errors and latency on purpose, so roughly half the pages upgrade to ALERT.
@@ -305,8 +304,7 @@ function monitors(): Monitor[] {
       warn,
       alert,
       unit: 'ratio',
-      query: `sum(last_10m):sum:trace.server.request.errors{env:prod,service:${service}}.as_count() / sum:trace.server.request.hits{env:prod,service:${service}}.as_count() > ${alert}`,
-      message: `{{#is_alert}}Error rate on ${service} is {{value}}.{{/is_alert}} {{#is_warning}}Error rate on ${service} is rising.{{/is_warning}} @${HANDLE[team]}`,
+      message: `High error rate on ${service}.`,
     });
   });
   LATENCY.forEach(([service, warn, alert], index) => {
@@ -324,8 +322,7 @@ function monitors(): Monitor[] {
       warn,
       alert,
       unit: 'ms',
-      query: `percentile(last_10m):p95:trace.server.request{env:prod,service:${service}} > ${alert / 1000}`,
-      message: `p95 latency on ${service} is {{value}} s. @${HANDLE[team]}`,
+      message: `High p95 latency on ${service}.`,
     });
   });
   list.push({
@@ -341,8 +338,7 @@ function monitors(): Monitor[] {
     warn: null,
     alert: 10,
     unit: 'minutes',
-    query: 'sum(last_10m):sum:trace.server.request.hits{env:prod,kube_cluster_name:dev-aks-frti}.as_count() < 1 (notify on no data after 10m)',
-    message: `No spans received from the otel-demo namespace for 10 minutes. @${HANDLE.platform}`,
+    message: 'No spans received from the otel-demo namespace for 10 minutes.',
   });
   return list;
 }

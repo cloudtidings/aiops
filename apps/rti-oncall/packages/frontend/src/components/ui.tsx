@@ -13,7 +13,6 @@ import {
   Copy,
   Check,
   Database,
-  ExternalLink,
   Gauge,
   KeyRound,
   Mail,
@@ -31,7 +30,7 @@ import {
 } from 'lucide-react';
 import { ago, SUPPORT_LABEL, type MonitorState, type PageStatus, type Support, type Urgency, type User } from '@oncall';
 import { capability, utc } from '../lib/fabric';
-import { datadogUrl, href } from '../lib/router';
+import { href } from '../lib/router';
 import { useToast } from '../lib/toast';
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'subtle'; size?: 'sm' | 'md'; icon?: ReactNode };
@@ -112,21 +111,6 @@ export function Crumbs({ items }: { items: { label: string; to?: string }[] }) {
         ))}
       </ol>
     </nav>
-  );
-}
-
-export function CounterpartLink({ path, label = 'Open in Datadog mock' }: { path: string; label?: string }) {
-  const url = datadogUrl(path);
-  if (!url) return null;
-  return (
-    <a className="counterpart" href={url} target="_blank" rel="noreferrer">
-      <span className="counterpart__mark" aria-hidden>
-        DD
-      </span>
-      {label}
-      <ExternalLink size={12} aria-hidden />
-      <span className="sr-only">(opens in a new tab)</span>
-    </a>
   );
 }
 
@@ -424,7 +408,6 @@ export function CapabilityList({ ids }: { ids: string[] }) {
             </div>
             <p>{item.rti.detail}</p>
             <div className="caps__foot">
-              <span className="caps__dd">Datadog: {item.datadog.feature}</span>
               {item.rti.items.length > 0 && (
                 <span className="caps__items">
                   {item.rti.items.map((name) => (

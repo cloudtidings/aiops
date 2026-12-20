@@ -119,7 +119,7 @@ test('saved definitions drive real rotation, restriction and last-override prece
   ]);
 });
 
-test('standalone joins schedule ownership without auto-assigning people or changing comparison defaults', () => {
+test('standalone joins schedule ownership without auto-assigning people or changing demo defaults', () => {
   const roster = { users, currentUserId: userId };
   const unassigned = { ...schedule(), layers: [{ ...schedule().layers[0], memberIds: [] }], overrides: [] };
   const empty = buildRosterSeed(anchor, roster, [team], [], []);

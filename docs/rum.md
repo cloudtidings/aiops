@@ -9,13 +9,8 @@ below is a reference design, not the current sample deployment.
 The source chart includes the `web-vitals` integration described below;
 deployments using an older chart revision still report approximate INP.
 
-The Application Insights JavaScript SDK is not OpenTelemetry. The optional
-advisor integration is a small example for a React application; instrument
-other web applications separately. The advisor sends fixed page views to
-`AppPageViews` and navigation/FCP timings as a custom `AppEvents` event; it does
-not send `AppBrowserTimings`, dependencies, or exceptions. It does not measure
-sessions, LCP, INP, or CLS, or provide Datadog-compatible session replay or full
-RUM feature parity.
+The Application Insights JavaScript SDK is not OpenTelemetry. Instrument other
+web applications separately.
 
 ## Real-user reference architecture
 
@@ -72,14 +67,13 @@ Before using this design with real users:
 ## Synthetic browser sessions on AKS
 
 The optional AKS chart also contains an internal storefront (`rum-web`) and a
-real Chromium simulator (`rum-simulator`). Unlike the advisor's limited example,
-this demo explicitly emits page views, short-lived synthetic session IDs,
+real Chromium simulator (`rum-simulator`). The demo explicitly emits page views,
+short-lived synthetic session IDs,
 interactions, browser-performance events, intentional JavaScript errors and
 gateway dependency timings. It never creates real orders or payments.
 Navigation load and supported FCP, LCP, CLS and INP values are collected;
 missing measurements are not reported as zeros. CLS can legitimately be zero.
-This does not implement session replay, identified-user monitoring or full
-Datadog RUM parity.
+This does not implement session replay or identified-user monitoring.
 
 The simulator opens a fresh browser context, browses and checks out, exercises a
 deliberately inert control for dead/rage-click signals, triggers an intentional
@@ -197,46 +191,14 @@ Azure Monitor export property casings and filters for `synthetic=true` and
 Empty or stale panels indicate missing data, not a healthy zero. Inspect the
 actual export schema and each pipeline stage before claiming end-to-end success.
 
-## Feature parity with Datadog RUM
+## Interpret synthetic signals and alerts
 
-Compared with Datadog Browser RUM, for the synthetic AKS demo above. ✅ parity,
-🟡 partial, ❌ gap. "Data present" means the field already reaches Fabric but no
-tile uses it yet.
-
-| Datadog RUM capability | This demo (App Insights SDK → Event Hubs → Eventhouse) | Status |
-|---|---|---|
-| Sessions and views | Synthetic session IDs, explicit page views, and simulator-flush session duration; it is not a real-user session | 🟡 |
-| Actions (auto-named clicks) | Explicit app interactions plus allowlisted synthetic frustration signals; no general automatic action capture | 🟡 |
-| Resources (XHR/fetch, assets) | Fetch calls to the gateway as `AppDependencies` with status and duration; automatic AJAX and asset resource timing are disabled | 🟡 |
-| Errors with stack traces | Intentional `AppExceptions` with fixed type/message; stack and source URL are deliberately removed | 🟡 |
-| Error Tracking (issues, source maps, regression, assignment) | KQL grouping only; no source-map unminification or issue workflow | ❌ |
-| Core Web Vitals | web-vitals LCP, CLS, FCP and INP when available, plus navigation load; historical INP approximations can mix in dashboard queries | 🟡 |
-| Long tasks and frozen UI | Aggregated `PerformanceObserver` long-task count and maximum duration; no frozen-UI diagnosis | 🟡 |
-| Frustration signals (rage, dead, error clicks) | Synthetic heuristics for repeated clicks, a deliberately inert demo control and the intentional client-error action; not Datadog's detector | 🟡 |
-| Session Replay | Not available in Application Insights (Microsoft Clarity is the closest add-on) | ❌ |
-| Heatmaps and scroll maps | Not available (Microsoft Clarity) | ❌ |
-| RUM ↔ APM trace correlation | W3C `traceparent` to the six-service backend; dependency `traceId` equals `OTELTraces.TraceID` | ✅ |
-| RUM ↔ logs correlation | Dashboard table joins browser dependency TraceIds to `OTELLogs`; TraceIds can also be opened in the Traces dashboard | ✅ |
-| Browser, OS, device facets | Dashboard groups page views by Application Insights browser, OS and device fields; no geo facets | 🟡 |
-| Identified users and user attributes | Deliberately not collected (synthetic, no PII); SDK supports authenticated user context | ❌ by design |
-| Feature flag tracking | One fixed synthetic flag/variant evaluation per session, shown in a dashboard; no targeting or real flag-provider integration | 🟡 |
-| Funnels, conversion, retention (Product Analytics) | Catalog → checkout → confirmation funnel from synthetic page views; no general product analytics or cohort retention | 🟡 |
-| Custom metrics from RUM events | KQL functions and materialized views over `RUMEvents()` | ✅ |
-| Monitors and alerts on RUM | Dashboard shows freshness/LCP/INP/long-task alert candidates; Activator notification/action is not configured | 🟡 |
-| Anomaly detection (Watchdog) | Dashboard shows a `series_decompose_anomalies` baseline for synthetic browser exceptions; low volume is illustrative | 🟡 |
-| Faceted RUM explorer | Fabric RTI dashboard and ad-hoc KQL; no point-and-click facet explorer | 🟡 |
-| Mobile RUM (iOS, Android, React Native, Flutter) | Browser only in this demo | ❌ |
-| Synthetic browser tests | Playwright Chromium simulator sessions on AKS; no managed test scheduler, assertions or SLA reports | 🟡 |
-| Sampling and retention control | SDK sampling; Eventhouse retention policies (7 days on `RUMBridgeLogs`) | ✅ |
-| Privacy controls | Telemetry initializer allowlists properties; Application Insights stores the client IP as 0.0.0.0 by default; no replay to mask | ✅ |
-| Data freshness | Minutes, through Application Insights diagnostic export and Event Hubs; Datadog shows events within seconds | 🟡 |
-
-Summary: 5 at parity, 15 partial, and 5 gaps (identified users are excluded by
-design). The demo now includes browser/OS/device breakdowns, a page-view funnel,
-RUM-to-logs correlation, web-vitals INP, long-task summaries, synthetic
-frustration heuristics, session duration, and a fixed feature-flag evaluation.
-These are deliberately bounded demo equivalents, not claims of Datadog's
-production-grade detection.
+Use the gateway dependency `traceId` to find the matching `OTELTraces.TraceID`
+and related `OTELLogs` records. The simulator's catalog, checkout and
+confirmation views form a synthetic funnel, not a measure of customer conversion.
+Its click signals are heuristics, and its feature flag uses a fixed variant.
+The exception baseline uses `series_decompose_anomalies`; treat results from
+low event volumes as illustrative.
 
 `RUMAlertCandidates()` reports a stale feed after 300 seconds, LCP p75 above
 2500 ms, mixed-method interaction latency p98 above 200 ms, or a long task above 200 ms. To send
@@ -283,8 +245,7 @@ and their data and access have been verified; it is not deployed by default.
   egress, and reader concurrency before provisioning. Set
   `eventHubsThroughputUnits` and `eventHubPartitionCount` in the Bicep deployment
   if the defaults are insufficient. Auto-inflate is disabled. Standard-tier
-  event hub partition counts cannot be changed after creation; a calculator
-  estimate based on monthly averages is not a peak-sizing guarantee.
+  event hub partition counts cannot be changed after creation.
 - Use a workspace-based Application Insights resource and an existing Log
   Analytics workspace in the same Azure region. The SDK's connection string is
   visible to browsers: it is not an authentication secret. Browser telemetry can
@@ -303,9 +264,7 @@ and their data and access have been verified; it is not deployed by default.
   location, and application-defined data. Instrumentation must avoid sensitive
   values and honor applicable consent and retention policies. The sample
   Eventhouse table retains data for seven days; Log Analytics retention is
-  independent. The calculator instead models browser retention at the selected
-  Datadog log-retention period or an assumed 30 days for Coralogix; align the
-  assumptions and actual policies before comparing costs. Review both stores'
+  independent. Review both stores'
   policies before collecting real customer traffic.
 - Azure Monitor diagnostic export can lag and its first delivery may take up
   to 90 minutes. Event Hubs retains messages for one day; a prolonged outage
@@ -347,27 +306,6 @@ az deployment group create --name browser-rum \
 Record the resource names from the non-secret deployment outputs. Do not copy
 Event Hubs keys into a parameter file or source control. The template does not
 output keys or automatically configure a Fabric connection.
-
-## Enable the advisor example
-
-After provisioning, an operator can use the Application Insights connection
-string at build time:
-
-```bash
-export APP_INSIGHTS_NAME='<Application Insights resource name>'
-export VITE_APPLICATIONINSIGHTS_CONNECTION_STRING="$(az resource show \
-  --resource-group "$RESOURCE_GROUP" --resource-type Microsoft.Insights/components \
-  --name "$APP_INSIGHTS_NAME" --api-version 2020-02-02 \
-  --query properties.ConnectionString -o tsv)"
-cd apps
-npm run -w @rti-mock/migration-advisor-frontend build
-```
-
-For Fabric static hosting, set the same environment variable for the Rayfin
-build/publish command. The connection string is public in the bundle and
-must never be replaced with an Event Hubs SAS key. The integration is disabled
-when the variable is blank; see the [advisor guide](migration-advisor.md) for
-its data collection and consent boundaries.
 
 ## Create the Eventhouse schema
 

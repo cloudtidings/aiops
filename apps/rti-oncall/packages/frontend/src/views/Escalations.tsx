@@ -4,7 +4,7 @@ import { stepResponders } from '@oncall';
 import { NewPageDialog } from '../components/dialogs';
 import { EscalationFlow, targetSummary } from '../components/flow';
 import { PageTable, PagingFlowSteps } from '../components/oncall';
-import { AvatarStack, Card, CapabilityList, Command, CommandBar, CounterpartLink, Crumbs, Disclosure, EmptyState, ViewHeader } from '../components/ui';
+import { AvatarStack, Card, CapabilityList, Command, CommandBar, Crumbs, Disclosure, EmptyState, ViewHeader } from '../components/ui';
 import { flowName } from '../lib/fabric';
 import { useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
@@ -13,7 +13,7 @@ export function EscalationsList() {
   const { model, lk, now } = useOnCall();
   return (
     <>
-      <ViewHeader eyebrow="Power Automate flows" title="Escalations" actions={<CounterpartLink path="/escalations" />}>
+      <ViewHeader eyebrow="Power Automate flows" title="Escalations">
         Each escalation policy runs as a Power Automate flow started by an Activator custom action.
       </ViewHeader>
       <CommandBar label="Escalation commands">
@@ -109,7 +109,7 @@ export function EscalationDetail({ id }: { id: string }) {
   return (
     <>
       <Crumbs items={[{ label: 'Escalations', to: paths.escalations() }, { label: policy.name }]} />
-      <ViewHeader eyebrow={`Power Automate flow · "${flowName(team)}"`} title={policy.name} actions={<CounterpartLink path={paths.escalation(policy.id)} />}>
+      <ViewHeader eyebrow={`Power Automate flow · "${flowName(team)}"`} title={policy.name}>
         {policy.steps.length} steps, repeats {policy.repeat} time{policy.repeat === 1 ? '' : 's'}, {policy.resolveAfterExhausted ? 'resolves the page when exhausted' : 'leaves the page open when exhausted'}.
       </ViewHeader>
       <CommandBar label="Escalation commands">

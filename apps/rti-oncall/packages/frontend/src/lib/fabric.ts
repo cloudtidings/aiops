@@ -4,7 +4,6 @@ import {
   channelsFor,
   dateTime,
   nameOf,
-  ruleQuery,
   type Capability,
   type Channel,
   type Lookup,
@@ -32,14 +31,6 @@ export const CHANNEL_FABRIC: Record<Channel, string> = {
   email: 'Outlook email',
   sms: 'SMS via ACS',
   voice: 'Voice call via ACS',
-};
-
-export const CHANNEL_DATADOG: Record<Channel, string> = {
-  push: 'Push (On-Call app)',
-  chat: 'Slack / Teams',
-  email: 'Email',
-  sms: 'SMS',
-  voice: 'Voice call',
 };
 
 /** How each channel is delivered from Fabric: Activator natively, or the paging flow. */
@@ -112,8 +103,6 @@ export function routingActionText(action: RoutingAction, lk: Lookup): string {
   return `Run the escalation flow "${policy?.name ?? action.policyId}" with ${urgency}`;
 }
 
-export { ruleQuery };
-
 export const flowName = (team: Team | undefined) => `Page ${team?.name ?? 'team'}`;
 
 export function teamRule(page: Page, lk: Lookup): { rule: RoutingRule; index: number } | null {
@@ -122,7 +111,7 @@ export function teamRule(page: Page, lk: Lookup): { rule: RoutingRule; index: nu
   return team && index >= 0 ? { rule: team.routingRules[index], index } : null;
 }
 
-export type ActorKind = 'activator' | 'flow' | 'user' | 'app' | 'monitor' | 'datadog';
+export type ActorKind = 'activator' | 'flow' | 'user' | 'app';
 
 export interface Described {
   actor: { kind: ActorKind; label: string; userId?: string };
@@ -142,7 +131,6 @@ export interface DescribeContext {
 const user = (lk: Lookup, userId: string | undefined, label?: string) => ({ kind: 'user' as const, label: label ?? nameOf(lk, userId), userId });
 const ACTIVATOR = { kind: 'activator' as const, label: 'Activator' };
 const FLOW = { kind: 'flow' as const, label: 'Power Automate' };
-const DATADOG = { kind: 'datadog' as const, label: 'Datadog On-Call' };
 
 function monitorOf(page: Page, model: OnCallModel): Monitor | undefined {
   return page.monitorId === null ? undefined : model.monitors.find((item) => item.id === page.monitorId);
@@ -198,8 +186,8 @@ function capabilityFor(event: PageEvent, page: Page): string | undefined {
   }
 }
 
-function notifiedList(event: PageEvent, lk: Lookup, urgency: Urgency, labels: Record<Channel, string>) {
-  return (event.userIds ?? []).map((userId) => ({ userId, channels: channelsFor(lk.users.get(userId), event.urgency ?? urgency).map((channel) => labels[channel]) }));
+function notifiedList(event: PageEvent, lk: Lookup, urgency: Urgency) {
+  return (event.userIds ?? []).map((userId) => ({ userId, channels: channelsFor(lk.users.get(userId), event.urgency ?? urgency).map((channel) => CHANNEL_FABRIC[channel]) }));
 }
 
 /** An event in Fabric vocabulary: Activator, Power Automate, Eventhouse, Teams. */
@@ -247,7 +235,7 @@ export function describeFabric(event: PageEvent, ctx: DescribeContext): Describe
       return base({
         actor: FLOW,
         title: `${step}: adaptive card sent, waiting for a response`,
-        notified: notifiedList(event, lk, page.urgency, CHANNEL_FABRIC),
+        notified: notifiedList(event, lk, page.urgency),
       });
     }
     case 'skipped':
@@ -282,72 +270,6 @@ export function describeFabric(event: PageEvent, ctx: DescribeContext): Describe
       return ctx.byViewer('resolve', event.at)
         ? base({ actor: user(lk, event.actorId), title: 'Resolved in this app' })
         : base({ actor: user(lk, event.actorId), title: 'Resolved from the Teams adaptive card' });
-  }
-}
-
-/** The same event in Datadog On-Call vocabulary, for the side-by-side view. */
-export function describeDatadog(event: PageEvent, ctx: DescribeContext): Described {
-  const { page, model, lk } = ctx;
-  const team = lk.teams.get(event.teamId ?? page.teamId);
-  const policy = page.policyId ? lk.policies.get(page.policyId) : undefined;
-  const monitor = monitorOf(page, model);
-  const status = page.alertStatus === 'warn' ? 'WARN' : page.alertStatus === 'no_data' ? 'NO DATA' : 'ALERT';
-  switch (event.kind) {
-    case 'triggered':
-      if (monitor) return { actor: { kind: 'monitor', label: `Monitor ${monitor.id}` }, title: `Monitor "${monitor.name}" triggered ${status}`, detail: `@${team?.handle ?? 'team'} in the monitor message created a page.` };
-      return { actor: DATADOG, title: 'Page created in Datadog On-Call', detail: `Paging @${team?.handle ?? 'team'}.` };
-    case 'routed': {
-      if (event.actorId) return { actor: user(lk, event.actorId), title: `Paged @${team?.handle ?? 'team'} manually` };
-      const found = teamRule(page, lk);
-      return { actor: DATADOG, title: found ? `Routing rule ${found.index + 1} matched` : 'Routing rule matched', detail: found ? ruleQuery(found.rule) : event.text };
-    }
-    case 'message_sent': {
-      const sent = ruleMessage(event);
-      if (sent) {
-        return {
-          actor: { kind: 'monitor', label: monitor ? `Monitor ${monitor.id}` : 'Monitor' },
-          title: `${sent.level === 'warn' ? 'WARN' : 'ALERT'} notification sent to ${sent.to} by ${sent.channel === 'Teams' ? 'Microsoft Teams' : 'email'}`,
-          detail: 'An @-mention in the monitor message.',
-        };
-      }
-      return { actor: DATADOG, title: `Posted to #${channelOf(event)}` };
-    }
-    case 'held':
-      return { actor: DATADOG, title: 'Outside support hours; notifications held', detail: page.heldUntil ? `Until ${dateTime(page.heldUntil)} UTC.` : undefined };
-    case 'notified': {
-      const step = event.stepIndex !== undefined ? `Escalation step ${event.stepIndex + 1}${event.cycle ? `, repeat ${event.cycle}` : ''}` : 'Reassigned';
-      return { actor: DATADOG, title: `${step}: paged responders`, notified: notifiedList(event, lk, page.urgency, CHANNEL_DATADOG) };
-    }
-    case 'skipped':
-      return { actor: DATADOG, title: `Schedule ${lk.schedules.get(event.scheduleId ?? '')?.name ?? ''} has nobody on call; skipped` };
-    case 'escalated': {
-      const previous = policy && event.stepIndex !== undefined ? policy.steps[event.stepIndex - 1] : undefined;
-      return { actor: DATADOG, title: `Not acknowledged in ${previous?.escalateAfterMinutes ?? minutesOf(event)} min; escalated to step ${(event.stepIndex ?? 0) + 1}` };
-    }
-    case 'repeated':
-      return { actor: DATADOG, title: `Escalation policy repeated (pass ${(event.cycle ?? 0) + 1} of ${(policy?.repeat ?? 0) + 1})` };
-    case 'acknowledged':
-      return ctx.byViewer('ack', event.at)
-        ? { actor: user(lk, event.actorId), title: 'Acknowledged in the web app' }
-        : { actor: user(lk, event.actorId), title: 'Acknowledged from the Datadog On-Call mobile app' };
-    case 'ack_timeout':
-      return { actor: DATADOG, title: `Acknowledgment timeout (${minutesOf(event)} min); page returned to triggered` };
-    case 'urgency_changed':
-      return { actor: { kind: 'monitor', label: monitor ? `Monitor ${monitor.id}` : 'Monitor' }, title: 'Monitor moved from WARN to ALERT; dynamic urgency raised to high' };
-    case 'reassigned':
-      return { actor: user(lk, event.actorId), title: event.text.replace(/^Reassigned by [^:]+? to /, 'Reassigned to ') };
-    case 'snoozed':
-      return { actor: user(lk, event.actorId), title: page.snoozedUntil ? `Snoozed until ${dateTime(page.snoozedUntil)} UTC` : 'Snoozed' };
-    case 'commented':
-      return { actor: user(lk, event.actorId), title: 'Comment', detail: event.text };
-    case 'incident_declared':
-      return { actor: user(lk, event.actorId), title: `Incident ${page.incidentId ?? ''} declared in Datadog Incident Management` };
-    case 'resolved':
-      if (event.reason === 'monitor') return { actor: { kind: 'monitor', label: monitor ? `Monitor ${monitor.id}` : 'Monitor' }, title: 'Monitor recovered; page resolved automatically' };
-      if (event.reason === 'policy') return { actor: DATADOG, title: 'Escalation policy exhausted; page auto-resolved' };
-      return ctx.byViewer('resolve', event.at)
-        ? { actor: user(lk, event.actorId), title: 'Resolved in the web app' }
-        : { actor: user(lk, event.actorId), title: 'Resolved from the Datadog On-Call mobile app' };
   }
 }
 

@@ -6,7 +6,6 @@ import { OnCallProvider, useData, useOnCall } from './lib/oncall';
 import { parseHash, useHash, type Route } from './lib/router';
 import { ToastProvider } from './lib/toast';
 import { Analytics } from './views/Analytics';
-import { Compare, ComparePage } from './views/Compare';
 import { EscalationDetail, EscalationsList } from './views/Escalations';
 import { NotFound } from './views/NotFound';
 import { Overview } from './views/Overview';
@@ -55,10 +54,6 @@ function useRouteTitle(route: Route): string {
       return 'Analytics';
     case 'settings':
       return 'Settings';
-    case 'compare':
-      return 'Compare with Datadog';
-    case 'comparePage':
-      return `Compare #${route.pageId}`;
     case 'notFound':
       return 'Not found';
   }
@@ -102,10 +97,6 @@ function View({ route }: { route: Route }) {
       return <Analytics />;
     case 'settings':
       return <Settings />;
-    case 'compare':
-      return <Compare />;
-    case 'comparePage':
-      return <ComparePage key={route.pageId} pageId={route.pageId} />;
     case 'notFound':
       return <NotFound path={route.path} />;
   }

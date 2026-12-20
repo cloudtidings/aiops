@@ -1,20 +1,10 @@
-# Mock observability apps on Rayfin
+# RTI On-Call and RTI AIOps on Rayfin
 
-This optional extension adds three small web apps that imitate the look and
-workflow of Datadog, Coralogix, and groundcover, backed by the telemetry that
-the AKS demo already stores in the Fabric Eventhouse. They are built as
-Rayfin (the Microsoft Fabric Apps SDK and CLI) projects, so each one can be
-deployed to the Fabric workspace as a static app item.
-
-A fourth app, `rti-oncall`, is the Fabric Real-Time Intelligence side of an
-on-call comparison: the Datadog mock has a Datadog On-Call section and
-`rti-oncall` shows the same pages, schedules, and escalations built with Fabric
-components. See [On-Call: Datadog and Fabric RTI side by side](#on-call-datadog-and-fabric-rti-side-by-side).
-
-> **Unofficial demo mocks.** They are original code written to resemble the
-> public web interfaces of those products and are not affiliated with or
-> endorsed by Datadog, Inc., Coralogix Ltd., or groundcover Inc. No vendor logo,
-> image, or source code is included. Each app shows a disclaimer.
+Use **RTI On-Call** to explore simulated paging and schedules with a fictional
+roster. Use **RTI AIOps** for a [real-user roster](#rti-aiops-real-user-roster)
+with Entra sign-in. Both apps use telemetry from Fabric Eventhouse and can
+author [live Activator alerts](#alert-rules-built-in-the-app) through Fabric
+Functions. The simulated page workflow does not deliver notifications.
 
 ```mermaid
 flowchart LR
@@ -22,80 +12,49 @@ flowchart LR
   E -->|read-only KQL, your az token| A[apps/telemetry<br/>loopback API 127.0.0.1:8787]
   E -->|read-only KQL, signed-in viewer| L[Shared browser client<br/>Entra SPA authentication + auto-refresh]
   E -->|npm run snapshot| S[telemetry.snapshot.json]
-  A -->|dev: live, 15 s refresh| D[datadog-mock]
-  A --> C[coralogix-mock]
-  A --> G[groundcover-mock]
-  A --> R[rti-oncall]
-  L -->|deployed build| D
-  L --> C
-  L --> G
+  A -->|dev: 30 s refresh| R[rti-oncall]
   L --> R
-  S -.->|labeled fallback| D
-  S -.-> C
-  S -.-> G
-  S -.-> R
-  O[apps/oncall<br/>shared on-call engine] -.-> D
-  O -.-> R
+  L --> I[rti-aiops]
+  S -.->|labeled fallback| R
+  O[apps/oncall<br/>shared on-call engine] -.-> R
+  O -.-> I
 ```
 
 ## Layout
 
 | Path | Purpose |
 | --- | --- |
-| [`apps/telemetry/`](../apps/telemetry/) | Shared data layer: read-only Node and authenticated browser Kusto clients, shared bounded KQL, a pure bundle builder (services, dependency edges, traces, joined logs, metric series), a loopback API, a snapshot exporter, and the typed client (`useTelemetry`, query parser, formatters) that all four apps import as `@telemetry`. |
-| [`apps/datadog-mock/`](../apps/datadog-mock/) | Log Explorer, APM service catalog and service pages, service map, trace flame graph and waterfall, Metrics Explorer, a dashboard, Monitors, and On-Call (pages, incidents, teams, schedules, escalation policies, analytics, and settings). |
-| [`apps/oncall/`](../apps/oncall/) | Shared, deterministic on-call engine imported as `@oncall`: seeded teams, schedules, routing rules, escalation policies, and monitors; pages derived from seven days of real service health; viewer actions; analytics; the Datadog and Fabric capability matrix; and cross-links between the two apps. |
-| [`apps/rti-oncall/`](../apps/rti-oncall/) | On-call management for Fabric Real-Time Intelligence: the same pages and schedules expressed as Activator rules, Eventhouse tables, and Power Automate paging flows, plus a capability matrix and a side-by-side page comparison. |
-| [`apps/rti-aiops/`](../apps/rti-aiops/) | Standalone Fabric on-call experience with pages, schedules, escalation flows, Activator rules and analytics, without vendor comparison pages or mock-app cross-links. |
-| [`apps/coralogix-mock/`](../apps/coralogix-mock/) | Dark APM service catalog with derived SLO and health, service drill-down, service map, Explore Logs, Explore Tracing, plus local-only alert definitions for metrics, logs, traces and simulated email/Teams/PagerDuty destinations. |
-| [`apps/groundcover-mock/`](../apps/groundcover-mock/) | Workloads, map, Logs, Traces, Metrics, and Dashboards in the light groundcover layout. |
+| [`apps/telemetry/`](../apps/telemetry/) | Shared `@telemetry` client, bounded KQL, telemetry bundle builder, loopback API and snapshot exporter. |
+| [`apps/oncall/`](../apps/oncall/) | Shared `@oncall` engine: schedules, routing, escalation, monitors, page actions, analytics and Fabric capabilities. |
+| [`apps/rti-oncall/`](../apps/rti-oncall/) | Demo teams, schedules, page timelines and escalation flows over service health history. |
+| [`apps/rti-aiops/`](../apps/rti-aiops/) | Standalone app with an Eventhouse roster, team and schedule setup, escalation policies and workload evidence. |
 
 Each app has `rayfin/rayfin.yml` (static hosting from `packages/frontend`) and a
-Vite, React, and TypeScript frontend with hand-written SVG charts. One hoisted
-install in `apps/` serves all four frontends. RTI On-Call also uses the Rayfin
-client/Fabric authentication SDK and a separately installed Functions package
-for persistent alert authoring.
+Vite, React, and TypeScript frontend. The `apps/` npm workspace builds RTI
+On-Call and provides shared dependencies. Build RTI AIOps separately.
 
-## What is real and what is derived
+## Run RTI On-Call locally
 
-* **Real:** service names, request counts, error rates, latency percentiles,
-  dependency edges, traces and spans, logs, and the two metrics
-  (`demo.requests`, `demo.request.duration`).
-* **Derived deterministically from those numbers:** Apdex (T = 500 ms), SLO and
-  health status, monitor and issue badges.
-* **Not available, so not invented:** CPU and memory, hosts beyond the AKS node,
-  and users. The AKS shop emits varied synthetic log lines (DEBUG to ERROR) from
-  a fixed catalog, with `event.name`, `error.type` and HTTP attributes; the
-  apps show those plus service, pod, node, version, scenario, outcome, and
-  trace and span IDs. The Container Apps job still sends a single fixed body. Navigation entries that the real products have but this
-  data cannot back are visible and show a "Not part of this mock" toast.
-
-## Run locally
-
-Requirements: Node.js 24 or later, Azure CLI signed in to an account that can
+Requirements: Node.js 24, Azure CLI signed in to an account that can
 read the KQL database, and the AKS demo running so that data is flowing.
 
 ```bash
 cd apps
-npm ci
+npm ci --ignore-scripts
 npm ci --ignore-scripts --prefix rti-oncall/packages/functions
-npm ci --ignore-scripts --prefix migration-advisor/packages/functions
 npm test                      # telemetry, on-call engine and alerting tests
 npm run api                   # read-only API on http://127.0.0.1:8787
-npm run dev:datadog           # http://localhost:5181
-npm run dev:coralogix         # http://localhost:5182
-npm run dev:groundcover       # http://localhost:5183
+# In another terminal, also from apps/:
 npm run dev:rti-oncall        # http://localhost:5184
 ```
 
-The function packages are not npm workspaces; install their dependencies
-separately as shown above to resolve the Fabric SDK imports before building
-or running tests.
+The Functions packages are not npm workspaces. For RTI AIOps, also run
+`npm ci --ignore-scripts --prefix rti-aiops/packages/functions` from `apps/`.
 
 The API reads `KUSTO_CLUSTER_URI` and `KUSTO_DATABASE`, or the
 `queryServiceUri` and `databaseName` fields of `output/fabric.local.json` that
-the bootstrap script writes. In dev the apps poll it every 15 seconds and fall
-back to the bundled snapshot when it is not running.
+the bootstrap script writes. In development RTI On-Call polls it every 30 seconds
+and falls back to the bundled snapshot when it is not running.
 
 On Windows, the local API and snapshot exporter launch Azure CLI through
 `cmd.exe` to support the standard `az.cmd` installation. If the API reports an
@@ -105,42 +64,32 @@ updating its source. To create the optional fallback snapshot from Eventhouse,
 run `npm run snapshot` from `apps`; without it, both a live-query failure and a
 missing snapshot leave the dashboard without data.
 
-The Coralogix mock's **Alerts > Alert Definitions** page saves rules in the
-browser and evaluates their current signal against the telemetry window. Its
-**Alerts > Incidents** view records alert-generated incidents locally: a
-triggered condition opens an incident, acknowledgment and assignment are
-simulated, snooze records a local reminder time, and alert recovery resolves it.
-A later trigger edge creates a new incident. This is separate from Datadog's
-manually declared, On-Call Page-linked incidents. Email, Microsoft Teams and
-PagerDuty are simulated notification destinations only; this mock does not
-deliver messages or manage on-call schedules. Coralogix's documented PagerDuty
-connector routes alerts to PagerDuty, where schedules and escalations are
-managed.
-
 ## Deploy to Fabric with Rayfin
 
 The deployed visualization pages can query Eventhouse directly as the signed-in
 viewer and refresh automatically. This uses a single-tenant Microsoft Entra SPA
 registration with delegated Azure Data Explorer `user_impersonation`, authorization
 code flow with PKCE, and no client secret or custom hosted query API. Eventhouse
-permissions still apply to every viewer. The bundled snapshot is a labeled,
-point-in-time fallback, not a live feed.
+permissions still apply to every viewer. RTI On-Call's optional snapshot is a
+point-in-time fallback. It cannot replace the live roster required by RTI AIOps.
 
-Deployment is a two-pass process: first deploy all four apps with the Rayfin
-commands below to generate their hosting URLs and ignored
-`rayfin/.deployments.json` files. Then configure live access:
+First deploy the selected app with Rayfin to generate its hosting URL and
+ignored `rayfin/.deployments.json`. Then configure live access from the
+repository root. The default is RTI On-Call; use `--apps rti-aiops` for RTI
+AIOps or `--apps rti-oncall rti-aiops` for both deployments:
 
 ```bash
 python3 scripts/configure-mock-live.py
 ```
 
 If this reports missing deployment metadata, complete the initial deployment
-for every app first; do not create the metadata files or guess hosting URLs
+for each selected app first; do not create the metadata files or guess hosting URLs
 manually. Localhost development does not need this script.
 
 The script creates or reuses the **Fabric RTI Mock Telemetry** app registration,
 registers each deployed app's `/auth-redirect.html` SPA callback, and writes public
-configuration to each frontend's ignored `.env.local` without replacing its
+configuration to the selected frontends' ignored `.env.local` and
+`.env.production.local` files without replacing their
 Rayfin settings. It discovers the Eventhouse from `output/fabric.local.json`.
 The Azure CLI user needs permission to register an Entra application. The script
 does not create secrets, grant database access, or grant tenant-wide consent.
@@ -153,7 +102,7 @@ does not create secrets, grant database access, or grant tenant-wide consent.
 | `VITE_KUSTO_DATABASE` | The KQL database name. |
 | `VITE_TELEMETRY_MODE=live` | Enable automatic live updates; `snapshot` explicitly opts out. |
 
-Build and redeploy all four apps after configuring them so their bundles include
+Build and redeploy the selected apps after configuring them so their bundles include
 the public live settings. Open each app and select
 **Connect live data** to sign in and consent if requested. Allow the sign-in popup.
 If tenant policy requires administrator consent, that approval must be completed
@@ -166,23 +115,21 @@ sources; alert execution is independent of the visualization refresh.
 
 ```bash
 cd apps
-npm run snapshot -- 60                      # last 60 minutes (plus 7 days of service health) into each app's public/ folder
-npm run build                               # typecheck and build all four
+npm run snapshot -- 60                      # optional RTI On-Call fallback, plus 7 days of service health
+npm run build                               # typecheck and build RTI On-Call
 export RAYFIN_TELEMETRY_OPTOUT=1            # optional
-cd datadog-mock
+cd rti-oncall
 npx @microsoft/rayfin-cli login --tenant <tenant-id>      # interactive sign-in
 npx @microsoft/rayfin-cli up -n --workspace-id <workspace-id>   # dry run
 npx @microsoft/rayfin-cli up --workspace-id <workspace-id>
 ```
 
-Repeat the last two commands in `coralogix-mock`, `groundcover-mock`, and
-`rti-oncall`. Use the signed-in user identity; do not create a service principal
+Use the signed-in user identity; do not create a service principal
 or secret for this.
 Static assets are deployed with `assetAccess: protected`, so the apps are
 private. Each item gets a generated hosting URL of the form
 `https://<generated-name>.webapp.fabricapps.net`. It is not derived from the item
-name: a guessed host such as `datadog-mock-<region>.webapp.fabricapps.net`
-returns `404 The requested application could not be found`. `rayfin up` prints
+name. `rayfin up` prints
 the real one as `hostingUrl` (and a Fabric portal link as `fabricDeepLink`) and
 records both, with the item ID, in `rayfin/.deployments.json` (git-ignored):
 
@@ -205,54 +152,35 @@ action are separate: the latter authorizes direct Eventhouse reads. Re-run
 `npm run snapshot` and `rayfin up` only to update the fallback snapshot or app
 code, not to refresh an already connected live feed.
 
-A snapshot keeps every log line in its window but only a sample of traces (the
-newest, every error, and the slowest), so older minutes of the trace histograms
-lean towards errors; the apps say so next to the chart. The live API keeps the
-newest 2,500 logs plus up to 600 error logs, so in dev mode the log histogram
-over a long window overstates errors in its older minutes.
+## On-call workflows in Fabric
 
-## On-Call: Datadog and Fabric RTI side by side
+RTI On-Call illustrates how to implement each workflow. The paging flows and
+tables below are design examples, not resources created by opening the app.
 
-The Datadog mock has a Datadog On-Call section modelled on the public
-[Datadog On-Call documentation](https://docs.datadoghq.com/service_management/on-call/):
-monitors page a team through its `@oncall-<team>` handle, ordered routing rules
-pick an escalation policy and urgency (with support hours), the policy notifies
-schedule, user, or team targets step by step until someone acknowledges, and
-responders acknowledge, reassign, snooze, comment, declare a page-linked
-incident, or resolve. Declared incidents have a separate browser-local
-On-Call > Incidents workflow for acknowledgment, assignment, resolution, and
-history; these actions do not create external incidents or change page
-escalation state. Schedules have layers, restrictions, and overrides; analytics report
-MTTA, MTTR, escalations, and responder load.
-
-`rti-oncall` applies the same methodology with Fabric Real-Time Intelligence:
-
-| Datadog On-Call | Fabric RTI equivalent in `rti-oncall` |
+| Workflow | Fabric implementation |
 | --- | --- |
 | Monitor with warning and alert thresholds | KQL over `OTELTraces` and an Activator rule with two conditions |
 | Missing data | Activator heartbeat rule |
 | Team, handle, and routing rules | Team roster and routing table in Eventhouse, evaluated by the paging flow |
 | Escalation policy | Power Automate flow with notify, wait for acknowledgment, and repeat steps |
 | Push, SMS, voice, and email | Teams and Outlook through Activator and Power Automate; SMS and voice through Azure Communication Services |
-| Acknowledge from Slack or the mobile app | Teams adaptive card buttons that write the acknowledgment back to Eventhouse |
+| Acknowledge from chat | Teams adaptive card buttons that write the acknowledgment back to Eventhouse |
 | Schedules and overrides | Shift and override tables in Eventhouse, maintained by the app, with ICS export |
 | On-Call Analytics | KQL over the page events and a Real-Time Dashboard |
 
-Both apps render one deterministic model from [`apps/oncall/`](../apps/oncall/),
-so page numbers, responders, and timestamps match. The model is built from the
-seven days of five-minute service health in the snapshot: each monitor
+RTI On-Call uses the [shared engine](../apps/oncall/) to simulate pages from
+seven days of five-minute service health data. Each monitor
 evaluates real error rates and latency, and the nightly AKS stop shows up as
 missing-data pages. Two seeded manual pages are always open, one escalating
 and one acknowledged, so a demo always has live work. Teams, people, schedules,
-and responder behaviour are fictional and simulated. Actions you take in either
-app (acknowledge, reassign, snooze, comment, page) are stored in that browser
+and responder behaviour are fictional and simulated. Actions in RTI On-Call
+(acknowledge, reassign, snooze, comment, page) are stored in that browser
 only and can be reset from the app.
 
 ### RTI AIOps real-user roster
 
-The standalone [`rti-aiops`](../apps/rti-aiops/) app differs from the comparison
-apps: it requires live Eventhouse sign-in and replaces fictional People with
-actual Entra users. The comparison apps retain their original fictional roster.
+The standalone [`rti-aiops`](../apps/rti-aiops/) app requires live Eventhouse
+sign-in and uses actual Entra users instead of RTI On-Call's fictional roster.
 The [extension guide](extending.md#existing-telemetry-inputs-for-rti-aiops)
 describes the existing OpenTelemetry inputs and their limits.
 
@@ -291,7 +219,7 @@ fictional.
    `npm --prefix apps/rti-aiops/packages/functions test` from the repository
    root, then `npx @microsoft/rayfin-cli@2.1.0 up functions deploy` from
    `apps/rti-aiops`. The standalone Functions entry point is compiled under
-   `dist/rti-aiops/`, not the comparison app's `dist/rti-oncall/` directory.
+   `dist/rti-aiops/`, not RTI On-Call's `dist/rti-oncall/` directory.
    The standalone backend uses Functions SDK 2.1.0 with CLI 2.1.0. CLI 2.x writes
    runtime metadata that the older 1.36.2 worker cannot read; upgrade and restore
    the standalone Functions package before deploying it with CLI 2.x. Keep its
@@ -463,33 +391,6 @@ notifications, or control a real Power Automate flow. Invented manual pages and
 simulated human acknowledgments are disabled in this standalone app. Published
 Activator alerts remain the separate execution path described below.
 
-Routes are aligned, and each view links to its counterpart in the other app:
-
-| Datadog mock | `rti-oncall` |
-| --- | --- |
-| `#/on-call` | `#/` |
-| `#/on-call/pages[/<id>]` | `#/pages[/<id>]` |
-| `#/on-call/teams[/<id>]` | `#/teams[/<id>]` |
-| `#/on-call/schedules[/<id>]` | `#/schedules[/<id>]` |
-| `#/on-call/escalation-policies[/<id>]` | `#/escalations[/<id>]` |
-| `#/on-call/analytics` | `#/analytics` |
-| `#/on-call/settings` | `#/settings` |
-| `#/monitors[/<id>]` | `#/rules[/<id>]` |
-| (no counterpart) | `#/rules/new`, `#/rules/<id>/edit` |
-
-`rti-oncall` also has `#/compare`, a 27-row capability matrix, and
-`#/compare/<page-id>`, which lays out one page's lifecycle in Datadog terms next
-to the Fabric components that perform each step. Each row carries one of four
-labels: **Native in Fabric** (6), **Activator + Power Automate** (9), **Built on
-Fabric data** (9), or **Gap** (3). The gaps are declaring an incident (hand off
-to an ITSM tool instead), a dedicated on-call mobile app (Teams mobile
-notifications instead), and cross-organisation paging.
-
-The comparison's schedules, paging and escalation flow are a design demonstration.
-It does not create Power Automate flows or on-call Eventhouse tables. Alert
-authoring is different: the rule builder now creates real Activator items and
-native Teams/email actions directly from the web UI.
-
 ### Alert rules built in the app
 
 Open `#/rules/new`, select **Sign in to Fabric**, and use the Fabric SSO popup.
@@ -520,11 +421,11 @@ five-minute percentiles; it is not the exact percentile over the entire window.
 future notification frequency.
 
 Native actions here are Teams and email only. Power Automate paging, SMS,
-rotations and escalation remain simulated comparison features, not hidden
+rotations and escalation remain simulated features, not hidden
 manual deployment steps. Legacy browser-only rules remain labeled **Local
 demo**; **Publish to Fabric** opens them in the builder with the unsupported
 paging action removed and requires real notification recipients. Resetting
-demo rules in the comparison app's Settings never deletes live alerts. The
+demo rules in RTI On-Call's Settings never deletes live alerts. The
 standalone RTI AIOps Settings page has no Demo panel or demo-reset buttons.
 
 For deployment, `services.functions` must be enabled with `auth.type:
@@ -534,11 +435,6 @@ The Fabric app owner needs Contributor access to the workspace and read access
 to the Eventhouse. Browser users need Execute access to this app and authenticate
 through Fabric SSO. Azure CLI tokens without `Item.Execute.All` cannot be used
 for Rayfin's external token exchange; this does not replace browser SSO.
-
-The hosted URLs in [`apps/oncall/src/links.ts`](../apps/oncall/src/links.ts)
-drive the cross-links. After the first `rayfin up` of each app, put its
-`hostingUrl` there, add the `rti-oncall` URL to `allowedRedirectUris` in
-`apps/rti-oncall/rayfin/rayfin.yml`, then build and deploy both apps again.
 
 ## Security notes
 

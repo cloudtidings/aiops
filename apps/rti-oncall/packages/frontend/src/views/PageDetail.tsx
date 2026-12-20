@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import {
-  ArrowLeftRight,
   BellOff,
   CircleCheck,
   CodeXml,
@@ -24,11 +23,9 @@ import {
   Command,
   CommandBar,
   CommandDivider,
-  CounterpartLink,
   Crumbs,
   Disclosure,
   EmptyState,
-  LinkButton,
   StatusBadge,
   TimeAgo,
   UrgencyBadge,
@@ -230,14 +227,6 @@ export function PageDetail({ id }: { id: number }) {
       <ViewHeader
         eyebrow={`Activator alert #${page.id}`}
         title={page.title}
-        actions={
-          <>
-            <CounterpartLink path={paths.page(page.id)} />
-            <LinkButton href={href(paths.comparePage(page.id))} variant="primary" icon={<ArrowLeftRight size={16} aria-hidden />}>
-              Compare with Datadog
-            </LinkButton>
-          </>
-        }
       >
         <StatusBadge status={page.status} />
         <UrgencyBadge urgency={page.urgency} />
@@ -311,13 +300,6 @@ export function PageDetail({ id }: { id: number }) {
               ]}
             />
           </Card>
-          <a className="compare-cta" href={href(paths.comparePage(page.id))}>
-            <ArrowLeftRight size={18} aria-hidden />
-            <span>
-              <strong>Compare with Datadog</strong>
-              <span>The same page, event by event, in Datadog On-Call terms</span>
-            </span>
-          </a>
         </div>
       </div>
 

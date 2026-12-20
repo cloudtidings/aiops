@@ -1,9 +1,3 @@
-/**
- * Vendor-neutral on-call model. The Datadog mock and the Fabric RTI on-call app
- * render the same objects with their own vocabulary, so a page has the same
- * number, responders and timestamps in both.
- */
-
 export type Urgency = 'high' | 'low';
 export type PageStatus = 'triggered' | 'acknowledged' | 'resolved';
 /** `warn` and `alert` follow monitor thresholds; `no_data` is a heartbeat monitor. */
@@ -146,7 +140,7 @@ export interface RuleActions {
   email: { to: string[] } | null;
 }
 
-/** Present on rules created in the app's rule builder; seeded rules mirror Datadog monitors instead. */
+/** Present on rules created in the app's rule builder, not on seeded rules. */
 export interface AuthoredRule {
   /** Stopped rules are kept but not evaluated, like a stopped Activator rule. */
   enabled: boolean;
@@ -180,8 +174,6 @@ export interface Monitor {
   /** `below` fires when the value drops to a threshold, for example a falling request rate. Defaults to `above`. */
   comparison?: 'above' | 'below';
   unit: 'ratio' | 'ms' | 'minutes' | 'rpm';
-  /** Datadog-style monitor query, shown for reference. */
-  query: string;
   message: string;
   authored?: AuthoredRule;
 }

@@ -3,28 +3,20 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Rayfin observability mocks, RTI On-Call, and a local-first observability migration and cost advisor.",
+  "description": "RTI On-Call and shared Fabric telemetry and on-call libraries.",
   "workspaces": [
     "telemetry",
     "oncall",
-    "datadog-mock/packages/frontend",
-    "coralogix-mock/packages/frontend",
-    "groundcover-mock/packages/frontend",
-    "rti-oncall/packages/frontend",
-    "migration-advisor/packages/frontend"
+    "rti-oncall/packages/frontend"
   ],
   "scripts": {
     "api": "npm run -w @rti-mock/telemetry api",
     "snapshot": "npm run -w @rti-mock/telemetry snapshot --",
     "test:telemetry-client": "node --test telemetry/client/test/*.test.mjs",
-    "test": "npm run test:telemetry-client && npm run -w @rti-mock/telemetry test && npm run -w @rti-mock/oncall test && npm run -w @rti-mock/coralogix-frontend test && npm --prefix rti-oncall/packages/functions test && npm --prefix migration-advisor/packages/functions test && npm run -w @rti-mock/migration-advisor-frontend test",
+    "test": "npm run test:telemetry-client && npm run -w @rti-mock/telemetry test && npm run -w @rti-mock/oncall test && npm --prefix rti-oncall/packages/functions test",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "build": "npm run build --workspaces --if-present",
-    "dev:datadog": "npm run -w @rti-mock/datadog-frontend dev",
-    "dev:coralogix": "npm run -w @rti-mock/coralogix-frontend dev",
-    "dev:groundcover": "npm run -w @rti-mock/groundcover-frontend dev",
-    "dev:rti-oncall": "npm run -w @rti-mock/rti-oncall-frontend dev",
-    "dev:migration-advisor": "npm run -w @rti-mock/migration-advisor-frontend dev"
+    "dev:rti-oncall": "npm run -w @rti-mock/rti-oncall-frontend dev"
   },
   "dependencies": {
     "@azure/msal-browser": "^4.30.0",

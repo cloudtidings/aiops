@@ -3,7 +3,7 @@ import { Download, Plus, Search, UserCheck } from 'lucide-react';
 import { dateTime, type Page, type PageStatus, type Urgency } from '@oncall';
 import { NewPageDialog } from '../components/dialogs';
 import { PageTable } from '../components/oncall';
-import { Card, CodeBlock, Command, CommandBar, CounterpartLink, Disclosure, Segmented, SupportBadge, ViewHeader } from '../components/ui';
+import { Card, CodeBlock, Command, CommandBar, Disclosure, Segmented, SupportBadge, ViewHeader } from '../components/ui';
 import { capability, downloadFile } from '../lib/fabric';
 import { useOnCall } from '../lib/oncall';
 
@@ -73,7 +73,7 @@ export function PagesList({ q }: { q: string }) {
 
   return (
     <>
-      <ViewHeader eyebrow="Activator alerts" title="Pages" actions={<CounterpartLink path="/pages" />}>
+      <ViewHeader eyebrow="Activator alerts" title="Pages">
         Every page raised by an Activator rule or by hand, from {dateTime(model.dataFrom)} to {dateTime(now)} UTC.
       </ViewHeader>
       <CommandBar label="Page commands" end={cap && <SupportBadge support={cap.support} />}>

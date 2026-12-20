@@ -9,22 +9,6 @@ export interface RoutingContext {
   monitorType: string;
 }
 
-const QUERY_FIELD: Record<RoutingField, string> = {
-  env: 'tags.env',
-  service: 'groups.service',
-  priority: 'priority',
-  alert_status: 'alert_status',
-  monitor_type: 'monitor.type',
-};
-
-/** Datadog-style query text for a rule, for example `tags.env:prod priority:(1 OR 2)`. */
-export function ruleQuery(rule: RoutingRule): string {
-  if (!rule.conditions.length) return '*';
-  return rule.conditions
-    .map(({ field, values }) => `${QUERY_FIELD[field]}:${values.length > 1 ? `(${values.join(' OR ')})` : values[0]}`)
-    .join(' ');
-}
-
 function value(context: RoutingContext, field: RoutingField): string {
   switch (field) {
     case 'env':
@@ -48,7 +32,7 @@ export function contextFor(monitor: Monitor, alertStatus: AlertStatus): RoutingC
   return { env: monitor.env, service: monitor.service, priority: monitor.priority, alertStatus, monitorType: monitor.type };
 }
 
-/** Rules run in order and the first match wins, as in Datadog team page routing. */
+/** Rules run in order and the first match wins. */
 export function routeFor(team: Team, context: RoutingContext): RoutingRule | null {
   return team.routingRules.find((rule) => matches(rule.conditions, context)) ?? null;
 }

@@ -4,8 +4,8 @@ import { clock, shiftAround, type Lookup, type RoutingRule, type SupportHours, t
 import { NewPageDialog } from '../components/dialogs';
 import { PageTable } from '../components/oncall';
 import { targetSummary } from '../components/flow';
-import { AvatarStack, Card, CapabilityList, CodeBlock, Command, CommandBar, CounterpartLink, Crumbs, Disclosure, EmptyState, Person, ViewHeader } from '../components/ui';
-import { conditionKql, conditionText, flowName, routingActionText, ruleQuery } from '../lib/fabric';
+import { AvatarStack, Card, CapabilityList, CodeBlock, Command, CommandBar, Crumbs, Disclosure, EmptyState, Person, ViewHeader } from '../components/ui';
+import { conditionKql, conditionText, flowName, routingActionText } from '../lib/fabric';
 import { useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
 
@@ -35,7 +35,7 @@ export function TeamsList() {
   const [creating, setCreating] = useState(false);
   return (
     <>
-      <ViewHeader eyebrow="OnCallTeams table" title="Teams" actions={<CounterpartLink path="/teams" />}>
+      <ViewHeader eyebrow="OnCallTeams table" title="Teams">
         Teams own Activator rules, routing rules in OnCallRouting, schedules and an escalation flow.
       </ViewHeader>
       <CommandBar label="Team commands">
@@ -157,9 +157,6 @@ function RuleCard({ rule, index, lk }: { rule: RoutingRule; index: number; lk: L
           )}
         </div>
       </div>
-      <div className="rrule__dd">
-        Datadog routing query: <code>{ruleQuery(rule)}</code>
-      </div>
     </li>
   );
 }
@@ -188,7 +185,7 @@ export function TeamDetail({ id }: { id: string }) {
   return (
     <>
       <Crumbs items={[{ label: 'Teams', to: paths.teams() }, { label: team.name }]} />
-      <ViewHeader eyebrow={`Team · @${team.handle}`} title={team.name} actions={<CounterpartLink path={paths.team(team.id)} />}>
+      <ViewHeader eyebrow={`Team · @${team.handle}`} title={team.name}>
         {team.description}
       </ViewHeader>
       <CommandBar label="Team commands">

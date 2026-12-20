@@ -1,4 +1,4 @@
-// Loopback-only, read-only API used by the mock apps during local development.
+// Loopback-only, read-only API used by the RTI apps during local development.
 //   node server.mjs            -> http://127.0.0.1:8787/api/telemetry?minutes=60
 // It binds to 127.0.0.1, answers GET only and holds no credentials: queries run
 // with your Azure CLI sign-in.

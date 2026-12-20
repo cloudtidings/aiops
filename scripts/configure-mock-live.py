@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Configure secretless, delegated browser access to the mock apps' Eventhouse."""
+"""Configure secretless, delegated browser access to Eventhouse for RTI apps."""
 
 import argparse
 import json
@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
-APPS = ("datadog-mock", "coralogix-mock", "groundcover-mock", "rti-oncall")
+APPS = ("rti-oncall",)
 APP_NAME = "Fabric RTI Mock Telemetry"
 RESOURCE = "https://kusto.kusto.windows.net"
 
@@ -138,9 +138,9 @@ def configure(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--callback-path", default="/auth-redirect.html",
-                        help="MSAL callback page path shared by all four frontends.")
+                        help="MSAL callback page path for the selected frontends.")
     parser.add_argument("--apps", nargs="+", choices=(*APPS, "rti-aiops"), default=APPS,
-                        help="Configure only these deployed apps (defaults to the four comparison apps).")
+                        help="Configure only these deployed apps (defaults to rti-oncall).")
     args = parser.parse_args()
     try:
         configure(args)

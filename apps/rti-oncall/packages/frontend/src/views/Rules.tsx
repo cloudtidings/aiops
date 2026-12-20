@@ -5,7 +5,7 @@ import { MonitorChart, Sparkline, StateStrip } from '../components/charts';
 import { NewPageDialog } from '../components/dialogs';
 import { ExportDialog } from '../components/export';
 import { KeyValue, PageTable } from '../components/oncall';
-import { Button, Card, CapabilityList, CodeBlock, Command, CommandBar, CommandDivider, CounterpartLink, Crumbs, Dialog, Disclosure, EmptyState, Person, Segmented, StateBadge, TimeAgo, ViewHeader } from '../components/ui';
+import { Button, Card, CapabilityList, CodeBlock, Command, CommandBar, CommandDivider, Crumbs, Dialog, Disclosure, EmptyState, Person, Segmented, StateBadge, TimeAgo, ViewHeader } from '../components/ui';
 import { ruleKql, SIGNAL_LABEL } from '../lib/fabric';
 import { useOnCall } from '../lib/oncall';
 import { href, navigate, paths } from '../lib/router';
@@ -42,7 +42,7 @@ export function RulesList() {
 
   return (
     <>
-      <ViewHeader eyebrow="Activator" title="Activator rules" actions={<CounterpartLink path="/rules" />}>
+      <ViewHeader eyebrow="Activator" title="Activator rules">
         Create real Activator alerts and native notification actions on OTELTraces. Seeded and browser-only rules below are demo simulations, separate from live Fabric alerts.
       </ViewHeader>
       <LiveAlertsConnection />
@@ -269,7 +269,7 @@ export function RuleDetail({ id }: { id: number }) {
   return (
     <>
       <Crumbs items={[{ label: 'Activator rules', to: paths.rules() }, { label: monitor.name }]} />
-      <ViewHeader eyebrow={`Activator · ${authored ? 'built in this app' : 'rule set'} ${monitor.id}`} title={monitor.name} actions={<CounterpartLink path={authored ? paths.rules() : paths.rule(monitor.id)} label={authored ? 'Datadog monitors' : undefined} />}>
+      <ViewHeader eyebrow={`Activator · ${authored ? 'built in this app' : 'rule set'} ${monitor.id}`} title={monitor.name}>
         {fabric ? <span className="badge badge--info">{stopped ? 'Stopped in Fabric' : 'Running in Fabric'}</span> : status && !stopped && <StateBadge state={status.state} />}
         <RuleBadges monitor={monitor} />
         <a href={href(paths.team(monitor.teamId))} className="team-chip">
@@ -318,7 +318,7 @@ export function RuleDetail({ id }: { id: number }) {
           <Card title={fabric ? 'Historical preview (snapshot)' : 'Last 24 hours (demo)'} icon={Activity} subtitle={status ? `Preview value ${formatMonitorValue(monitor, status.value)} · ${thresholds(monitor)}` : undefined}>
             {status ? monitor.signal === 'no_data' ? <StateStrip points={status.points} now={now} /> : <MonitorChart monitor={monitor} points={status.points} now={now} /> : <EmptyState title="No evaluations yet" />}
           </Card>
-          <Card title="Rules" icon={Zap} subtitle={authored ? `${rules.length} Activator rule${rules.length === 1 ? '' : 's'} run this alert` : `${rules.length} Activator rule${rules.length === 1 ? '' : 's'} stand in for this Datadog monitor`}>
+          <Card title="Rules" icon={Zap} subtitle={`${rules.length} Activator rule${rules.length === 1 ? '' : 's'} run this alert`}>
             <ul className="arules">
               {rules.map((rule) => (
                 <li key={rule.name} className="arule">
@@ -387,15 +387,6 @@ export function RuleDetail({ id }: { id: number }) {
               <p className="muted small rb-made__note">{fabric ? 'The source, thresholds and actions are saved in Activator. Closing this page does not stop evaluation.' : 'Use Publish to Fabric to create a persistent alert with native notification actions.'}</p>
             </Card>
           )}
-          <Card title={authored ? 'Same monitor in Datadog' : 'Datadog monitor it replaces'}>
-            <KeyValue
-              items={[
-                ['Monitor', authored ? 'Not created; equivalent query' : `#${monitor.id}`],
-                ['Query', <code className="inline-code wrap">{monitor.query}</code>],
-                ['Message', <span className="small">{monitor.message || <span className="muted">None</span>}</span>],
-              ]}
-            />
-          </Card>
           <Card title="How this works in Fabric">
             <CapabilityList ids={authored ? ['authoring', 'monitors', 'thresholds'] : monitor.signal === 'no_data' ? ['no-data', 'monitors'] : ['monitors', 'thresholds', 'auto-resolve']} />
           </Card>

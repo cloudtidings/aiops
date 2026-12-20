@@ -333,7 +333,7 @@
         "colorRulesDisabled": true,
         "colorRules": []
       },
-      "description": "Synthetic rage/dead/error-click heuristic events. These are demo signals, not Datadog's proprietary detection."
+      "description": "Synthetic rage, dead and error clicks identified by demo heuristics."
     },
     {
       "id": "733109c0-2a95-460a-a770-000000000015",

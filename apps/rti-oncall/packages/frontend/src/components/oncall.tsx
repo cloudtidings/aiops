@@ -73,7 +73,7 @@ export function PageTable({ pages, empty = 'No pages match', caption, showTeam =
   );
 }
 
-const ACTOR_ICON: Record<ActorKind, LucideIcon> = { activator: Zap, flow: Workflow, user: UserCheck, app: AppWindow, monitor: Zap, datadog: Zap };
+const ACTOR_ICON: Record<ActorKind, LucideIcon> = { activator: Zap, flow: Workflow, user: UserCheck, app: AppWindow };
 
 export function ActorChip({ described }: { described: Described }) {
   const { lk } = useOnCall();

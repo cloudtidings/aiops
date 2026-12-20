@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { CalendarClock, CalendarRange, ChevronLeft, ChevronRight, Download, Layers, RotateCcw, UserCog } from 'lucide-react';
 import { DAY, dateTime, HOUR, ONCALL_TABLES_KQL, scheduleView, shiftAround, toIcs, type Layer, type Lookup, type Schedule } from '@oncall';
 import { Gantt } from '../components/gantt';
-import { AvatarStack, Button, Card, CapabilityList, CodeBlock, Command, CommandBar, CounterpartLink, Crumbs, Disclosure, EmptyState, Person, Segmented, ViewHeader, toneOf } from '../components/ui';
+import { AvatarStack, Button, Card, CapabilityList, CodeBlock, Command, CommandBar, Crumbs, Disclosure, EmptyState, Person, Segmented, ViewHeader, toneOf } from '../components/ui';
 import { downloadFile, utc } from '../lib/fabric';
 import { useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
@@ -33,7 +33,7 @@ export function SchedulesList() {
   const { model, lk, now } = useOnCall();
   return (
     <>
-      <ViewHeader eyebrow="OnCallShifts table" title="Schedules" actions={<CounterpartLink path="/schedules" />}>
+      <ViewHeader eyebrow="OnCallShifts table" title="Schedules">
         Rotations are computed by this app and stored as shift rows in the Eventhouse. Fabric has no native on-call scheduler.
       </ViewHeader>
       <CommandBar label="Schedule commands">
@@ -129,7 +129,7 @@ export function ScheduleDetail({ id }: { id: string }) {
   return (
     <>
       <Crumbs items={[{ label: 'Schedules', to: paths.schedules() }, { label: schedule.name }]} />
-      <ViewHeader eyebrow={`Schedule · ${team?.name ?? schedule.teamId}`} title={schedule.name} actions={<CounterpartLink path={paths.schedule(schedule.id)} />}>
+      <ViewHeader eyebrow={`Schedule · ${team?.name ?? schedule.teamId}`} title={schedule.name}>
         {schedule.layers.length} layer{schedule.layers.length === 1 ? '' : 's'}, {schedule.overrides.length} override{schedule.overrides.length === 1 ? '' : 's'}, time zone {schedule.timezone}.
       </ViewHeader>
       <CommandBar

@@ -167,7 +167,7 @@
 
   .kpis--2,
   .grid--split,
-  .parity__list {
+  .capabilities__list {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -276,151 +276,10 @@
     flex-wrap: wrap;
   }
 
-  .table--matrix tr {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .table--matrix td {
-    grid-column: 1 / -1;
-    order: 2;
-  }
-
-  .table--matrix td.cell-area {
-    grid-column: 1;
-    order: 0;
-    font-size: 14px;
-  }
-
-  .table--matrix td[data-label='Support'] {
-    grid-column: 2;
-    order: 1;
-  }
-
-  .table--matrix td.cell-area::before,
-  .table--matrix td[data-label='Support']::before {
-    display: none;
-  }
-
-  .table--matrix td.cell-links {
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: 4px 12px;
-  }
-
-  .table--matrix td.cell-links::before {
-    display: none;
-  }
-
-  .row--gap td:first-child {
-    box-shadow: none;
-  }
-
-  .row--gap {
-    box-shadow: inset 3px 0 0 var(--danger);
-    background: #fffbfb;
-  }
-
-  .row--gap td {
-    background: transparent;
-  }
-
-  .vs-head {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .vs-head::before {
-    display: none;
-  }
-
-  .vs,
-  .vs tbody,
-  .vs tr,
-  .vs th,
-  .vs td {
-    display: block;
-  }
-
-  .vs thead {
-    display: none;
-  }
-
-  .vs tr {
-    padding: 12px;
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  .vs tbody tr:last-child {
-    border-bottom: 0;
-  }
-
-  .vs tbody th.vs__time {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    width: auto;
-    padding: 0 0 8px 8px;
-    border: 0;
-  }
-
-  .vs__cell,
-  .vs__cell--rti {
-    margin-top: 6px;
-    padding: 10px;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius);
-  }
-
-  .vs__cell--dd {
-    border-right: 1px solid var(--border-subtle);
-  }
-
-  .vs tbody tr:last-child > td {
-    border-bottom: 1px solid var(--border-subtle);
-  }
-
-  .vs__cell::before {
-    content: attr(data-label);
-    display: block;
-    margin-bottom: 6px;
-    font-size: 11px;
-    font-weight: 700;
-    color: var(--text-2);
-  }
-
   .rrule__grid,
   .fcond__branches,
-  .concepts__row,
   .shifts li {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .concepts__row {
-    gap: 4px;
-  }
-
-  .parity-strip {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
-  }
-
-  .parity-tile {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 10px;
-    padding: 10px 12px;
-  }
-
-  .parity-tile__n {
-    margin-left: auto;
-    font-size: 20px;
-    line-height: 24px;
-  }
-
-  .parity-tile .badge {
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .next {
@@ -501,21 +360,6 @@
     right: 12px;
     bottom: 12px;
     width: calc(100vw - 24px);
-  }
-
-  .pick__more {
-    justify-content: stretch;
-  }
-
-  .pick__more .filter {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-
-  .pick__more .select {
-    width: 100%;
-    min-width: 0;
-    max-width: none;
   }
 }
 

@@ -21,9 +21,8 @@ The sample provides several delivery surfaces over one telemetry store:
 | --- | --- | --- | --- |
 | **Grafana dashboards** | Azure Managed Grafana + KQL | Operational exploration | Metrics, Logs, and Traces dashboards with a trace waterfall and service map |
 | **Fabric dashboards** | Fabric Real-Time Dashboards | Native workspace visualization | Three matching dashboards with linked filters and trace investigation |
-| **Observability apps (optional)** | Rayfin + React + TypeScript | Compare familiar observability workflows | Unofficial Datadog, Coralogix, and groundcover mock apps |
-| **RTI On-Call app (optional)** | Rayfin + Fabric Functions + Activator | Compare on-call designs and author alerts | Simulated pages/schedules plus persistent, live Teams/email alert rules |
-| **Migration advisor (optional)** | Rayfin + React + Fabric Functions | Plan migration, compare costs live, generate OTel configuration, and review Datadog imports | Regional Fabric rates/reservations, retention and UI choices, one-time loads, Agent coexistence, and reviewed gauge dashboard/stopped-alert conversion |
+| **RTI On-Call (optional)** | Rayfin + Fabric Functions + Activator | Explore on-call workflows and author alerts | Simulated pages and schedules plus persistent, live Teams/email alert rules |
+| **RTI AIOps (optional)** | Rayfin + Eventhouse + Entra | Manage an on-call roster with real identities | Registered users, teams, schedules, escalation policies and telemetry evidence |
 | **AI agents (optional)** | Eventhouse/Grafana MCP + Agent Skills | Natural-language investigation | Queries and correlated evidence from the same telemetry |
 
 Core functionality includes:
@@ -156,28 +155,14 @@ The [AKS workload demo](docs/aks-demo.md) is Terraform-only and opt-in. It adds
 six services, a load generator, and an in-cluster collector to keep dashboards
 live. AKS records use environment `aks`; the finite job uses `demo`.
 
-The [Fabric apps guide](docs/mock-apps.md) covers all four Rayfin apps. Local
-visualizations query the loopback API; configured deployments query Eventhouse
-directly with the signed-in viewer's Entra identity and refresh automatically.
-A point-in-time snapshot remains available as a labeled fallback. RTI On-Call's
+The [Fabric apps guide](docs/mock-apps.md) covers RTI On-Call and RTI AIOps.
+RTI On-Call can use the local loopback API or a labeled snapshot. Configured
+deployments query Eventhouse directly with the viewer's Entra identity.
+RTI AIOps requires live sign-in for its roster. RTI On-Call's
 authenticated alert backend separately creates live
 Activator rules. Its current backend expects a KQL database named
 `observability` in the app's workspace; follow the app-specific setup guidance
 rather than assuming the baseline `Observability` name works unchanged.
-
-The separate [migration and cost advisor](docs/migration-advisor.md) maps source
-features to Grafana, Fabric, and companion services, and compares customer-entered
-cost assumptions. Planning runs locally without vendor credentials. Its optional
-authenticated Datadog connector discovers definitions, previews a deliberately
-limited gauge conversion, and creates new Fabric dashboards and **stopped**
-Activator alerts after explicit review. Datadog Agent guidance preserves the
-existing Agent and uses a separate OTLP fan-out pilot, not an unverified native
-Agent mirror.
-
-The calculator uses dated regional Fabric retail prices and defaults to a
-one-year reservation, with separate retention, UI and one-time-load controls.
-**Exact alignment with the supplied formal Excel calculator is pending access
-to its workbook formulas**; capacity sizing is still explicitly illustrative.
 
 ---
 
@@ -207,7 +192,7 @@ Ports are published on loopback only. This collector filters and transforms
 synthetic telemetry and writes it to a **debug exporter**, not Fabric. The Azure
 collector's internal endpoint cannot be called directly from a laptop.
 
-### 3. Run the optional apps
+### 3. Run RTI On-Call
 
 With readable telemetry in Fabric and Azure CLI signed in:
 
@@ -218,19 +203,14 @@ npm ci --ignore-scripts --prefix rti-oncall/packages/functions
 npm run api
 ```
 
-In a separate terminal, from `apps/`, start one frontend:
+In a separate terminal, from `apps/`, start the frontend:
 
 ```shell
-npm run dev:datadog       # http://localhost:5181
-# Alternatives:
-npm run dev:coralogix     # http://localhost:5182
-npm run dev:groundcover   # http://localhost:5183
 npm run dev:rti-oncall    # http://localhost:5184
-npm run dev:migration-advisor # http://localhost:5185; no telemetry API required
 ```
 
-The read-only API listens on `127.0.0.1:8787`; frontends refresh every 15 seconds
-and fall back to their bundled snapshot when the API is unavailable.
+The read-only API listens on `127.0.0.1:8787`. RTI On-Call refreshes every 30 seconds
+and falls back to a bundled snapshot, if available, when the API is unavailable.
 Deployment, direct Eventhouse sign-in, Fabric SSO, and live alert authoring require the additional steps in
 the [apps guide](docs/mock-apps.md).
 
@@ -360,11 +340,8 @@ fabric-rti-monitoring/
 ├── apps/
 │   ├── telemetry/
 │   ├── oncall/
-│   ├── datadog-mock/
-│   ├── coralogix-mock/
-│   ├── groundcover-mock/
-│   ├── rti-oncall/
-│   └── migration-advisor/
+│   ├── rti-aiops/
+│   └── rti-oncall/
 ├── scripts/
 ├── tests/
 ├── .github/skills/
@@ -437,11 +414,12 @@ in collector logs, not in Fabric.
 
 ### App snapshots or Fabric sign-in
 
-For automatic deployed updates, run `python3 scripts/configure-mock-live.py`,
-rebuild, and redeploy the four mocks, then select **Connect live data** in each
-app. The viewer needs KQL database read access and may need consent for the
+For automatic deployed updates, run `python3 scripts/configure-mock-live.py`
+for RTI On-Call or add `--apps rti-aiops` for RTI AIOps. Rebuild and redeploy
+the selected app, then select **Connect live data**. The viewer needs KQL
+database read access and may need consent for the
 delegated Azure Data Explorer permission. A snapshot label means the displayed
-data is not live; `npm run snapshot -- 60` from `apps/` refreshes only that fallback.
+data is not live; `npm run snapshot -- 60` from `apps/` refreshes only the RTI On-Call fallback.
 Use the generated `hostingUrl` and allow the Fabric and live-data sign-in popups.
 Starting live Activator rules can send real notifications;
 save them stopped if you only want to demonstrate authoring.
@@ -472,6 +450,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and
 
 Sample code is [MIT licensed](LICENSE). Third-party software and product assets
 retain their respective licenses and usage terms in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The optional vendor-style apps
-are unofficial original demo mocks, not affiliated with or endorsed by those
-vendors.
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

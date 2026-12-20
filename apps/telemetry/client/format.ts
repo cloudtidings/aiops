@@ -1,4 +1,4 @@
-/** Small formatting helpers shared by the mock apps. */
+/** Small formatting helpers shared by the RTI apps. */
 
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms)) return '–';

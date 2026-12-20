@@ -85,7 +85,7 @@ test('denied saves, absent read-back and conflicting read-back never claim persi
   } }, policy(), directory), /Table Ingestor/);
 });
 
-test('standalone uses only persisted policies, without altering comparison defaults or assigning shifts', () => {
+test('standalone uses only persisted policies, without altering demo defaults or assigning shifts', () => {
   const roster = { users: [user], currentUserId: userId };
   const now = Date.parse('2026-11-02T18:00:00Z');
   assert.deepEqual(buildRosterSeed(now, roster, [team], []).policies, []);

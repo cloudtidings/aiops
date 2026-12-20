@@ -1,6 +1,6 @@
 import type { Monitor, MonitorSignal, RuleActions, Team } from './types.ts';
 
-/** Ids for rules built in the app start here, clear of the seeded Datadog monitor ids. */
+/** Ids for rules built in the app start here, clear of the seeded monitor ids. */
 export const FIRST_RULE_ID = 900_001;
 export const RULE_WINDOWS = [5, 10, 15, 30, 60] as const;
 export const SERVICES = ['gateway', 'checkout', 'payment', 'inventory', 'shipping', 'notifications'] as const;
@@ -121,16 +121,6 @@ export function validateDraft(draft: RuleDraft, teams: Pick<Team, 'id'>[]): Draf
   return errors;
 }
 
-function datadogQuery(draft: RuleDraft, alert: number): string {
-  const scope = `env:prod,service:${draft.service}`;
-  const op = draft.comparison === 'below' ? '<' : '>';
-  const range = `last_${draft.windowMinutes}m`;
-  if (draft.signal === 'error_rate') return `sum(${range}):sum:trace.server.request.errors{${scope}}.as_count() / sum:trace.server.request.hits{${scope}}.as_count() ${op} ${alert}`;
-  if (draft.signal === 'p95_latency') return `percentile(${range}):p95:trace.server.request{${scope}} ${op} ${alert / 1000}`;
-  if (draft.signal === 'request_rate') return `sum(${range}):sum:trace.server.request.hits{${scope}}.as_rate() * 60 ${op} ${alert}`;
-  return `"datadog.agent.up".over(${draft.service ? `"service:${draft.service}"` : '"kube_namespace:otel-demo"'}).by("host").last(2).count_by_status()`;
-}
-
 /** Builds the stored rule from a valid draft. `previous` keeps the creation stamp when editing. */
 export function draftToMonitor(draft: RuleDraft, id: number, by: string, now: number, previous?: Monitor, enabled = true): Monitor {
   const heartbeat = draft.signal === 'no_data';
@@ -150,7 +140,6 @@ export function draftToMonitor(draft: RuleDraft, id: number, by: string, now: nu
     alert,
     ...(heartbeat ? {} : { comparison: draft.comparison }),
     unit: SIGNAL_UNIT[draft.signal],
-    query: datadogQuery(draft, alert),
     message: draft.message.trim(),
     authored: {
       enabled: previous?.authored?.enabled ?? enabled,

@@ -658,37 +658,3 @@
 .crumbs [aria-current='page'] {
   color: var(--text);
 }
-
-.counterpart {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px 0 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text-2);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.counterpart:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
-  text-decoration: none;
-}
-
-.counterpart__mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 16px;
-  padding: 0 3px;
-  border-radius: 3px;
-  background: #3d3d3d;
-  color: #fff;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-}

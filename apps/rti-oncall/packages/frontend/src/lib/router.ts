@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from 'react';
-import { counterpartUrl, toDatadogPath } from '@oncall';
 
 export type Route =
   | { name: 'overview' }
@@ -17,15 +16,13 @@ export type Route =
   | { name: 'ruleEdit'; id: number }
   | { name: 'analytics' }
   | { name: 'settings' }
-  | { name: 'compare' }
-  | { name: 'comparePage'; pageId: number }
   | { name: 'notFound'; path: string };
 
-export type Section = 'overview' | 'pages' | 'teams' | 'schedules' | 'escalations' | 'rules' | 'analytics' | 'compare' | 'settings';
+export type Section = 'overview' | 'pages' | 'teams' | 'schedules' | 'escalations' | 'rules' | 'analytics' | 'settings';
 
 export interface ParsedRoute {
   route: Route;
-  /** Hash path without the query string, for counterpart links. */
+  /** Hash path without the query string. */
   path: string;
 }
 
@@ -63,9 +60,6 @@ export function parseHash(hash: string): ParsedRoute {
         return { name: 'analytics' };
       case 'settings':
         return { name: 'settings' };
-      case 'compare':
-        if (id === undefined) return { name: 'compare' };
-        return numeric !== null ? { name: 'comparePage', pageId: numeric } : { name: 'notFound', path };
       default:
         return { name: 'notFound', path };
     }
@@ -98,9 +92,6 @@ export function sectionOf(route: Route): Section | null {
       return 'analytics';
     case 'settings':
       return 'settings';
-    case 'compare':
-    case 'comparePage':
-      return 'compare';
     case 'notFound':
       return null;
   }
@@ -135,15 +126,6 @@ export const paths = {
   ruleEdit: (id: number) => `/rules/${id}/edit`,
   analytics: () => '/analytics',
   settings: () => '/settings',
-  compare: () => '/compare',
-  comparePage: (pageId: number) => `/compare/${pageId}`,
 };
 
 export const href = (path: string) => `#${path}`;
-
-/** The equivalent Datadog mock URL for an RTI path; `/compare/:id` maps to the page itself. */
-export function datadogUrl(rtiPath: string): string | null {
-  const compare = /^\/compare\/(\d+)$/.exec(rtiPath);
-  const target = compare ? `/on-call/pages/${compare[1]}` : toDatadogPath(rtiPath);
-  return counterpartUrl('datadog', target, import.meta.env.DEV);
-}

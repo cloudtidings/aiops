@@ -461,18 +461,6 @@ td .strip__bar {
   border-color: var(--border);
 }
 
-.actor--monitor,
-.actor--datadog {
-  background: #f0f0f0;
-  border-color: #d6d6d6;
-  color: #242424;
-}
-
-.actor--monitor .actor__icon,
-.actor--datadog .actor__icon {
-  background: #3d3d3d;
-}
-
 .notified {
   display: flex;
   flex-direction: column;

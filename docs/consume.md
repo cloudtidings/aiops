@@ -18,7 +18,7 @@ for it, or leaves it to you.
 | Dashboards and apps | Azure Managed Grafana | Azure Data Explorer data source with the Grafana managed identity | Deployed: Metrics, Logs, and Traces dashboards |
 | Dashboards and apps | Fabric Real-Time Dashboards | KQL database data source inside the workspace | Deployed: Metrics, Logs, and Traces dashboards |
 | Dashboards and apps | Power BI | KQL database connector, DirectQuery or import | Optional |
-| Dashboards and apps | Fabric apps | Read-only KQL through the shared telemetry layer | Optional extension: [mock and on-call apps](mock-apps.md) |
+| Dashboards and apps | Fabric apps | Read-only KQL through the shared telemetry layer | Optional extension: [RTI On-Call and RTI AIOps](mock-apps.md) |
 | Explore and analyze | KQL queryset with Copilot | KQL editor; Copilot turns questions into KQL | Optional |
 | Explore and analyze | Notebooks | Kusto Spark connector or Python Kusto client | Optional |
 | Explore and analyze | OneLake | OneLake availability exposes tables as Delta | Optional |
@@ -183,8 +183,8 @@ and [Create a data agent](https://learn.microsoft.com/en-us/fabric/data-science/
   example on `ErrorCount` from `RequestsOverview(5m)`, and send it to Teams,
   email, or Power Automate. See
   [What is Activator](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/data-activator/activator-introduction).
-  The on-call app in [mock apps](mock-apps.md) maps Datadog On-Call features
-  to Activator and other Fabric components.
+  [RTI On-Call](mock-apps.md#alert-rules-built-in-the-app) lets you author
+  Activator alerts with Teams or email actions.
 - **Operations agent** (preview): watches KQL data against business goals and
   recommends actions. See
   [Operations agent](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/operations-agent).

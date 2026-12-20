@@ -1,6 +1,6 @@
 import { AlarmClock, Bell, Contact, Mail, MessageSquare, Phone, RotateCcw, Smartphone, Trash2, UserCog } from 'lucide-react';
 import { DAY, dateTime, duration, shiftsFor, type Channel, type NotificationRule, type Urgency } from '@oncall';
-import { Button, Card, CapabilityList, CodeBlock, CounterpartLink, Disclosure, Person, SupportBadge, ViewHeader } from '../components/ui';
+import { Button, Card, CapabilityList, CodeBlock, Disclosure, Person, SupportBadge, ViewHeader } from '../components/ui';
 import { capability, CHANNEL_FABRIC, CHANNEL_ROUTE } from '../lib/fabric';
 import { useData, useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
@@ -45,7 +45,7 @@ export function Settings() {
 
   return (
     <>
-      <ViewHeader eyebrow="OnCallRoster table · your profile" title="Notification settings" actions={<CounterpartLink path="/settings" />}>
+      <ViewHeader eyebrow="OnCallRoster table · your profile" title="Notification settings">
         How the paging flow reaches {me.name}. Preferences live in OnCallRoster.Preferences and are read by the flow on every step.
       </ViewHeader>
 

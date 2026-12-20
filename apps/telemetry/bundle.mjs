@@ -1,4 +1,4 @@
-// Turns raw Eventhouse rows into the TelemetryBundle that every mock app renders.
+// Turns raw Eventhouse rows into the TelemetryBundle used by the RTI apps.
 // Pure functions only, so the aggregation is unit-tested without network access.
 
 const KIND = {

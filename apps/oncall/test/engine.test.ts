@@ -12,12 +12,9 @@ import {
   pageIdFor,
   reflexDefinition,
   routeFor,
-  ruleQuery,
   scheduleView,
   simulate,
-  toDatadogPath,
   toIcs,
-  toRtiPath,
   validateDraft,
 } from '../src/index.ts';
 import type { EscalationPolicy, History, Monitor, Schedule, Team } from '../src/index.ts';
@@ -67,12 +64,11 @@ const monitor = (overrides: Partial<Monitor>): Monitor => ({
   warn: 0.1,
   alert: 0.2,
   unit: 'ratio',
-  query: '',
   message: '',
   ...overrides,
 });
 
-test('routing takes the first matching rule and renders a Datadog-style query', () => {
+test('routing takes the first matching rule', () => {
   const team = {
     routingRules: [
       { id: 'warn-only', conditions: [{ field: 'alert_status', values: ['warn'] }], actions: [] },
@@ -84,8 +80,6 @@ test('routing takes the first matching rule and renders a Datadog-style query', 
   assert.equal(routeFor(team, { ...context, alertStatus: 'warn' })?.id, 'warn-only');
   assert.equal(routeFor(team, { ...context, alertStatus: 'alert' })?.id, 'prod-p1-p2');
   assert.equal(routeFor(team, { ...context, priority: 4, alertStatus: 'alert' })?.id, 'catch-all');
-  assert.equal(ruleQuery(team.routingRules[1]), 'tags.env:prod priority:(1 OR 2)');
-  assert.equal(ruleQuery(team.routingRules[2]), '*');
 });
 
 const bucket = (minute: number, requests: number, errors: number, service = 'svc') => ({
@@ -172,20 +166,6 @@ test('support hours hold notifications until the window opens', () => {
 test('page numbers depend only on the trigger time and slot', () => {
   assert.equal(pageIdFor(MONDAY + 2 * M, 3), pageIdFor(MONDAY + 4 * M, 3));
   assert.notEqual(pageIdFor(MONDAY, 3), pageIdFor(MONDAY + 5 * M, 3));
-});
-
-test('cross-app links map each Datadog On-Call route to its RTI counterpart and back', () => {
-  const pairs = [
-    ['/on-call', '/'],
-    ['/on-call/pages/1534414', '/pages/1534414'],
-    ['/on-call/escalation-policies/ep-payments', '/escalations/ep-payments'],
-    ['/monitors/314200', '/rules/314200'],
-  ];
-  for (const [datadog, rti] of pairs) {
-    assert.equal(toRtiPath(datadog), rti);
-    assert.equal(toDatadogPath(rti), datadog);
-  }
-  assert.equal(toDatadogPath('/compare'), '/on-call');
 });
 
 test('the model is identical for the same input and always has an escalating and an acknowledged page', () => {

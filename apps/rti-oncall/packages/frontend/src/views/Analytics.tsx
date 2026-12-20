@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChartColumn, CircleAlert, Clock, Download, Gauge, Repeat, Timer, Users } from 'lucide-react';
 import { ANALYTICS_KQL, computeAnalytics, DAY, dateTime, duration, HOUR } from '@oncall';
 import { BarList, DayBars } from '../components/charts';
-import { Avatar, Card, CapabilityList, CodeBlock, Command, CommandBar, CounterpartLink, Disclosure, EmptyState, Kpi, Segmented, ViewHeader } from '../components/ui';
+import { Avatar, Card, CapabilityList, CodeBlock, Command, CommandBar, Disclosure, EmptyState, Kpi, Segmented, ViewHeader } from '../components/ui';
 import { downloadFile } from '../lib/fabric';
 import { useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
@@ -24,7 +24,7 @@ export function Analytics() {
 
   return (
     <>
-      <ViewHeader eyebrow="Real-Time Dashboard · On-Call analytics" title="Analytics" actions={<CounterpartLink path="/analytics" />}>
+      <ViewHeader eyebrow="Real-Time Dashboard · On-Call analytics" title="Analytics">
         Volume, response times and responder load from OnCallPages and OnCallPageEvents, {dateTime(stats.from)} to {dateTime(model.now)} UTC.
       </ViewHeader>
       <CommandBar

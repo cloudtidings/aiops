@@ -1,7 +1,7 @@
 import type { TelemetryState } from './useTelemetry';
 import './telemetry-status.css';
 
-/** Shared only by the four mock shells; independent of each mock's local on-call clock. */
+/** Shared by the RTI apps; independent of the local on-call clock. */
 export function TelemetryStatus({ telemetry, paused = false }: { telemetry: TelemetryState; paused?: boolean }) {
   const { bundle, mode, error, loading, lastSuccessAt, liveConfigured, needsConnect, connecting, connect } = telemetry;
   const instant = bundle?.generatedAt;

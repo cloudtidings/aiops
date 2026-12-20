@@ -1,4 +1,4 @@
-/** Data contract shared by the telemetry API, the snapshot file and the three mock apps. */
+/** Data contract shared by the telemetry API, the snapshot file and the RTI apps. */
 
 export type Severity = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'FATAL';
 export type SpanKind = 'server' | 'client' | 'internal' | 'producer' | 'consumer';

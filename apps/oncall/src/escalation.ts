@@ -99,7 +99,7 @@ interface Cursor {
 }
 
 /**
- * Walks a page through its escalation policy the way Datadog On-Call does: notify the
+ * Walks a page through its escalation policy: notify the
  * step's targets, wait for an acknowledgment, escalate, repeat, and optionally resolve
  * once every pass is exhausted. Everything after `now` is left out.
  */

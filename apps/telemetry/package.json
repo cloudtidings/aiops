@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Read-only telemetry API, snapshot exporter and shared client for the mock observability apps.",
+  "description": "Read-only telemetry API, snapshot exporter and shared client for the RTI apps.",
   "scripts": {
     "api": "node server.mjs",
     "snapshot": "node snapshot.mjs",

@@ -32,7 +32,6 @@ export const SECTIONS: { id: Section; label: string; to: string }[] = [
   { id: 'escalations', label: 'Escalations', to: paths.escalations() },
   { id: 'rules', label: 'Activator rules', to: paths.rules() },
   { id: 'analytics', label: 'Analytics', to: paths.analytics() },
-  { id: 'compare', label: 'Compare with Datadog', to: paths.compare() },
   { id: 'settings', label: 'Settings', to: paths.settings() },
 ];
 

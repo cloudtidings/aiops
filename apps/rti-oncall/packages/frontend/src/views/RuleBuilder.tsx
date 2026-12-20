@@ -25,7 +25,7 @@ import {
   type User,
 } from '@oncall';
 import { MonitorChart, StateStrip } from '../components/charts';
-import { Button, Card, CodeBlock, CounterpartLink, Crumbs, Disclosure, EmptyState, Field, LinkButton, Segmented, StateBadge, ViewHeader } from '../components/ui';
+import { Button, Card, CodeBlock, Crumbs, Disclosure, EmptyState, Field, LinkButton, Segmented, StateBadge, ViewHeader } from '../components/ui';
 import { ruleKql } from '../lib/fabric';
 import { useOnCall } from '../lib/oncall';
 import { href, navigate, paths } from '../lib/router';
@@ -272,7 +272,7 @@ function RuleBuilderForm({ editId, fromId }: { editId?: number; fromId?: number 
   return (
     <>
       <Crumbs items={[{ label: 'Activator rules', to: paths.rules() }, ...(editing ? [{ label: editing.name, to: paths.rule(editing.id) }] : []), { label: editing ? 'Edit' : 'New rule' }]} />
-      <ViewHeader eyebrow="Activator · rule builder" title={title} actions={<CounterpartLink path="/rules" label="Datadog monitors" />}>
+      <ViewHeader eyebrow="Activator · rule builder" title={title}>
         <span className="muted">Create a persistent Activator alert on your Eventhouse with native Teams and email actions. No CLI or separate import is required.</span>
       </ViewHeader>
       <LiveAlertsConnection />

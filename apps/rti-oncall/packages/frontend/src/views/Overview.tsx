@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeftRight, Bell, CalendarClock, CircleAlert, Clock, GitCompareArrows, Plus, RefreshCw, Timer, UserCheck, Users, Workflow } from 'lucide-react';
+import { Bell, CalendarClock, CircleAlert, Clock, Plus, RefreshCw, Timer, UserCheck, Users, Workflow, Zap } from 'lucide-react';
 import { CAPABILITIES, clock, computeAnalytics, duration, shiftAround, SUPPORT_LABEL, WHO_IS_ON_CALL_KQL, type Support } from '@oncall';
 import { NewPageDialog } from '../components/dialogs';
 import { PageTable, PagingFlowSteps, PagingFlowStrip } from '../components/oncall';
-import { Card, CodeBlock, Command, CommandBar, CounterpartLink, Disclosure, Kpi, Person, SupportBadge, ViewHeader } from '../components/ui';
+import { Card, CodeBlock, Command, CommandBar, Disclosure, Kpi, Person, SupportBadge, ViewHeader } from '../components/ui';
 import { SUPPORT_ORDER } from '../lib/fabric';
 import { useData, useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
@@ -50,28 +50,28 @@ function WhoIsOnCall() {
   );
 }
 
-function Parity() {
+function FabricCapabilities() {
   const counts = SUPPORT_ORDER.map((support) => ({ support, count: CAPABILITIES.filter((item) => item.support === support).length }));
   const total = CAPABILITIES.length;
   return (
-    <div className="parity">
-      <div className="parity__bar" role="img" aria-label={counts.map(({ support, count }) => `${SUPPORT_LABEL[support]}: ${count}`).join(', ')}>
+    <div className="capabilities">
+      <div className="capabilities__bar" role="img" aria-label={counts.map(({ support, count }) => `${SUPPORT_LABEL[support]}: ${count}`).join(', ')}>
         {counts.map(({ support, count }) => (
-          <span key={support} className={`parity__seg parity__seg--${support}`} style={{ flexGrow: count }} />
+          <span key={support} className={`capabilities__seg capabilities__seg--${support}`} style={{ flexGrow: count }} />
         ))}
       </div>
-      <ul className="parity__list">
+      <ul className="capabilities__list">
         {counts.map(({ support, count }) => (
           <li key={support}>
             <SupportBadge support={support as Support} />
-            <span className="parity__count">
+            <span className="capabilities__count">
               {count} <span>of {total}</span>
             </span>
           </li>
         ))}
       </ul>
       <p className="muted">
-        Every Datadog On-Call capability mapped to a Fabric approach. Gaps are listed with their workaround, not hidden.
+        How Fabric supports on-call workflows, including gaps that need a workaround.
       </p>
     </div>
   );
@@ -89,14 +89,13 @@ export function Overview() {
 
   return (
     <>
-      <ViewHeader eyebrow="Real-Time Intelligence" title="On-Call overview" actions={<CounterpartLink path="/" />}>
+      <ViewHeader eyebrow="Real-Time Intelligence" title="On-Call overview">
         Activator alerts, schedules and escalation flows over Eventhouse data. As of {clock(now)} UTC ({mode === 'live' ? 'live' : 'snapshot'}).
       </ViewHeader>
       <CommandBar label="Overview commands" end={<Command icon={RefreshCw} label="Refresh" onClick={refresh} />}>
         <Command icon={Plus} label="New page" primary onClick={() => setCreating(true)} />
         <Command icon={Bell} label="All pages" href={href(paths.pages())} />
         <Command icon={CalendarClock} label="Schedules" href={href(paths.schedules())} />
-        <Command icon={GitCompareArrows} label="Compare with Datadog" href={href(paths.compare())} />
       </CommandBar>
 
       <div className="kpis">
@@ -117,8 +116,8 @@ export function Overview() {
             <CodeBlock code={WHO_IS_ON_CALL_KQL} title="KQL queryset · oncall" note="The paging flow runs this query to resolve schedule targets." />
           </Disclosure>
         </Card>
-        <Card title="Datadog parity" icon={ArrowLeftRight} subtitle={`${CAPABILITIES.length} Datadog On-Call capabilities`} actions={<a href={href(paths.compare())}>Open the matrix</a>}>
-          <Parity />
+        <Card title="Fabric capabilities" icon={Zap} subtitle={`${CAPABILITIES.length} on-call capabilities`}>
+          <FabricCapabilities />
         </Card>
       </div>
 

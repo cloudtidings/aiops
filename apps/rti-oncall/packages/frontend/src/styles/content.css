@@ -294,14 +294,6 @@
   background: var(--hover);
 }
 
-.row--gap td {
-  background: #fffbfb;
-}
-
-.row--gap td:first-child {
-  box-shadow: inset 3px 0 0 var(--danger);
-}
-
 .cell-sub {
   display: block;
   margin-top: 2px;
@@ -315,30 +307,9 @@
   min-width: 260px;
 }
 
-.cell-area {
-  font-weight: 600;
-  vertical-align: top;
-}
-
 .cell-strip {
   width: 28%;
   min-width: 180px;
-}
-
-.cell-links {
-  white-space: nowrap;
-}
-
-.cell-links a {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-right: 12px;
-  font-size: 12px;
-}
-
-.table--matrix td {
-  vertical-align: top;
 }
 
 .page-link {

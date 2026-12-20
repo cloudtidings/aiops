@@ -37,7 +37,7 @@ class MockLiveConfigTests(unittest.TestCase):
 
     def test_missing_deployment_provides_first_deploy_guidance(self):
         with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaisesRegex(ValueError, "datadog-mock has no Rayfin deployment metadata") as caught:
+            with self.assertRaisesRegex(ValueError, "rti-oncall has no Rayfin deployment metadata") as caught:
                 configure.redirect_uris(Path(directory), "/auth-redirect.html")
         self.assertIn("up --workspace-id", str(caught.exception))
         self.assertIn("redeploy", str(caught.exception))
@@ -53,7 +53,7 @@ class MockLiveConfigTests(unittest.TestCase):
     def test_redirects_use_the_active_deployed_apps(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for app in configure.APPS:
+            for app in ("rti-oncall", "rti-aiops"):
                 path = root / "apps" / app / "rayfin/.deployments.json"
                 path.parent.mkdir(parents=True)
                 path.write_text(json.dumps({
@@ -61,7 +61,11 @@ class MockLiveConfigTests(unittest.TestCase):
                     "deployments": {"demo": {"hostingUrl": f"https://{app}.webapp.fabricapps.net"}},
                 }))
             self.assertEqual(configure.redirect_uris(root, "/auth-redirect.html"),
-                             [f"https://{app}.webapp.fabricapps.net/auth-redirect.html" for app in configure.APPS])
+                             ["https://rti-oncall.webapp.fabricapps.net/auth-redirect.html"])
+            self.assertEqual(configure.redirect_uris(root, "/auth-redirect.html", ["rti-oncall", "rti-aiops"]), [
+                "https://rti-oncall.webapp.fabricapps.net/auth-redirect.html",
+                "https://rti-aiops.webapp.fabricapps.net/auth-redirect.html",
+            ])
 
     def test_callback_rejects_an_external_or_fragmented_location(self):
         for value in ("https://example.test", "/callback#token", "/callback?token=example"):
@@ -112,7 +116,7 @@ class MockLiveConfigTests(unittest.TestCase):
             self.assertIn("VITE_ENTRA_CLIENT_ID=public-client", production_env.read_text())
             self.assertIn("VITE_KUSTO_DATABASE=observability", production_env.read_text())
             self.assertNotIn("VITE_RAYFIN_API_URL", production_env.read_text())
-            self.assertFalse((root / "apps/datadog-mock").exists())
+            self.assertFalse((root / "apps/rti-oncall").exists())
             request = azure.call_args.args
             body = json.loads(request[request.index("--body") + 1])
             self.assertEqual(body["spa"]["redirectUris"], [
