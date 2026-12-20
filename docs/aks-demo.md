@@ -3,15 +3,16 @@
 This optional extension adds a small Azure Kubernetes Service (AKS) cluster that
 runs six instrumented microservices and a load generator. Unlike the manual
 Container Apps job, it sends telemetry **continuously** to the same Fabric KQL
-database, so dashboards stay live. It is Terraform-only and off by default
-(`deploy_aks = false`).
+database, so dashboards stay live. The main setup supports Bicep; the manual Terraform path below remains
+available and off by default (`deploy_aks = false`).
 
 The [main Bash entry point](deployment.md#main-deployment-script) also supports
-`ENABLE_AKS=true`. It reuses the same Terraform AKS module through a standalone
-wrapper and places the cluster in `rg-observability-demo-apps` by default,
-separate from the collector and monitoring foundation. Its state is separate
-from the main Terraform deployment described below. Choose one path for each
-cluster; do not apply both to the same resources.
+`ENABLE_AKS=true`. It uses the
+[Bicep demo template](../infra/optional/aks-demo.bicep) and places the cluster in
+`rg-observability-demo-apps` by default, separate from the collector and
+monitoring foundation. It preserves the Terraform demo sizing, identity and
+networking settings without requiring Terraform. Choose one IaC owner for each
+cluster; do not apply both paths to the same resources.
 
 ```mermaid
 flowchart LR

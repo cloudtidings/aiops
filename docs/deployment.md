@@ -68,7 +68,8 @@ verifies the exact application principal before the collector can start.
 The script reads resource IDs and endpoints from deployment outputs instead of
 hard-coding them. Results and optional AKS state are in the ignored `output/`
 directory; `OUTPUT_DIR` can override it except when deploying the apps.
-Protect and retain that directory, particularly Terraform state.
+Protect and retain that directory. The setup script no longer needs Terraform
+or a Terraform backend, including for AKS provisioning.
 
 ### Opt-in stages
 
@@ -84,7 +85,7 @@ be disabled. There is no silent fallback when prerequisites are missing.
 | `DEPLOY_FABRIC_DASHBOARDS` | Defaults to `true`; publishes the baseline native dashboards. |
 | `RUN_DEMO` | Starts one manual job in the demo group. It does not wait for telemetry acceptance. |
 | `UPDATE_SCHEMA` | Defaults to `true`; applies the reviewed baseline schema to an existing database. Set `false` to reuse the existing schema unchanged. |
-| `ENABLE_AKS` | Provisions the demo cluster through the [standalone Terraform wrapper](../infra/optional/aks-demo/main.tf), reusing the existing AKS module, then installs the chart. Requires Terraform, Helm, kubectl, kubelogin, and `AKS_ADMIN_PRINCIPAL_ID`. |
+| `ENABLE_AKS` | Provisions the demo cluster through the [Bicep template](../infra/optional/aks-demo.bicep), then installs the chart. Requires Helm, kubectl, kubelogin, and `AKS_ADMIN_PRINCIPAL_ID`; Terraform is not required. |
 | `PROVISION_AKS` | Defaults to `true` when AKS is enabled. Set `false` to reuse `AKS_CLUSTER` in the demo group with an existing `AKS_HELM_VALUES` file and an already configured collector federated credential. |
 | `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
 | `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. Requires `FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID`. It does **not** implement Eventstream/Kafka ingestion or projections. |
@@ -100,10 +101,24 @@ be disabled. There is no silent fallback when prerequisites are missing.
 For AKS provisioning, `AKS_ENVIRONMENT` defaults to `demo`, `AKS_PROJECT` to
 `observability`, and `AKS_ADMIN_PRINCIPAL_TYPE` to `User`.
 `AKS_AUTHORIZED_IP_RANGES` accepts a JSON array of approved CIDRs.
-Terraform uses a separate local backend under `output/aks/` and refuses plans
-containing deletion or replacement. Do not point it at the main Terraform
-deployment's state or manage the same cluster with two states. The wrapper
-creates neither the monitoring foundation nor its identity. `KUBECONFIG`
+Bicep runs an Azure what-if and refuses unsuccessful results or proposed resource
+deletions before deployment. The `AKS_DEPLOYMENT` name defaults to
+`observability-aks`. The template keeps the former Terraform demo settings:
+Free control plane, one `Standard_D2ds_v5` Azure Linux node with an ephemeral
+64 GiB OS disk, Cilium over Azure CNI overlay, Entra RBAC with local accounts
+disabled, OIDC/workload identity, and patch/node-image upgrades. This small demo
+profile is not a production recommendation.
+
+The cluster and its administrator grants are deployed in the demo resource group.
+An explicitly scoped
+[federation module](../infra/modules/aks-collector-federation.bicep) adds the
+`otel-demo:otel-collector` service-account trust to the existing identity in the
+monitoring group. The deploying identity needs permission in **both** groups.
+The template creates neither the monitoring foundation nor its identity.
+Do not deploy Bicep over a Terraform-managed cluster without a separate ownership
+transfer; use `PROVISION_AKS=false` to reuse one. The
+[Terraform wrapper](../infra/optional/aks-demo/main.tf) remains available for
+separate manual deployments, but is not called by the setup script. `KUBECONFIG`
 defaults to an isolated file under `output/`.
 
 Rerunning does not migrate or delete an older job/cluster in the monitoring

@@ -94,7 +94,10 @@ if kind == "az":
             "grafanaPrincipalId": "00000000-0000-0000-0000-000000000004",
             "grafanaResourceName": "grafana",
             "platformLogAnalyticsWorkspaceId": "/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.OperationalInsights/workspaces/logs",
+            "aksClusterName": "demo-aks-observability",
         }[key])
+    elif args[:3] == ["deployment", "group", "what-if"]:
+        print(json.dumps({"status": "Succeeded", "changes": [{"changeType": "Delete" if os.environ.get("FAIL_AKS_PLAN") else "Create"}]}))
     elif args[:2] == ["containerapp", "show"]:
         print("Succeeded")
     elif args[:3] == ["grafana", "dashboard", "import"]:
@@ -105,11 +108,6 @@ if kind == "az":
         print("/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.EventHub/namespaces/rum/eventhubs/browser-rum")
     elif args[:3] == ["monitor", "app-insights", "component"]:
         print("InstrumentationKey=public-test-value")
-elif kind == "terraform":
-    if "show" in args:
-        print(json.dumps({"resource_changes": [{"change": {"actions": ["delete", "create"] if os.environ.get("FAIL_AKS_PLAN") else ["create"]}}]}))
-    elif "output" in args:
-        print("demo-aks-observability")
 elif kind == "python":
     if args and args[0].endswith("bootstrap-fabric.py"):
         print(json.dumps({"workspaceId": "00000000-0000-0000-0000-000000000005",
@@ -134,7 +132,7 @@ class SetupTests(unittest.TestCase):
             folder = Path(directory)
             runner = folder / "runner.py"
             runner.write_text(FAKE_RUNNER)
-            for name, kind in (("az", "az"), ("fake-python", "python"), ("terraform", "terraform"),
+            for name, kind in (("az", "az"), ("fake-python", "python"),
                                ("helm", "helm"), ("kubectl", "kubectl"), ("kubelogin", "kubelogin"),
                                ("node", "node")):
                 path = folder / name
@@ -214,18 +212,23 @@ class SetupTests(unittest.TestCase):
     def test_aks_provisions_only_demo_group_and_reuses_monitoring_identity(self):
         result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(any(cmd[0] == "terraform" and "apply" in cmd for cmd in commands))
+        deployment = next(cmd for cmd in commands if cmd[:4] == ["az", "deployment", "group", "create"]
+                          and "infra/optional/aks-demo.bicep" in cmd)
+        self.assertEqual(deployment[deployment.index("--resource-group") + 1], "rg-observability-demo-apps")
+        self.assertIn("collectorIdentityId=/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.ManagedIdentity/userAssignedIdentities/collector", deployment)
+        self.assertFalse(any(cmd[0] == "terraform" for cmd in commands))
         credentials = next(cmd for cmd in commands if cmd[:3] == ["az", "aks", "get-credentials"])
         self.assertEqual(credentials[credentials.index("--resource-group") + 1], "rg-observability-demo-apps")
         helm = next(cmd for cmd in commands if cmd[0] == "helm")
         self.assertIn(f"workloadIdentity.clientId={CLIENT}", helm)
         self.assertIn("kusto.database=DB-Observability", helm)
 
-    def test_aks_replacement_plan_is_not_applied(self):
+    def test_aks_deletion_what_if_is_not_deployed(self):
         result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT, FAIL_AKS_PLAN="true")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("deletion or replacement", result.stderr)
-        self.assertFalse(any(cmd[0] == "terraform" and "apply" in cmd for cmd in commands))
+        self.assertIn("contains deletion", result.stderr)
+        self.assertFalse(any(cmd[:4] == ["az", "deployment", "group", "create"]
+                             and "infra/optional/aks-demo.bicep" in cmd for cmd in commands))
 
     def test_optional_python_integrations_receive_selected_targets(self):
         result, commands = self.run_setup(

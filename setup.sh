@@ -19,6 +19,7 @@ export KUSTO_DATABASE="${KUSTO_DATABASE:-DB-Observability}"
 FOUNDATION_DEPLOYMENT="${FOUNDATION_DEPLOYMENT:-observability-foundation}"
 RUNTIME_DEPLOYMENT="${RUNTIME_DEPLOYMENT:-observability-runtime}"
 DEMO_DEPLOYMENT="${DEMO_DEPLOYMENT:-observability-demo}"
+AKS_DEPLOYMENT="${AKS_DEPLOYMENT:-observability-aks}"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/output}"
 PYTHON="${PYTHON:-python3}"
 
@@ -89,7 +90,6 @@ if [[ "$DEPLOY_GRAFANA" == true ]]; then require GRAFANA_ADMIN_PRINCIPAL_ID; fi
 if [[ "$ENABLE_AKS" == true ]]; then
   if [[ "$PROVISION_AKS" == true ]]; then
     require AKS_ADMIN_PRINCIPAL_ID
-    tool terraform
   else
     for name in AKS_CLUSTER AKS_HELM_VALUES; do require "$name"; done
     [[ -f "$AKS_HELM_VALUES" ]] || fail "AKS_HELM_VALUES must be an existing reviewed Helm values file."
@@ -244,31 +244,18 @@ fi
 if [[ "$ENABLE_AKS" == true ]]; then
   if [[ "$PROVISION_AKS" == true ]]; then
     mkdir -p "$OUTPUT_DIR/aks"
-    export AKS_ADMIN_PRINCIPAL_ID
-    "$PYTHON" - "$OUTPUT_DIR/aks/settings.local.tfvars.json" <<'PY'
-import json, os, sys
-from pathlib import Path
-settings = {key: os.environ[name] for key, name in {
-    "subscription_id": "AZURE_SUBSCRIPTION_ID", "tenant_id": "AZURE_TENANT_ID",
-    "resource_group_name": "DEMO_RESOURCE_GROUP", "location": "LOCATION",
-    "collector_identity_id": "COLLECTOR_IDENTITY_ID", "admin_principal_id": "AKS_ADMIN_PRINCIPAL_ID",
-}.items()}
-settings.update(admin_principal_type=os.environ.get("AKS_ADMIN_PRINCIPAL_TYPE", "User"),
-                environment=os.environ.get("AKS_ENVIRONMENT", "demo"),
-                project=os.environ.get("AKS_PROJECT", "observability"),
-                authorized_ip_ranges=json.loads(os.environ.get("AKS_AUTHORIZED_IP_RANGES", "[]")))
-Path(sys.argv[1]).write_text(json.dumps({"settings": settings}))
-PY
-    export TF_DATA_DIR="$OUTPUT_DIR/aks/.terraform"
-    terraform -chdir=infra/optional/aks-demo init -input=false \
-      -backend-config="path=$OUTPUT_DIR/aks/terraform.tfstate"
-    terraform -chdir=infra/optional/aks-demo plan -input=false \
-      -var-file="$OUTPUT_DIR/aks/settings.local.tfvars.json" -out="$OUTPUT_DIR/aks/deploy.tfplan"
-    terraform -chdir=infra/optional/aks-demo show -json "$OUTPUT_DIR/aks/deploy.tfplan" > "$OUTPUT_DIR/aks/plan.local.json"
-    "$PYTHON" -c 'import json,sys; p=json.load(open(sys.argv[1])); assert not any("delete" in r["change"]["actions"] for r in p.get("resource_changes", [])), "AKS plan contains deletion or replacement; review and apply separately"' "$OUTPUT_DIR/aks/plan.local.json"
-    terraform -chdir=infra/optional/aks-demo apply -input=false "$OUTPUT_DIR/aks/deploy.tfplan"
-    AKS_CLUSTER="$(terraform -chdir=infra/optional/aks-demo output -raw cluster_name)"
-    [[ -n "$AKS_CLUSTER" ]] || fail "Terraform returned no AKS cluster name."
+    aks_parameters=("location=$LOCATION" \
+      "clusterName=${AKS_ENVIRONMENT:-demo}-aks-${AKS_PROJECT:-observability}" \
+      "collectorIdentityId=$COLLECTOR_IDENTITY_ID" "adminPrincipalId=$AKS_ADMIN_PRINCIPAL_ID" \
+      "adminPrincipalType=${AKS_ADMIN_PRINCIPAL_TYPE:-User}" \
+      "authorizedIpRanges=${AKS_AUTHORIZED_IP_RANGES:-[]}")
+    az deployment group what-if --resource-group "$DEMO_RESOURCE_GROUP" \
+      --template-file infra/optional/aks-demo.bicep --parameters "${aks_parameters[@]}" \
+      --result-format FullResourcePayloads --output json > "$OUTPUT_DIR/aks/plan.local.json"
+    "$PYTHON" -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p.get("status") == "Succeeded" and isinstance(p.get("changes"),list), "AKS what-if did not return a successful changes list"; assert not any(r["changeType"] == "Delete" for r in p["changes"]), "AKS what-if contains deletion; review and deploy separately"' "$OUTPUT_DIR/aks/plan.local.json"
+    az deployment group create --name "$AKS_DEPLOYMENT" --resource-group "$DEMO_RESOURCE_GROUP" \
+      --template-file infra/optional/aks-demo.bicep --parameters "${aks_parameters[@]}" --output none
+    AKS_CLUSTER="$(output "$AKS_DEPLOYMENT" aksClusterName "$DEMO_RESOURCE_GROUP")"
     export AKS_CLUSTER
     AKS_HELM_VALUES="$OUTPUT_DIR/aks/helm.local.yaml"
     "$PYTHON" -c 'import json,os; print(json.dumps({"clusterName":os.environ["AKS_CLUSTER"], "kusto":{"clusterUri":os.environ["KUSTO_CLUSTER_URI"],"database":os.environ["KUSTO_DATABASE"]}, "workloadIdentity":{"clientId":os.environ["COLLECTOR_CLIENT_ID"],"tenantId":os.environ["COLLECTOR_TENANT_ID"]}}))' \
