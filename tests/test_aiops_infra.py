@@ -131,13 +131,24 @@ class InfraTests(unittest.TestCase):
             with patch.object(infra, "az_read", side_effect=[self.account, self.group, ["unexpected"]]), \
                     self.assertRaisesRegex(infra.Error, "inventory"):
                 infra.main(["verify"] + self.args)
-            for override in ({"sku": "FT1"}, {"sku": "F3"}, {"sku": "P6"}, {"sku": "A4"},
-                             {"sku": None}, {"state": "Paused"}, {"id": uid()}):
-                client.list_all.return_value = [dict(capacity, **override)]
-                with self.subTest(override=override), self.assertRaisesRegex(infra.Error, "paid"):
-                    infra.fabric_target(self.settings, create=True)
             client.mutate.assert_not_called()
             tf.assert_not_called()
+
+    def test_active_trial_and_unverified_capacities_stop_before_workspace_discovery_or_creation(self):
+        capacity = {"id": self.settings["capacity_id"], "state": "Active", "region": "Australia East"}
+        for override in ({"sku": "FT1"}, {"sku": "F3"}, {"sku": "P6"}, {"sku": "A4"}, {},
+                         {"sku": None}, {"sku": {"name": "F64"}}, {"sku": "F64", "state": "Paused"},
+                         {"sku": "F64", "id": uid()}, {"sku": "P1", "region": ""}):
+            with self.subTest(override=override), patch.object(infra.bootstrap, "FabricClient") as factory, \
+                    patch.object(infra.bootstrap, "bootstrap") as create:
+                client = factory.return_value
+                client.list_all.return_value = [dict(capacity, **override)]
+                with self.assertRaises(infra.Error):
+                    infra.fabric_target(self.settings, create=True)
+                client.list_all.assert_called_once_with("/capacities")
+                client.request.assert_not_called()
+                client.mutate.assert_not_called()
+                create.assert_not_called()
 
     def test_fabric_reuse_is_read_only_and_parent_checked(self):
         client = Mock()
@@ -174,6 +185,7 @@ class InfraTests(unittest.TestCase):
             self.settings.pop("workspace_id")
             infra.fabric_target(dict(self.settings, create_workspace=True), preview=True)
             self.assertIn("create AIops Workspace", self.output.getvalue())
+            self.assertIn("SKU P1, region Australia East", self.output.getvalue())
             create.assert_not_called()
             infra.fabric_target(dict(self.settings, create_workspace=True), create=True)
             args = create.call_args.args[1]

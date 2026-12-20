@@ -168,13 +168,17 @@ def foundation(folder, settings):
 def capacity_client(settings):
     capacity = identifier(settings["capacity_id"])
     client = bootstrap.FabricClient(request_headers={"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli"})
-    matches = [item for item in client.list_all("/capacities") if item["id"].lower() == capacity]
-    if len(matches) != 1 or matches[0].get("state") != "Active" or matches[0].get("sku") not in PAID_SKUS:
+    matches = [item for item in client.list_all("/capacities") if str(item.get("id")).lower() == capacity]
+    if len(matches) != 1:
+        raise Error("Expected exactly one accessible capacity with the approved ID.")
+    match = matches[0]
+    sku = match.get("sku")
+    if match.get("state") != "Active" or not isinstance(sku, str) or sku not in PAID_SKUS:
         raise Error("An existing active paid Fabric F or Premium P capacity is required. No trial or new capacity.")
-    region = matches[0].get("region")
+    region = match.get("region")
     if not isinstance(region, str) or not region.strip():
         raise Error("Cannot review the Fabric capacity region.")
-    print(f"Existing Fabric capacity: SKU {matches[0]['sku']}, region {region}.")
+    print(f"Existing Fabric capacity: SKU {sku}, region {region}.")
     return client
 
 
