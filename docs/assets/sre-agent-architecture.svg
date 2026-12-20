@@ -1,0 +1,289 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1600" height="930" viewBox="0 0 1600 930" role="img" aria-labelledby="title desc">
+  <title id="title">Azure SRE Agent on OpenTelemetry + Fabric</title>
+  <desc id="desc">Proposed design. Built-in tools read the Azure pipeline, read-only connectors query the Eventhouse, alerts, a scheduled task and on-call page hand-offs start investigations, and a person approves any change. Solid borders are existing components; dashed borders are proposed, with badges 1, 2 and 3 for the Discovery, Basic and Advanced levels.</desc>
+  <style>
+    text { font-family: 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; fill: #13285a; }
+    .title { font-size: 42px; font-weight: 700; fill: #0b1f4d; text-anchor: middle; }
+    .sub { font-size: 21px; font-weight: 600; fill: #2f6fc4; text-anchor: middle; }
+    .h { font-size: 20px; font-weight: 700; }
+    .gh { font-size: 16px; font-weight: 700; }
+    .t { font-size: 14px; font-weight: 600; text-anchor: middle; }
+    .ts { font-size: 12.5px; font-weight: 600; text-anchor: middle; }
+    .tl { font-size: 14px; font-weight: 600; }
+    .c { font-size: 10.5px; text-anchor: middle; fill: #3a5a8c; }
+    .cs { font-size: 10px; text-anchor: middle; fill: #3a5a8c; }
+    .al { font-size: 11px; font-weight: 600; fill: #1f5fbf; text-anchor: middle; }
+    .b { font-size: 12px; font-weight: 700; fill: #ffffff; text-anchor: middle; }
+    .rn { font-size: 26px; font-weight: 700; fill: #ffffff; text-anchor: middle; }
+    .rail { font-size: 17px; text-anchor: middle; }
+    .legend { font-size: 12.5px; fill: #5a6b85; text-anchor: middle; }
+    .foot { font-size: 11px; fill: #7a889c; text-anchor: middle; }
+    .card { fill: #ffffff; stroke: #a9cbee; stroke-width: 1.2; }
+    .prop { fill: #ffffff; stroke: #8a63d2; stroke-width: 1.4; stroke-dasharray: 5 4; }
+    .chip { fill: #e9f3fd; stroke: #c3dbf3; stroke-width: 1; }
+    .grp { fill: #fbfdff; stroke: #b9d6f2; stroke-width: 1.2; }
+    .flow { fill: none; stroke: #2c7be5; stroke-width: 2; }
+    .rflow { fill: none; stroke: #9aa7b8; stroke-width: 2; }
+  </style>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#2c7be5"/>
+    </marker>
+    <marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10z" fill="#9aa7b8"/>
+    </marker>
+    <symbol id="g-otel" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="22" r="5"/><path d="M14 18L26 6M20 6h6v6"/></g></symbol>
+    <symbol id="g-cluster" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linejoin="round"><rect x="4" y="4" width="10" height="10" rx="2"/><rect x="18" y="4" width="10" height="10" rx="2"/><rect x="4" y="18" width="10" height="10" rx="2"/><rect x="18" y="18" width="10" height="10" rx="2"/></g></symbol>
+    <symbol id="g-chart" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2.4" stroke-linecap="round"><path d="M6 26V16M13 26V8M20 26V13M27 26V5"/></g></symbol>
+    <symbol id="g-gauge" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linecap="round"><path d="M5 23a11 11 0 0 1 22 0"/><path d="M16 23l6-7"/><circle cx="16" cy="23" r="1.5"/></g></symbol>
+    <symbol id="g-bell" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 22V14a8 8 0 0 1 16 0v8l2 3H6z"/><path d="M13 27a3 3 0 0 0 6 0"/></g></symbol>
+    <symbol id="g-db" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2"><ellipse cx="16" cy="8" rx="10" ry="4"/><path d="M6 8v16c0 2.2 4.5 4 10 4s10-1.8 10-4V8"/><path d="M6 16c0 2.2 4.5 4 10 4s10-1.8 10-4"/></g></symbol>
+    <symbol id="g-bolt" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linejoin="round"><path d="M18 3L7 18h8l-2 11 12-16h-8z"/></g></symbol>
+    <symbol id="g-window" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linejoin="round"><rect x="4" y="6" width="24" height="20" rx="2"/><path d="M4 11h24"/><rect x="9" y="15" width="14" height="7"/></g></symbol>
+    <symbol id="g-table" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2"><rect x="4" y="6" width="24" height="20" rx="2"/><path d="M4 12h24M4 19h24M12 6v20M20 6v20"/></g></symbol>
+    <symbol id="g-layers" viewBox="0 0 32 32"><g fill="none" stroke="#14a098" stroke-width="2.2" stroke-linejoin="round"><path d="M16 4l12 6-12 6-12-6z"/><path d="M4 16l12 6 12-6"/><path d="M4 22l12 6 12-6"/></g></symbol>
+    <symbol id="g-shield" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linejoin="round"><path d="M16 3l11 4v8c0 7-5 12-11 14C10 27 5 22 5 15V7z"/><path d="M16 9.5l1.8 3.6 3.7.5-2.7 2.6.7 3.7-3.5-1.9-3.5 1.9.7-3.7-2.7-2.6 3.7-.5z"/></g></symbol>
+    <symbol id="g-monitor" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="24" height="17" rx="2"/><path d="M12 27h8M16 22v5M8 14h4l2-4 3 7 2-3h5"/></g></symbol>
+    <symbol id="g-clock" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linecap="round"><circle cx="16" cy="16" r="12"/><path d="M16 9v7l5 3"/></g></symbol>
+    <symbol id="g-code" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 9l-7 7 7 7M21 9l7 7-7 7M18 6l-4 20"/></g></symbol>
+    <symbol id="g-person" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linecap="round"><circle cx="16" cy="11" r="6"/><path d="M5 28c0-6 5-9 11-9s11 3 11 9"/></g></symbol>
+    <symbol id="g-gear" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linecap="round"><circle cx="16" cy="16" r="5"/><path d="M16 3v4M16 25v4M3 16h4M25 16h4M6.8 6.8l2.8 2.8M22.4 22.4l2.8 2.8M6.8 25.2l2.8-2.8M22.4 9.6l2.8-2.8"/></g></symbol>
+    <symbol id="g-id" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linecap="round"><circle cx="13" cy="11" r="5"/><path d="M4 27c0-5 4-8 9-8 2 0 3.5.4 5 1"/><circle cx="23" cy="21" r="3"/><path d="M23 24v5M23 27h2.5"/></g></symbol>
+    <symbol id="g-mcp" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4v7M21 4v7M8 11h16v5a8 8 0 0 1-16 0zM16 24v5"/></g></symbol>
+    <symbol id="g-chat" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h22v14H14l-6 5v-5H5z"/><path d="M10 13h12M10 17h8"/></g></symbol>
+    <symbol id="g-checkshield" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3l11 4v8c0 7-5 12-11 14C10 27 5 22 5 15V7z"/><path d="M11 16l4 4 7-8"/></g></symbol>
+    <symbol id="g-approver" viewBox="0 0 32 32"><g fill="none" stroke="#13285a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13" cy="11" r="5"/><path d="M4 27c0-5 4-8 9-8"/><circle cx="23" cy="23" r="5"/><path d="M20.5 23l2 2 3.5-4"/></g></symbol>
+    <symbol id="g-people" viewBox="0 0 32 32"><g fill="#13285a"><circle cx="11" cy="10" r="5"/><circle cx="23" cy="11" r="4"/><path d="M2 27c0-6 4-10 9-10s9 4 9 10z"/><path d="M19 18c1.2-.7 2.6-1 4-1 4 0 7 3.5 7 9h-8c0-3.3-1.1-6.1-3-8z"/></g></symbol>
+  </defs>
+
+  <rect width="1600" height="930" fill="#ffffff"/>
+
+  <text x="800" y="60" class="title">Azure SRE Agent on OpenTelemetry + Fabric</text>
+  <text x="800" y="98" class="sub">Proposed design: investigate the pipeline and its telemetry, with human approval</text>
+
+  <!-- Azure panel (existing) -->
+  <rect x="20" y="120" width="660" height="250" rx="12" fill="#f3f8fd" stroke="#4c97e3" stroke-width="2"/>
+  <use xlink:href="#g-cluster" x="36" y="132" width="28" height="28"/>
+  <text x="74" y="153" class="h">Azure · demo resource group</text>
+
+  <rect x="36" y="172" width="120" height="182" rx="8" class="card"/>
+  <use xlink:href="#g-otel" x="78" y="186" width="36" height="36"/>
+  <text x="96" y="252" class="t">OpenTelemetry</text>
+  <text x="96" y="270" class="t">Collector</text>
+  <rect x="42" y="322" width="108" height="22" rx="5" class="chip"/>
+  <text x="96" y="337" class="c">Container Apps</text>
+
+  <rect x="164" y="172" width="120" height="182" rx="8" class="card"/>
+  <use xlink:href="#g-cluster" x="206" y="186" width="36" height="36"/>
+  <text x="224" y="261" class="t">AKS · otel-demo</text>
+  <rect x="170" y="322" width="108" height="22" rx="5" class="chip"/>
+  <text x="224" y="337" class="c">Services + collector</text>
+
+  <rect x="292" y="172" width="120" height="182" rx="8" class="card"/>
+  <use xlink:href="#g-chart" x="334" y="186" width="36" height="36"/>
+  <text x="352" y="261" class="t">Log Analytics</text>
+  <rect x="298" y="322" width="108" height="22" rx="5" class="chip"/>
+  <text x="352" y="337" class="c">Platform diagnostics</text>
+
+  <rect x="420" y="172" width="120" height="182" rx="8" class="card"/>
+  <use xlink:href="#g-gauge" x="462" y="186" width="36" height="36"/>
+  <text x="480" y="261" class="ts">Managed Grafana</text>
+  <rect x="426" y="322" width="108" height="22" rx="5" class="chip"/>
+  <text x="480" y="337" class="c">MCP endpoint</text>
+
+  <rect x="548" y="172" width="120" height="182" rx="8" class="prop"/>
+  <use xlink:href="#g-bell" x="590" y="186" width="36" height="36"/>
+  <text x="608" y="252" class="t">Azure Monitor</text>
+  <text x="608" y="270" class="t">alerts</text>
+  <rect x="553" y="322" width="110" height="22" rx="5" class="chip"/>
+  <text x="608" y="337" class="cs">Collector · AKS health</text>
+  <circle cx="654" cy="186" r="11" fill="#7b45c7"/><text x="654" y="190" class="b">2</text>
+
+  <!-- Azure to Fabric -->
+  <line x1="280" y1="370" x2="280" y2="410" class="flow" marker-end="url(#ah)"/>
+  <text x="296" y="395" class="al" style="text-anchor:start">OTLP · Azure Data Explorer exporter</text>
+
+  <!-- Fabric panel -->
+  <rect x="20" y="415" width="660" height="335" rx="12" fill="#f1fbf9" stroke="#14a098" stroke-width="2"/>
+  <use xlink:href="#g-layers" x="36" y="428" width="30" height="30"/>
+  <text x="74" y="452" class="h">Microsoft Fabric</text>
+  <rect x="250" y="434" width="90" height="24" rx="6" fill="#e9f3fd" stroke="#a9cbee"/>
+  <text x="295" y="451" class="c" style="font-size:12px">Workspace</text>
+  <rect x="34" y="475" width="632" height="260" rx="10" fill="#fbfefe" stroke="#a8ddd7"/>
+
+  <rect x="48" y="495" width="144" height="190" rx="8" class="card"/>
+  <use xlink:href="#g-db" x="101" y="510" width="38" height="38"/>
+  <text x="120" y="580" class="t">Eventhouse /</text>
+  <text x="120" y="598" class="t">KQL database</text>
+  <rect x="54" y="648" width="132" height="24" rx="5" class="chip"/>
+  <text x="120" y="664" class="c">Tables · views · functions</text>
+
+  <rect x="202" y="495" width="144" height="190" rx="8" class="card"/>
+  <use xlink:href="#g-bolt" x="255" y="510" width="38" height="38"/>
+  <text x="274" y="589" class="t">Activator</text>
+  <rect x="208" y="648" width="132" height="24" rx="5" class="chip"/>
+  <text x="274" y="664" class="c">On-call alerts</text>
+
+  <rect x="356" y="495" width="144" height="190" rx="8" class="prop"/>
+  <use xlink:href="#g-window" x="409" y="510" width="38" height="38"/>
+  <text x="428" y="589" class="t">RTI AIOps app</text>
+  <rect x="362" y="648" width="132" height="24" rx="5" class="chip"/>
+  <text x="428" y="664" class="c">SRE Agent page</text>
+  <circle cx="488" cy="507" r="11" fill="#f07c22"/><text x="488" y="511" class="b">3</text>
+
+  <rect x="510" y="495" width="144" height="190" rx="8" class="prop"/>
+  <use xlink:href="#g-table" x="563" y="510" width="38" height="38"/>
+  <text x="582" y="580" class="t">SreAgent</text>
+  <text x="582" y="598" class="t">Investigations</text>
+  <rect x="516" y="648" width="132" height="24" rx="5" class="chip"/>
+  <text x="582" y="664" class="c">Page ↔ thread status</text>
+  <circle cx="642" cy="507" r="11" fill="#f07c22"/><text x="642" y="511" class="b">3</text>
+
+  <!-- Azure SRE Agent panel (proposed) -->
+  <rect x="775" y="120" width="610" height="680" rx="12" fill="#f5f9fe" stroke="#2c7be5" stroke-width="2" stroke-dasharray="8 5"/>
+  <use xlink:href="#g-shield" x="792" y="128" width="36" height="36"/>
+  <text x="838" y="157" class="h" style="font-size:24px">Azure SRE Agent</text>
+  <rect x="1040" y="139" width="88" height="26" rx="13" fill="#e8f1fc" stroke="#9bc2ee"/>
+  <text x="1084" y="157" class="c" style="font-size:13px">Proposed</text>
+
+  <rect x="790" y="178" width="580" height="160" rx="10" class="grp"/>
+  <text x="805" y="200" class="gh">Start investigations</text>
+  <rect x="800" y="212" width="180" height="114" rx="8" class="prop"/>
+  <use xlink:href="#g-monitor" x="874" y="222" width="32" height="32"/>
+  <text x="890" y="275" class="t">Azure Monitor</text>
+  <rect x="810" y="292" width="160" height="22" rx="5" class="chip"/>
+  <text x="890" y="307" class="c">Incident platform</text>
+  <circle cx="966" cy="226" r="11" fill="#7b45c7"/><text x="966" y="230" class="b">2</text>
+  <rect x="990" y="212" width="180" height="114" rx="8" class="prop"/>
+  <use xlink:href="#g-clock" x="1064" y="222" width="32" height="32"/>
+  <text x="1080" y="275" class="t">Scheduled task</text>
+  <rect x="1000" y="292" width="160" height="22" rx="5" class="chip"/>
+  <text x="1080" y="307" class="c">Freshness · 15 min</text>
+  <circle cx="1156" cy="226" r="11" fill="#7b45c7"/><text x="1156" y="230" class="b">2</text>
+  <rect x="1180" y="212" width="180" height="114" rx="8" class="prop"/>
+  <use xlink:href="#g-code" x="1254" y="222" width="32" height="32"/>
+  <text x="1270" y="275" class="t">HTTP trigger</text>
+  <rect x="1190" y="292" width="160" height="22" rx="5" class="chip"/>
+  <text x="1270" y="307" class="c">On-call page hand-off</text>
+  <circle cx="1346" cy="226" r="11" fill="#f07c22"/><text x="1346" y="230" class="b">3</text>
+
+  <rect x="790" y="348" width="580" height="150" rx="10" class="grp"/>
+  <text x="805" y="370" class="gh">Agent</text>
+  <rect x="800" y="382" width="180" height="106" rx="8" class="prop"/>
+  <use xlink:href="#g-person" x="874" y="390" width="32" height="32"/>
+  <text x="890" y="440" class="t">meta_agent</text>
+  <rect x="810" y="456" width="160" height="22" rx="5" class="chip"/>
+  <text x="890" y="471" class="c">Read-only · Review mode</text>
+  <circle cx="966" cy="396" r="11" fill="#1f6fd1"/><text x="966" y="400" class="b">1</text>
+  <rect x="990" y="382" width="180" height="106" rx="8" class="prop"/>
+  <use xlink:href="#g-gear" x="1064" y="390" width="32" height="32"/>
+  <text x="1080" y="440" class="t">otel-investigator</text>
+  <rect x="1000" y="456" width="160" height="22" rx="5" class="chip"/>
+  <text x="1080" y="471" class="c">Skill + 7 Kusto tools</text>
+  <circle cx="1156" cy="396" r="11" fill="#7b45c7"/><text x="1156" y="400" class="b">2</text>
+  <rect x="1180" y="382" width="180" height="106" rx="8" class="prop"/>
+  <use xlink:href="#g-id" x="1254" y="390" width="32" height="32"/>
+  <text x="1270" y="440" class="t">Agent identity</text>
+  <rect x="1190" y="456" width="160" height="22" rx="5" class="chip"/>
+  <text x="1270" y="471" class="c">Reader · DB Viewer</text>
+  <circle cx="1346" cy="396" r="11" fill="#1f6fd1"/><text x="1346" y="400" class="b">1</text>
+
+  <rect x="790" y="508" width="580" height="180" rx="10" fill="#fbfefe" stroke="#14a098" stroke-width="1.6"/>
+  <text x="805" y="530" class="gh">Connectors</text>
+  <rect x="800" y="542" width="104" height="108" rx="8" class="prop"/>
+  <use xlink:href="#g-db" x="837" y="550" width="30" height="30"/>
+  <text x="852" y="600" class="ts">eventhouse-otel</text>
+  <rect x="805" y="616" width="94" height="22" rx="5" class="chip"/>
+  <text x="852" y="631" class="cs">Azure Data Explorer</text>
+  <circle cx="892" cy="554" r="10" fill="#1f6fd1"/><text x="892" y="558" class="b">1</text>
+  <rect x="912" y="542" width="104" height="108" rx="8" class="prop"/>
+  <use xlink:href="#g-mcp" x="949" y="550" width="30" height="30"/>
+  <text x="964" y="600" class="ts">FabricSRE</text>
+  <rect x="917" y="616" width="94" height="22" rx="5" class="chip"/>
+  <text x="964" y="631" class="cs">Fabric Core MCP</text>
+  <circle cx="1004" cy="554" r="10" fill="#1f6fd1"/><text x="1004" y="558" class="b">1</text>
+  <rect x="1024" y="542" width="104" height="108" rx="8" class="prop"/>
+  <use xlink:href="#g-gauge" x="1061" y="550" width="30" height="30"/>
+  <text x="1076" y="600" class="ts">grafana</text>
+  <rect x="1029" y="616" width="94" height="22" rx="5" class="chip"/>
+  <text x="1076" y="631" class="cs">MCP fallback</text>
+  <circle cx="1116" cy="554" r="10" fill="#7b45c7"/><text x="1116" y="558" class="b">2</text>
+  <rect x="1136" y="542" width="104" height="108" rx="8" class="prop"/>
+  <use xlink:href="#g-code" x="1173" y="550" width="30" height="30"/>
+  <text x="1188" y="600" class="ts">Code access</text>
+  <rect x="1141" y="616" width="94" height="22" rx="5" class="chip"/>
+  <text x="1188" y="631" class="cs">This repository</text>
+  <circle cx="1228" cy="554" r="10" fill="#1f6fd1"/><text x="1228" y="558" class="b">1</text>
+  <rect x="1248" y="542" width="104" height="108" rx="8" class="prop"/>
+  <use xlink:href="#g-chat" x="1285" y="550" width="30" height="30"/>
+  <text x="1300" y="600" class="ts">Teams · Outlook</text>
+  <rect x="1253" y="616" width="94" height="22" rx="5" class="chip"/>
+  <text x="1300" y="631" class="cs">Notifications</text>
+  <circle cx="1340" cy="554" r="10" fill="#7b45c7"/><text x="1340" y="558" class="b">2</text>
+  <rect x="800" y="658" width="560" height="22" rx="5" class="chip"/>
+  <text x="1080" y="673" class="c" style="font-size:11.5px"><tspan font-weight="700">Built-in:</tspan> Azure Monitor · Log Analytics · Resource Graph · AKS</text>
+
+  <rect x="790" y="698" width="580" height="92" rx="10" class="grp"/>
+  <text x="805" y="720" class="gh">Govern</text>
+  <rect x="800" y="730" width="275" height="52" rx="8" class="prop"/>
+  <use xlink:href="#g-checkshield" x="810" y="740" width="32" height="32"/>
+  <text x="852" y="752" class="tl">Human approval</text>
+  <rect x="852" y="759" width="150" height="18" rx="5" class="chip"/>
+  <text x="927" y="772" class="cs">One exact plan</text>
+  <rect x="1085" y="730" width="275" height="52" rx="8" class="prop"/>
+  <use xlink:href="#g-id" x="1095" y="740" width="32" height="32"/>
+  <text x="1137" y="752" class="tl">Action identity</text>
+  <rect x="1137" y="759" width="150" height="18" rx="5" class="chip"/>
+  <text x="1212" y="772" class="cs">Narrow scope · approval only</text>
+  <circle cx="1346" cy="742" r="10" fill="#f07c22"/><text x="1346" y="746" class="b">3</text>
+
+  <!-- People panel -->
+  <rect x="1430" y="120" width="155" height="680" rx="12" fill="#f3f8fd" stroke="#4c97e3" stroke-width="2"/>
+  <use xlink:href="#g-people" x="1442" y="132" width="28" height="28"/>
+  <text x="1478" y="153" class="h">People</text>
+  <rect x="1442" y="178" width="131" height="135" rx="8" class="card"/>
+  <use xlink:href="#g-person" x="1489" y="192" width="36" height="36"/>
+  <text x="1507" y="252" class="t">On-call operator</text>
+  <rect x="1448" y="272" width="119" height="22" rx="5" class="chip"/>
+  <text x="1507" y="287" class="cs">sre.azure.com · Teams</text>
+  <rect x="1442" y="335" width="131" height="135" rx="8" class="card"/>
+  <use xlink:href="#g-approver" x="1489" y="349" width="36" height="36"/>
+  <text x="1507" y="409" class="t">Approver</text>
+  <rect x="1448" y="429" width="119" height="22" rx="5" class="chip"/>
+  <text x="1507" y="444" class="cs">Approves one plan</text>
+
+  <!-- Flows between columns -->
+  <path d="M680 228H786" class="flow" marker-end="url(#ah)"/>
+  <text x="726" y="207" class="al">Alerts ·</text>
+  <text x="726" y="220" class="al">Reader</text>
+
+  <path d="M680 660H745V258H786" class="flow" marker-end="url(#ah)"/>
+  <text transform="translate(763 460) rotate(-90)" class="al">Page hand-off</text>
+
+  <path d="M680 600H738a7 7 0 0 1 14 0H786" class="flow" marker-end="url(#ah)"/>
+  <text x="709" y="580" class="al">Read-only</text>
+  <text x="709" y="593" class="al">KQL</text>
+
+  <path d="M1385 245H1426" class="flow" marker-end="url(#ah)"/>
+  <text x="1407" y="236" class="al" style="font-size:10px">Summaries</text>
+  <path d="M1385 420H1426" class="flow" marker-end="url(#ah)"/>
+  <text x="1407" y="400" class="al" style="font-size:10px">Approval</text>
+  <text x="1407" y="412" class="al" style="font-size:10px">request</text>
+
+  <!-- Bottom rail -->
+  <rect x="92" y="820" width="440" height="44" rx="22" fill="#e6f1fc"/>
+  <circle cx="62" cy="842" r="27" fill="#1f6fd1"/><text x="62" y="851" class="rn">1</text>
+  <text x="312" y="848" class="rail"><tspan font-weight="700" fill="#1f4fa0">Discovery:</tspan> agent + read connectors</text>
+  <path d="M542 842H582" class="rflow" marker-end="url(#ahg)"/>
+  <rect x="646" y="820" width="440" height="44" rx="22" fill="#efe8fa"/>
+  <circle cx="616" cy="842" r="27" fill="#7b45c7"/><text x="616" y="851" class="rn">2</text>
+  <text x="866" y="848" class="rail"><tspan font-weight="700" fill="#5b2ea6">Basic:</tspan> Kusto tools, alerts, schedules, Teams</text>
+  <path d="M1096 842H1136" class="rflow" marker-end="url(#ahg)"/>
+  <rect x="1200" y="820" width="385" height="44" rx="22" fill="#fdeee2"/>
+  <circle cx="1170" cy="842" r="27" fill="#f07c22"/><text x="1170" y="851" class="rn">3</text>
+  <text x="1392" y="848" class="rail"><tspan font-weight="700" fill="#c55a11">Advanced:</tspan> page hand-off + SRE Agent page</text>
+
+  <text x="800" y="893" class="legend">Solid border: existing in this sample · Dashed border: proposed</text>
+  <text x="800" y="915" class="foot">Proposed design, not deployed. Read-only by default; every change needs human approval of one exact plan.</text>
+</svg>
