@@ -93,6 +93,7 @@ if kind == "az":
             "demoJobName": "demo-job",
             "grafanaPrincipalId": "00000000-0000-0000-0000-000000000004",
             "grafanaResourceName": "grafana",
+            "platformLogAnalyticsWorkspaceId": "/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.OperationalInsights/workspaces/logs",
         }[key])
     elif args[:2] == ["containerapp", "show"]:
         print("Succeeded")
@@ -100,6 +101,15 @@ if kind == "az":
         dashboard = json.loads(Path(args[args.index("--definition")+1]).read_text())
         assert "${DS_FABRIC}" not in json.dumps(dashboard)
         assert "__inputs" not in dashboard
+    elif args[:3] == ["eventhubs", "eventhub", "show"]:
+        print("/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.EventHub/namespaces/rum/eventhubs/browser-rum")
+    elif args[:3] == ["monitor", "app-insights", "component"]:
+        print("InstrumentationKey=public-test-value")
+elif kind == "terraform":
+    if "show" in args:
+        print(json.dumps({"resource_changes": [{"change": {"actions": ["delete", "create"] if os.environ.get("FAIL_AKS_PLAN") else ["create"]}}]}))
+    elif "output" in args:
+        print("demo-aks-observability")
 elif kind == "python":
     if args and args[0].endswith("bootstrap-fabric.py"):
         print(json.dumps({"workspaceId": "00000000-0000-0000-0000-000000000005",
@@ -124,7 +134,9 @@ class SetupTests(unittest.TestCase):
             folder = Path(directory)
             runner = folder / "runner.py"
             runner.write_text(FAKE_RUNNER)
-            for name, kind in (("az", "az"), ("fake-python", "python")):
+            for name, kind in (("az", "az"), ("fake-python", "python"), ("terraform", "terraform"),
+                               ("helm", "helm"), ("kubectl", "kubectl"), ("kubelogin", "kubelogin"),
+                               ("node", "node")):
                 path = folder / name
                 path.write_text(f'#!/usr/bin/env bash\nexec "{bash_path(sys.executable)}" "{bash_path(runner)}" {kind} "$@"\n')
                 path.chmod(0o755)
@@ -191,6 +203,42 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(any(cmd[:4] == ["az", "grafana", "data-source", "create"] for cmd in commands))
         imports = [cmd for cmd in commands if cmd[:4] == ["az", "grafana", "dashboard", "import"]]
         self.assertEqual(len(imports), 3)
+
+    def test_aks_provisions_only_demo_group_and_reuses_monitoring_identity(self):
+        result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(cmd[0] == "terraform" and "apply" in cmd for cmd in commands))
+        credentials = next(cmd for cmd in commands if cmd[:3] == ["az", "aks", "get-credentials"])
+        self.assertEqual(credentials[credentials.index("--resource-group") + 1], "rg-observability-demo-apps")
+        helm = next(cmd for cmd in commands if cmd[0] == "helm")
+        self.assertIn(f"workloadIdentity.clientId={CLIENT}", helm)
+        self.assertIn("kusto.database=DB-Observability", helm)
+
+    def test_aks_replacement_plan_is_not_applied(self):
+        result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT, FAIL_AKS_PLAN="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("deletion or replacement", result.stderr)
+        self.assertFalse(any(cmd[0] == "terraform" and "apply" in cmd for cmd in commands))
+
+    def test_optional_python_integrations_receive_selected_targets(self):
+        result, commands = self.run_setup(
+            ENABLE_AZMON_CATALOG="true", ENABLE_DATA_AGENT="true", ENABLE_OPS_AGENT="true",
+            ENABLE_SRE_AGENT="true", ENABLE_SRE_GRANTS="true",
+            LOG_ANALYTICS_RESOURCE_GROUP="source-logs", LOG_ANALYTICS_WORKSPACE="logs",
+            AZURE_DEPLOYMENT_APP_ID=CLIENT, FABRIC_SP_PROFILE="isolated-profile",
+            AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
+            SRE_REVIEWED_SHA256="reviewed-plan", SRE_APPROVED_REGION="australiaeast",
+            SRE_LEDGER_CLIENT_ID=CLIENT, SRE_AGENT_IDENTITY_CLIENT_ID=CLIENT,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        catalog = next(cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("create-azmon-mirrored-catalog.py"))
+        self.assertIn("--aiops", catalog)
+        self.assertEqual(catalog[catalog.index("--name") + 1], "catalog")
+        sre = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("setup-sre-agent.py")]
+        self.assertEqual([cmd[cmd.index("--stage") + 1] for cmd in sre],
+                         ["kql", "grants", "data-agent", "ops-agent"])
+        for cmd in sre:
+            self.assertEqual(cmd[cmd.index("--database") + 1], "DB-Observability")
 
 
 if __name__ == "__main__":
