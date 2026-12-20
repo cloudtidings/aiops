@@ -261,6 +261,11 @@ model and a verified, read-only Operations Agent integration using each
 operator's permissions are not yet configured. The page sends no messages or
 telemetry to an AI service and does not establish mirrored-catalog queryability.
 
+Its **SRE Agent** page (`#/sre-agent`) is a static design mockup for the
+proposed [Azure SRE Agent integration](sre-agent.md). It does not need live
+sign-in, sends no requests, and every investigation and value on it is
+fictional.
+
 1. As a database administrator, run [`fabric/oncall.kql`](../fabric/oncall.kql)
    in the same KQL database configured for the app. It creates or extends
    `OnCallRoster`, `OnCallTeams`, `OnCallEscalationPolicies` and `OnCallSchedules`; it does not load fictional records.

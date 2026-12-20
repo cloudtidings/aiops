@@ -1578,3 +1578,27 @@
 .live-alerts { align-items: flex-start; margin-block-end: 16px; flex-wrap: wrap; }
 .live-alerts__body { flex: 1 1 280px; min-width: 0; overflow-wrap: anywhere; }
 .live-alerts__body p { margin-block: 4px; }
+
+.row--selected td {
+  background: var(--brand-tint);
+}
+
+.row--selected td:first-child {
+  box-shadow: inset 3px 0 0 var(--brand);
+}
+
+.sre-select {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sre-select:hover {
+  color: var(--brand);
+  text-decoration: underline;
+}

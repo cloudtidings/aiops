@@ -29,6 +29,7 @@ for it, or leaves it to you.
 | AI agents | Azure Managed Grafana MCP server | Built into the Grafana instance | Available on the deployed Grafana; verified |
 | AI agents | Agent Skills | `SKILL.md` instructions that agents load on demand | Included: [`otel-eventhouse-investigation`](../.github/skills/otel-eventhouse-investigation/SKILL.md) |
 | AI agents | Fabric data agent | Natural-language Q&A over the KQL database | Optional |
+| AI agents | Azure SRE Agent | Kusto and Fabric MCP connectors with the agent's managed identity, plus built-in Azure tools for the pipeline | Proposed design: [Azure SRE Agent integration](sre-agent.md) |
 | Developers | Kusto REST API and SDKs | `POST <query-uri>/v1/rest/query` with an Entra token | Used by [`apps/telemetry/kusto.mjs`](../apps/telemetry/kusto.mjs) |
 | Developers | Fabric REST API | Workspace and item management | Used by [`scripts/bootstrap-fabric.py`](../scripts/bootstrap-fabric.py) |
 

@@ -1,0 +1,100 @@
+flowchart LR
+  subgraph legend["Legend"]
+    direction TB
+    lgExisting["Existing in this sample"]
+    lgDiscovery["Discovery · proposed"]
+    lgBasic["Basic · proposed"]
+    lgAdvanced["Advanced · proposed"]
+  end
+
+  subgraph people["People"]
+    operator["On-call operator\nsre.azure.com chat · Teams"]
+    approver["Approver\nApproves one exact plan"]
+  end
+
+  subgraph azure["Azure subscription · demo resource group"]
+    collector["OpenTelemetry Collector\nContainer Apps · internal ingress"]
+    aks["Optional AKS · otel-demo\nServices + in-cluster collector"]
+    la["Log Analytics\nPlatform and collector diagnostics"]
+    grafana["Azure Managed Grafana\nMCP endpoint /api/azure-mcp"]
+    amalerts["Azure Monitor alert rules\nCollector restarts · exporter errors · AKS health"]
+    actionid["Action identity\nNarrow write scope · approval only"]
+  end
+
+  subgraph fabric["Microsoft Fabric workspace"]
+    eh[("Eventhouse · Observability\nOTEL raw tables · 1m views · serving functions")]
+    activator["Activator rules\nRTI On-Call alerts"]
+    fabricmcp["Fabric Core MCP\nWorkspace and item reads"]
+    app["RTI AIOps Rayfin app\nSRE Agent page"]
+    fn["Rayfin Functions backend\nHand-off and status writer"]
+    invtable[("SreAgentInvestigations\nPage ↔ thread · status")]
+  end
+
+  subgraph sre["Azure SRE Agent · *.azuresre.ai"]
+    agent["meta_agent\nRead-only by default · Review run mode"]
+    uami["Agent user-assigned identity\nReader on RG · database Viewer"]
+    builtin["Built-in tools\nAzure Monitor · Log Analytics · Resource Graph · AKS diagnostics"]
+    investigator["Custom agent otel-investigator\nSkill workflow + 7 Kusto tools"]
+    knowledge["Knowledge\notel-eventhouse-investigation · runbooks"]
+    incident["Incident platform · Azure Monitor\nResponse plans by severity"]
+    sched["Scheduled task\nTelemetry freshness · environment aks"]
+    trigger["HTTP trigger\nthreads/write on the agent"]
+    subgraph connectors["Connectors"]
+      kusto["eventhouse-otel\nAzure Data Explorer · Azure MCP Kusto"]
+      fabricsre["FabricSRE\nFabric Core MCP · read tools only"]
+      code["Code access\nThis GitHub repository · read"]
+      grafanamcp["grafana · fallback\nMCP Streamable HTTP · Viewer token"]
+      notify["Teams · Outlook\nNotifications"]
+    end
+  end
+
+  collector -->|"OTLP export · ingestor identity"| eh
+  aks -->|"OTLP export"| eh
+  collector -.->|"Diagnostics"| la
+  grafana -->|"Grafana identity · Viewer"| eh
+  eh -->|"KQL rules"| activator
+
+  operator -->|"Ask"| agent
+  uami -.-> builtin
+  uami -.-> kusto
+  agent --> builtin
+  builtin -->|"Reader"| collector
+  builtin -->|"Reader"| la
+  builtin -->|"kubectl read"| aks
+  agent --> kusto
+  agent --> fabricsre
+  agent --> code
+  kusto -->|"Read-only KQL"| eh
+  fabricsre --> fabricmcp
+
+  agent --> investigator
+  knowledge -.->|"Instructions"| investigator
+  investigator --> kusto
+  investigator --> grafanamcp
+  grafanamcp --> grafana
+  amalerts -->|"Alerts"| incident
+  incident -->|"Start investigation"| agent
+  sched -->|"Every 15 min"| agent
+  agent -->|"Summaries"| notify
+  notify --> operator
+
+  activator -->|"Page created"| app
+  app -->|"Investigate with SRE Agent"| fn
+  fn -->|"Page context · ARM caller via secret or Logic App"| trigger
+  trigger -->|"New thread"| agent
+  fn -->|"Thread ID · user's Fabric token"| invtable
+  invtable -->|"Read-only KQL · signed-in viewer"| app
+  app -.->|"Deep link to thread"| agent
+  agent -->|"Approval request"| approver
+  approver -->|"Approve once"| actionid
+  actionid -.->|"Approved change only"| aks
+
+  classDef existing fill:#e6f3f0,stroke:#117865,color:#0b3d33
+  classDef discovery fill:#eaf2fb,stroke:#0f6cbd,stroke-dasharray:5 4,color:#0f3a66
+  classDef basic fill:#f2ecfa,stroke:#7a4fb5,stroke-dasharray:5 4,color:#3b2163
+  classDef advanced fill:#fdf0e6,stroke:#ca5010,stroke-dasharray:5 4,color:#5c2406
+
+  class lgExisting,collector,aks,la,grafana,eh,activator existing
+  class lgDiscovery,agent,uami,builtin,kusto,fabricsre,fabricmcp,code discovery
+  class lgBasic,investigator,knowledge,incident,sched,amalerts,grafanamcp,notify basic
+  class lgAdvanced,app,fn,invtable,trigger,actionid advanced

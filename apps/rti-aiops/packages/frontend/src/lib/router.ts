@@ -19,10 +19,11 @@ export type Route =
   | { name: 'ruleEdit'; id: number }
   | { name: 'analytics' }
   | { name: 'assistant' }
+  | { name: 'sreAgent' }
   | { name: 'settings' }
   | { name: 'notFound'; path: string };
 
-export type Section = 'overview' | 'pages' | 'teams' | 'schedules' | 'escalations' | 'rules' | 'analytics' | 'assistant' | 'settings';
+export type Section = 'overview' | 'pages' | 'teams' | 'schedules' | 'escalations' | 'rules' | 'analytics' | 'assistant' | 'sreAgent' | 'settings';
 
 export interface ParsedRoute {
   route: Route;
@@ -67,6 +68,8 @@ export function parseHash(hash: string): ParsedRoute {
         return { name: 'analytics' };
       case 'assistant':
         return { name: 'assistant' };
+      case 'sre-agent':
+        return { name: 'sreAgent' };
       case 'settings':
         return { name: 'settings' };
       default:
@@ -104,6 +107,8 @@ export function sectionOf(route: Route): Section | null {
       return 'analytics';
     case 'assistant':
       return 'assistant';
+    case 'sreAgent':
+      return 'sreAgent';
     case 'settings':
       return 'settings';
     case 'notFound':
@@ -143,6 +148,7 @@ export const paths = {
   ruleEdit: (id: number) => `/rules/${id}/edit`,
   analytics: () => '/analytics',
   assistant: () => '/assistant',
+  sreAgent: () => '/sre-agent',
   settings: () => '/settings',
 };
 

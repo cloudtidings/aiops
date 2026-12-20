@@ -21,6 +21,12 @@ test('AI chat has its own navigation route', () => {
   assert.equal(sectionOf(route), 'assistant');
 });
 
+test('SRE Agent mockup has its own navigation route', () => {
+  const { route } = parseHash(`#${paths.sreAgent()}`);
+  assert.deepEqual(route, { name: 'sreAgent' });
+  assert.equal(sectionOf(route), 'sreAgent');
+});
+
 test('team setup is reachable before the generic team-detail route', () => {
   const { route } = parseHash(`#${paths.teamSetup()}`);
   assert.deepEqual(route, { name: 'teamSetup' });
