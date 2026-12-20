@@ -146,9 +146,16 @@ class SetupTests(unittest.TestCase):
             env.update(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=CLIENT,
                        FABRIC_CAPACITY_ID=CLIENT, RESOURCE_GROUP="monitoring",
                        DEMO_RESOURCE_GROUP="rg-observability-demo-apps",
+                       FOUNDATION_DEPLOYMENT="aiops-foundation", RUNTIME_DEPLOYMENT="aiops-runtime",
+                       DEMO_DEPLOYMENT="aiops-demo",
                        OUTPUT_DIR=bash_path(folder / "output"), PYTHON="fake-python",
                        DEPLOY_GRAFANA="false", COMMAND_LOG=str(log),
                        FAKE_BIN=bash_path(folder), SETUP_SCRIPT=bash_path(ROOT / "setup.sh"))
+            for flag in ("ENABLE_AZMON_IDENTITY", "ENABLE_AZMON_CONNECTION", "ENABLE_AZMON_CATALOG",
+                         "ENABLE_AKS", "ENABLE_RUM", "ENABLE_EVENT_HUBS", "ENABLE_APPS",
+                         "ENABLE_MONITORING", "ENABLE_SRE_AGENT", "ENABLE_DATA_AGENT",
+                         "ENABLE_OPS_AGENT", "ENABLE_SRE_GRANTS", "UPDATE_SCHEMA", "RUN_DEMO"):
+                env[flag] = "false"
             env.update(overrides)
             result = subprocess.run(
                 [BASH, "-c", 'export PATH="$FAKE_BIN:$PATH"; exec bash "$SETUP_SCRIPT" "$1"', "test", mode],

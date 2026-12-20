@@ -104,7 +104,9 @@ output, or customer telemetry.
 
 Use the variable-driven [`setup.sh`](setup.sh) entry point or follow the staged
 guides below. The script defaults to an offline plan; `--apply` deploys the
-collector and Grafana, while optional integrations remain opt-in. Its synthetic
+collector and Grafana plus configured integration stages. Most integration
+switches are enabled in the checked-in script; disable those you do not need.
+Its synthetic
 job and optional AKS cluster use a separate demo resource group. See the
 [script configuration](docs/deployment.md#main-deployment-script) for variables,
 permissions, and costs. The individual IaC templates still keep billable

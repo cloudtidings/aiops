@@ -19,13 +19,19 @@ tools. It does not create credentials or start an interactive Azure login.
 export AZURE_TENANT_ID='<tenant UUID>'
 export AZURE_SUBSCRIPTION_ID='<subscription UUID>'
 export FABRIC_CAPACITY_ID='<existing active Fabric capacity UUID>'
-export RESOURCE_GROUP='rg-aiops'
+export RESOURCE_GROUP='rg-observability'
 export DEMO_RESOURCE_GROUP='rg-observability-demo-apps'
 export LOCATION='australiaeast'
 export WORKSPACE_NAME='WKS-Observability'
 export EVENTHOUSE_NAME='EH-Observability'
 export KUSTO_DATABASE='DB-Observability'
 export GRAFANA_ADMIN_PRINCIPAL_ID='<Entra administrator object UUID>'
+
+# Baseline-only run: the checked-in setup enables most integrations.
+export ENABLE_AZMON_IDENTITY=false ENABLE_AZMON_CONNECTION=false ENABLE_AZMON_CATALOG=false
+export ENABLE_AKS=false ENABLE_RUM=false ENABLE_EVENT_HUBS=false ENABLE_APPS=false
+export ENABLE_MONITORING=false ENABLE_SRE_AGENT=false ENABLE_DATA_AGENT=false
+export ENABLE_OPS_AGENT=false ENABLE_SRE_GRANTS=false UPDATE_SCHEMA=false
 
 az login --tenant "$AZURE_TENANT_ID"
 bash setup.sh --plan
@@ -66,15 +72,18 @@ Protect and retain that directory, particularly Terraform state.
 
 ### Opt-in stages
 
-Set each desired flag to `true` before running the script. All optional
-integrations and the demo execution are off by default.
+The checked-in script defaults most integration flags and `UPDATE_SCHEMA` to
+`true`, as requested. **AKS and demo execution still default to false.** Configure
+all required inputs or explicitly disable unwanted stages before `--apply`.
+In particular, the default `ENABLE_RUM=true` needs `ENABLE_AKS=true`, or RUM must
+be disabled. There is no silent fallback when prerequisites are missing.
 
 | Variable | Behavior and additional requirements |
 | --- | --- |
 | `DEPLOY_GRAFANA` | Defaults to `true`; provisions Grafana, configures the managed-identity data source, and imports the three dashboards. Set `false` to omit it. The Azure CLI `amg` extension is required (current CLI can install it automatically). |
 | `DEPLOY_FABRIC_DASHBOARDS` | Defaults to `true`; publishes the baseline native dashboards. |
 | `RUN_DEMO` | Starts one manual job in the demo group. It does not wait for telemetry acceptance. |
-| `UPDATE_SCHEMA` | Applies the reviewed baseline schema to an existing database. |
+| `UPDATE_SCHEMA` | Defaults to `true`; applies the reviewed baseline schema to an existing database. Set `false` to reuse the existing schema unchanged. |
 | `ENABLE_AKS` | Provisions the demo cluster through the [standalone Terraform wrapper](../infra/optional/aks-demo/main.tf), reusing the existing AKS module, then installs the chart. Requires Terraform, Helm, kubectl, kubelogin, and `AKS_ADMIN_PRINCIPAL_ID`. |
 | `PROVISION_AKS` | Defaults to `true` when AKS is enabled. Set `false` to reuse `AKS_CLUSTER` in the demo group with an existing `AKS_HELM_VALUES` file and an already configured collector federated credential. |
 | `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
