@@ -1,4 +1,4 @@
-# Deploy the Azure demonstration
+# Deploy the Solution
 
 This guide creates a cloud-hosted OpenTelemetry collector, a bounded synthetic
 telemetry job, a Fabric Eventhouse and an Azure Managed Grafana dashboard. No
@@ -48,10 +48,11 @@ If the Bicep CLI is missing, install it with `az bicep install` before compiling
 ```bash
 export AZURE_TENANT_ID='<tenant UUID>'
 export AZURE_SUBSCRIPTION_ID='<subscription UUID>'
-export RESOURCE_GROUP='rg-fabric-rti-demo'
-export LOCATION='westeurope'
+export RESOURCE_GROUP='rg-aiops'
+export LOCATION='australiaeast'
 export FOUNDATION_DEPLOYMENT='fabric-rti-foundation'
 export RUNTIME_DEPLOYMENT='fabric-rti-runtime'
+export FABRIC_WORKSPACE_NAME='aiops workspace'
 
 az login --tenant "$AZURE_TENANT_ID"
 az account set --subscription "$AZURE_SUBSCRIPTION_ID"
@@ -300,7 +301,7 @@ its parameters should be checked against the tenant's
 [supported connection types](https://learn.microsoft.com/en-us/rest/api/fabric/core/connections/list-supported-connection-types);
 the example has not been validated against every tenant.
 
-The defaults below target the `frti-platform-tdasunpi6nlva` deployment. Change
+The defaults below target the `aiops` deployment. Change
 them for another environment. `FABRIC_SP_PROFILE` defaults to the current
 `AZURE_CONFIG_DIR`; set it explicitly if the service-principal profile is
 elsewhere. `KEY_VAULT_READER_PROFILE` defaults to the current user's Azure CLI
@@ -352,9 +353,9 @@ workspace and have a role on its existing Azure Monitor connection:
 
 ```bash
 python3 scripts/create-azmon-mirrored-catalog.py \
-  --log-analytics-workspace '<workspace-name>' \
-  --resource-group '<resource-group>' \
-  --subscription '<subscription-id>'
+  --log-analytics-workspace '$FABRIC_WORKSPACE_NAME' \
+  --resource-group '$RESOURCE_GROUP' \
+  --subscription '$AZURE_SUBSCRIPTION_ID'
 ```
 
 The script resolves the workspace ID and finds its visible Service Principal

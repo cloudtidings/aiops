@@ -1,0 +1,15 @@
+{
+	"folders": [
+		{
+			"uri": "vscode-vfs://github/cloudtidings/aiops"
+		},
+		{
+			"name": "aiops",
+			"path": "."
+		}
+	],
+	"settings": {
+		"debug.internalConsoleOptions": "neverOpen",
+		"powershell.cwd": "aiops"
+	}
+}

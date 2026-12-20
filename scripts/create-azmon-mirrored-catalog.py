@@ -150,7 +150,7 @@ def resolve_target(args, client):
         if not args.connection_id:
             print("Finding an existing Azure Monitor connection...", flush=True)
             args.connection_id = find_connection(client, source_id)
-        args.name = args.name or os.environ.get("AZMON_CATALOG_NAME") or f"azmon-{args.log_analytics_workspace}-mirror"
+        args.name = args.name or os.environ.get("AZMON_CATALOG_NAME") or f"azmon-{args.log_analytics_workspace}-mirrored-catalog"
     else:
         args.source_workspace_id = args.source_workspace_id or bootstrap.uuid_argument(
             os.environ.get("LOG_ANALYTICS_WORKSPACE_ID", "a1837b7d-3358-4d2d-9f7d-9b478f57b826")
@@ -158,7 +158,7 @@ def resolve_target(args, client):
         args.connection_id = args.connection_id or bootstrap.uuid_argument(
             os.environ.get("AZMON_CONNECTION_ID", "43671e9f-32c0-45af-a2ed-2e29e47baa8a")
         )
-        args.name = args.name or os.environ.get("AZMON_CATALOG_NAME", "azmon-frti-platform-mirror")
+        args.name = args.name or os.environ.get("AZMON_CATALOG_NAME", "azmon-law-mirrored-catalog")
 
 
 def discover_aiops(client, workspace_path, connection_id, scope):
