@@ -23,6 +23,7 @@ SPEC.loader.exec_module(bootstrap)
 
 SKILL_HEADER = {"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli"}
 SOURCE_TYPE = "AzureMonitorMirroredCatalog"
+AIOPS_TABLES = ("AppRequests", "AppTraces", "ContainerLogV2")
 SCHEMA = (
     "https://developer.microsoft.com/json-schemas/fabric/item/mirroredCatalog/"
     "definition/mirroredCatalogDefinition/1.0.0/schema.json"
@@ -160,16 +161,57 @@ def resolve_target(args, client):
         args.name = args.name or os.environ.get("AZMON_CATALOG_NAME", "azmon-frti-platform-mirror")
 
 
-def catalog_definition(connection_id):
+def discover_aiops(client, workspace_path, connection_id, scope):
+    def namespace(value):
+        if not isinstance(value, list) or any(
+                not isinstance(part, str) or not part.strip() or "*" in part for part in value):
+            raise bootstrap.FabricError("Missing or invalid discovery namespace.")
+        return value
+
+    base = workspace_path + "/catalogmirroring/"
+    query = urllib.parse.urlencode({"connectionId": connection_id, "recursive": "true"})
+    pending = list_pages(client, base + "scopes?" + query)
+    selected = []
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, dict) or not isinstance(node.get("children") or [], list):
+            raise bootstrap.FabricError("Invalid scope discovery.")
+        if namespace(node.get("fullyQualifiedScope")) == scope:
+            selected.append(node)
+        pending.extend(node.get("children") or [])
+    if len(selected) != 1 or selected[0].get("isSelectable") != "Selectable":
+        raise bootstrap.FabricError("The requested scope is missing, ambiguous or not selectable.")
+    query = urllib.parse.urlencode({"connectionId": connection_id, "scope": scope or [""]}, doseq=True)
+    tables = list_pages(client, base + "tables?" + query)
+    found = {}
+    for table in tables:
+        if not isinstance(table, dict) or not isinstance(table.get("name"), str) or not table["name"].strip():
+            raise bootstrap.FabricError("Invalid table discovery.")
+        name = table["name"]
+        if not any(name.casefold() == target.casefold() for target in AIOPS_TABLES):
+            continue
+        path = namespace(table.get("fullyQualifiedScope"))
+        if name not in AIOPS_TABLES or name in found or not path or path[:len(scope)] != scope:
+            raise bootstrap.FabricError("Ambiguous or out-of-scope AIOps table discovery.")
+        found[name] = {"source": {"typeProperties": {"fullyQualifiedScope": path, "tableName": name}}}
+    missing = [name for name in AIOPS_TABLES if name not in found]
+    if missing:
+        raise bootstrap.FabricError("Required tables not discovered: " + ", ".join(missing))
+    return [found[name] for name in AIOPS_TABLES]
+
+
+def catalog_definition(connection_id, scope=None, mounted=None):
     definition = {
         "$schema": SCHEMA,
         "properties": {
             "source": {
                 "type": SOURCE_TYPE,
-                "typeProperties": {"connectionId": connection_id, "scope": []},
+                "typeProperties": {"connectionId": connection_id, "scope": scope or []},
             }
         },
     }
+    if mounted is not None:
+        definition["properties"]["mountedTables"] = mounted
     return {
         "format": "MirroredCatalogDefinition",
         "parts": [bootstrap.definition_part("MirroredCatalogDefinition.json", json.dumps(definition))],
@@ -214,21 +256,55 @@ def matches_root(definition, connection_id):
     )
 
 
+def verify_aiops_catalog(client, path, catalog_id, args, mounted):
+    _, _, item = client.request("GET", path)
+    metadata = item.get("properties") or {}
+    if (item.get("id", "").lower() != catalog_id or item.get("displayName") != args.name
+            or item.get("workspaceId", "").lower() != args.workspace_id or item.get("type") != "MirroredCatalog"
+            or metadata.get("sourceType") != SOURCE_TYPE or metadata.get("scope") != args.scope
+            or metadata.get("connectionId", "").lower() != args.connection_id):
+        raise bootstrap.FabricError("Catalog target, source, connection or scope mismatch. Inspect the item manually.")
+    properties = read_definition(client, path).get("properties")
+    if not isinstance(properties, dict):
+        raise bootstrap.FabricError("Missing catalog properties.")
+    source = properties.get("source")
+    if not isinstance(source, dict) or not isinstance(source.get("typeProperties"), dict):
+        raise bootstrap.FabricError("Invalid catalog definition source.")
+    details = source["typeProperties"]
+    actual = properties.get("mountedTables")
+    if (source.get("type") != SOURCE_TYPE or str(details.get("connectionId")).lower() != args.connection_id
+            or details.get("scope") != args.scope or not isinstance(actual, list)
+            or len(actual) != len(mounted) or not all(table in actual for table in mounted)):
+        raise bootstrap.FabricError("Catalog definition does not match the exact AIOps binding. No automatic repair.")
+
+
 def deploy(args, client):
+    production = getattr(args, "aiops", False)
     workspace_path = f"/workspaces/{args.workspace_id}"
     print("Checking Fabric workspace...", flush=True)
     _, _, workspace = client.request("GET", workspace_path)
     if not workspace.get("capacityId"):
         raise bootstrap.FabricError("The Fabric workspace is not assigned to a capacity.")
+    if production and (workspace.get("id", "").lower() != args.workspace_id
+                       or workspace.get("displayName") != "AIops Workspace"
+                       or workspace["capacityId"].lower() != args.capacity_id):
+        raise bootstrap.FabricError("Unexpected AIOps workspace or capacity.")
     print("Checking Azure Monitor connection...", flush=True)
     _, _, connection = client.request("GET", f"/connections/{args.connection_id}")
     details = connection.get("connectionDetails", {})
-    if (details.get("type") != SOURCE_TYPE
+    if ((production and connection.get("id", "").lower() != args.connection_id)
+            or details.get("type") != SOURCE_TYPE
             or details.get("path", "").split(";", 1)[0].lower() != args.source_workspace_id.lower()
             or connection.get("credentialDetails", {}).get("credentialType") != "ServicePrincipal"
             or connection.get("myRole") not in ("User", "UserWithReshare", "Owner")):
         raise bootstrap.FabricError("The connection does not match the source, credential, or required access.")
 
+    mounted = None
+    if production:
+        mounted = discover_aiops(client, workspace_path, args.connection_id, args.scope)
+        print(json.dumps({"workspace": workspace["displayName"], "connection": connection["displayName"],
+                          "catalog": args.name, "scope": args.scope, "mountedTables": mounted,
+                          "apply": args.apply}, indent=2), flush=True)
     catalogs_path = workspace_path + "/mirroredCatalogs"
     print("Checking for existing mirrored catalogs...", flush=True)
     catalogs = list_pages(client, catalogs_path)
@@ -241,6 +317,13 @@ def deploy(args, client):
                 and str(listed_connection).lower() != args.connection_id.lower()):
             continue
         catalog_id = bootstrap.uuid_argument(catalog["id"])
+        if production:
+            if (catalog.get("displayName") != args.name
+                    or str(listed_connection).lower() != args.connection_id):
+                raise bootstrap.FabricError("Conflicting catalog name or connection. Refusing to overwrite or duplicate.")
+            verify_aiops_catalog(client, f"{catalogs_path}/{catalog_id}", catalog_id, args, mounted)
+            matching.append(catalog)
+            continue
         definition = read_definition(client, f"{catalogs_path}/{catalog_id}")
         is_match = matches_root(definition, args.connection_id)
         if name_matches and not is_match:
@@ -248,55 +331,65 @@ def deploy(args, client):
         if is_match:
             matching.append(catalog)
     if len(matching) > 1:
-        raise bootstrap.FabricError("Multiple mirrored catalogs match the connection and root scope; review them manually.")
+        raise bootstrap.FabricError("Multiple mirrored catalogs match the binding; review them manually.")
     if matching:
         print(f"Success: existing mirrored catalog verified: {matching[0]['displayName']} ({matching[0]['id']})",
               flush=True)
         return
 
-    print("Discovering source tables...", flush=True)
-    connection_query = urllib.parse.urlencode({"connectionId": args.connection_id, "recursive": "true"})
-    scopes = list_pages(client, workspace_path + "/catalogmirroring/scopes?" + connection_query)
-    root = [scope for scope in scopes
-            if scope.get("fullyQualifiedScope") == [] and scope.get("isSelectable") == "Selectable"]
-    if len(root) != 1:
-        raise bootstrap.FabricError("The connection does not expose a selectable root scope.")
-    tables_query = urllib.parse.urlencode({"connectionId": args.connection_id, "scope": ""})
-    tables = list_pages(client, workspace_path + "/catalogmirroring/tables?" + tables_query)
-    if not tables or any(not table.get("name") for table in tables):
-        raise bootstrap.FabricError("No valid source tables were discovered; no catalog was created.")
-    print(json.dumps({
-        "workspace": workspace["displayName"],
-        "connection": connection["displayName"],
-        "catalog": args.name,
-        "scope": "root (all current and future tables)",
-        "discoveredTables": sorted(table["name"] for table in tables),
-        "apply": args.apply,
-    }, indent=2), flush=True)
+    if not production:
+        print("Discovering source tables...", flush=True)
+        connection_query = urllib.parse.urlencode({"connectionId": args.connection_id, "recursive": "true"})
+        scopes = list_pages(client, workspace_path + "/catalogmirroring/scopes?" + connection_query)
+        root = [scope for scope in scopes
+                if scope.get("fullyQualifiedScope") == [] and scope.get("isSelectable") == "Selectable"]
+        if len(root) != 1:
+            raise bootstrap.FabricError("The connection does not expose a selectable root scope.")
+        tables_query = urllib.parse.urlencode({"connectionId": args.connection_id, "scope": ""})
+        tables = list_pages(client, workspace_path + "/catalogmirroring/tables?" + tables_query)
+        if not tables or any(not table.get("name") for table in tables):
+            raise bootstrap.FabricError("No valid source tables were discovered; no catalog was created.")
+        print(json.dumps({
+            "workspace": workspace["displayName"],
+            "connection": connection["displayName"],
+            "catalog": args.name,
+            "scope": "root (all current and future tables)",
+            "discoveredTables": sorted(table["name"] for table in tables),
+            "apply": args.apply,
+        }, indent=2), flush=True)
     if not args.apply:
         print(f"Preview complete: {args.name} was not created. Rerun with --apply to create it.", flush=True)
         return
 
     print("Creating mirrored catalog; waiting for Fabric...", flush=True)
     created = client.mutate("POST", catalogs_path, {
-        "displayName": args.name, "definition": catalog_definition(args.connection_id),
+        "displayName": args.name,
+        "definition": catalog_definition(args.connection_id, args.scope if production else [], mounted),
     }, result=True)
     if not created.get("id"):
         raise bootstrap.FabricError("Fabric did not return the created catalog ID; inspect the workspace before retrying.")
     catalog_id = bootstrap.uuid_argument(created["id"])
     catalog_path = f"{catalogs_path}/{catalog_id}"
     print("Verifying the created catalog...", flush=True)
-    _, _, persisted = client.request("GET", catalog_path)
-    if (persisted.get("id", "").lower() != catalog_id.lower()
-            or persisted.get("displayName") != args.name
-            or not matches_root(read_definition(client, catalog_path), args.connection_id)):
-        raise bootstrap.FabricError("The created catalog could not be verified; inspect it before retrying.")
-    print(f"Success: mirrored catalog created and verified: {persisted['displayName']} ({catalog_id})", flush=True)
+    if production:
+        verify_aiops_catalog(client, catalog_path, catalog_id, args, mounted)
+    else:
+        _, _, persisted = client.request("GET", catalog_path)
+        if (persisted.get("id", "").lower() != catalog_id.lower()
+                or persisted.get("displayName") != args.name
+                or not matches_root(read_definition(client, catalog_path), args.connection_id)):
+            raise bootstrap.FabricError("The created catalog could not be verified; inspect it before retrying.")
+    print(f"Success: mirrored catalog created and verified: {args.name} ({catalog_id})", flush=True)
     print("New source data may take about 15 minutes to become queryable. The Operations Agent was not enabled.")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--aiops", action="store_true",
+                        help="Only AppRequests, AppTraces and ContainerLogV2, with explicit IDs and name.")
+    parser.add_argument("--capacity-id", type=bootstrap.uuid_argument, help="Approved AIOps capacity UUID.")
+    parser.add_argument("--scope", action="append", default=[],
+                        help="AIOps selectable scope segment; repeat in root-first order. Omit for root.")
     parser.add_argument("--workspace-id", type=bootstrap.uuid_argument,
                         default=os.environ.get("FABRIC_WORKSPACE_ID", "52f07f91-f730-473a-8117-b7bb61ecdcd2"))
     parser.add_argument("--connection-id", type=bootstrap.uuid_argument,
@@ -313,10 +406,23 @@ def main():
     parser.add_argument("--tenant-id", type=bootstrap.uuid_argument,
                         default=os.environ.get("AZURE_TENANT_ID", "0e3a70ba-c59d-43d2-b4d0-91f9cb142532"))
     parser.add_argument("--name", help="Mirrored catalog name.")
-    parser.add_argument("--apply", action="store_true", help="Create the catalog with the full root scope.")
+    parser.add_argument("--apply", action="store_true",
+                        help="Create the catalog if absent. Without --aiops this mirrors all current and future tables.")
     parser.add_argument("--output-to-stderr", action="store_true",
                         help="Write progress and results to standard error instead of standard output.")
+    # Disable all demo defaults before argparse converts them, even if stale environment IDs are invalid.
+    if "--aiops" in sys.argv[1:]:
+        parser.set_defaults(workspace_id=None, app_id=None, tenant_id=None, resource_group=None, subscription=None)
     args = parser.parse_args()
+    if args.aiops:
+        if not (args.workspace_id and args.capacity_id and args.app_id and args.tenant_id
+                and args.connection_id and args.source_workspace_id and args.name and args.name.strip()):
+            parser.error("--aiops requires --workspace-id, --capacity-id, --app-id, --tenant-id, "
+                         "--connection-id, --source-workspace-id and --name.")
+        if args.log_analytics_workspace is not None or args.subscription is not None or args.resource_group is not None:
+            parser.error("--aiops uses explicit IDs only, not workspace-name lookup.")
+    elif args.capacity_id or args.scope:
+        parser.error("--capacity-id and --scope require --aiops.")
     if os.environ.get("FABRIC_SP_PROFILE"):
         os.environ["AZURE_CONFIG_DIR"] = os.environ["FABRIC_SP_PROFILE"]
     try:
@@ -325,7 +431,8 @@ def main():
             print("Checking Azure CLI service principal sign-in...", flush=True)
             verify_identity(args.app_id, args.tenant_id)
             client = bootstrap.FabricClient(request_headers=SKILL_HEADER)
-            resolve_target(args, client)
+            if not args.aiops:
+                resolve_target(args, client)
             deploy(args, client)
     except (bootstrap.FabricError, argparse.ArgumentTypeError, KeyError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

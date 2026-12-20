@@ -15,6 +15,7 @@ From the checkout root with Python 3.10+:
 ```powershell
 python -B scripts\aiops-infra.py
 python -B -m unittest discover -s tests -p test_aiops_infra.py -v
+python -B -m unittest discover -s tests -p test_azmon_mirrored_catalog.py -v
 ```
 
 With Terraform 1.14.3 and the locked AzureRM provider available locally,
@@ -39,7 +40,7 @@ record; retain the reviewer, plan digest and change authorization privately.
 | Foundation | `prod-id-collector-aiops`, `aiops-workspace` (PerGB2018, 30 days) and workspace-based `prod-appi-aiops`. Budget for ingestion, extra retention, queries, Container Apps diagnostics and duplicate telemetry. No storage or capacity purchase is implicit. |
 | Runtime | New `prod-aks-aiops`, Standard tier, three `Standard_D4ds_v5` Azure Linux nodes on zones 1/2/3, 64 GiB ephemeral OS, Azure CNI overlay/Cilium. Check regional and family quota for 12 vCPU **plus** at least one surge node (16 total), rotation headroom, SKU/zone and temporary disk support. Include control plane, load balancer, egress/IP, private networking and DNS. |
 | Container Apps | Consumption environment `prod-cae-aiops`, internal HTTPS `prod-ca-aiops`, two continuously warm replicas at 0.5 vCPU/1 GiB each. Check regional quota and size queues, retries and load limits before production traffic. |
-| Fabric | Existing active supported capacity. Budget for Eventhouse uptime/ingestion, materialized views, storage, mirror and external Delta acceleration, cross-region traffic, agents and rules. Verify capacity region, tenant settings, data residency and preview availability before any cross-geo copy or access. Stop when unsupported; do not silently change region. |
+| Fabric | Existing active paid [Fabric F or Fabric-enabled Power BI Premium P capacity](https://learn.microsoft.com/en-us/fabric/enterprise/licenses) only. Budget for Eventhouse uptime/ingestion, materialized views, storage, mirror and external Delta acceleration, cross-region traffic, agents and rules. Verify capacity region, tenant settings, data residency and preview availability before any cross-geo copy or access. Stop when unsupported; do not silently change region. |
 
 Require a subscription administrator to confirm the required providers are
 already registered, including ManagedIdentity, OperationalInsights, Insights,
@@ -60,7 +61,11 @@ folder **outside the checkout**, one per deployment, with no other Terraform
 workspaces. Keep its settings, backend metadata, plans, outputs and logs
 private. Plans and state can contain sensitive provider data and raw YAML.
 
-Example `production.local.json` shape, replacing placeholders privately:
+Initial read-only `verify` needs only `tenant_id`, `subscription_id`,
+`resource_group_name`, `location` and `capacity_id` for the empty group.
+Use an Azure CLI login with inventory read access and permission to list the
+approved capacity. The full `production.local.json` shape for later phases
+is below; replace placeholders privately:
 
 ```json
 {
@@ -71,7 +76,7 @@ Example `production.local.json` shape, replacing placeholders privately:
   "state_resource_group": "<approved storage group>",
   "state_storage_account": "<existing storage account>",
   "state_container": "<existing private blob container>",
-  "capacity_id": "<active Fabric capacity UUID, not ARM ID>",
+  "capacity_id": "<existing paid Fabric capacity UUID, not ARM ID>",
   "workspace_id": "<existing approved Fabric workspace UUID>",
   "aks_admin_principal_id": "<administrator object UUID>",
   "aks_admin_principal_type": "Group",
@@ -89,8 +94,8 @@ Example `production.local.json` shape, replacing placeholders privately:
   and region **before** the first plan. This is a read-only Terraform data
   source, not an import. Verify retention, access policy and destinations.
   Do not switch ownership modes after deployment.
-- Optional `node_count` (minimum 3), `node_vm_size` and `zones` override the
-  defaults. If zonal capacity is unavailable, review a supported subset or
+- The driver permits exactly three `Standard_D4ds_v5` nodes. If zonal
+  capacity is unavailable, review a supported subset of `zones` or
   explicitly set `zones` to `[]` with availability-risk approval. There is
   no automatic resize, retry in another region or public fallback.
 - Default AKS API access is **private**. Arrange a routed management runner
@@ -124,7 +129,14 @@ After approval for discovery:
 python $driver verify --settings $settings
 ```
 
-`verify` reads Azure account and group metadata only. After state authorization:
+`verify` reads the Azure account, group, resource inventory and accessible
+Fabric capacities, without Terraform or state access. It expects an empty
+group (or just the explicitly selected LAW) **before** foundation creation.
+It prints the returned SKU and region. The driver rechecks these during
+foundation and Fabric/runtime plans and writes. It rejects inactive, trial
+(including `FT1`), unknown or missing SKUs and missing regions. Check the
+reported region against residency approvals; do not assume it is Australia
+East. No phase creates capacity. After state authorization:
 
 ```powershell
 python $driver init --settings $settings --approve
@@ -254,14 +266,71 @@ association, collector health, internal-only HTTPS and identity bindings.
    separately: its role includes role-assignment write, not just log reads.
    [Connection setup](../scripts/create-azmon-connection.py) can grant Owner.
    Neither is invoked here.
-5. Discover the narrowest selectable scope covering **AppRequests, AppTraces,
-   ContainerLogV2**. Do not assume individual selection is supported. Explicitly
-   inventory and approve extra siblings and future exposure or stop. The
-   [catalog helper](../scripts/create-azmon-mirrored-catalog.py) targets **all
-   current and future tables** at root; do not run it for a three-table-only
-   approval. Reuse a verified matching catalog. Allow several minutes for first
-   sync, compare actual discovery with the approved set and check refresh.
-   Follow [monitoring setup](aiops-monitoring.md) for separately approved
-   external Delta registrations and acceleration in the **AIops** database.
-   Verify schema, freshness and `external_table()` reads as each authorized
-   consumer before enabling any rule, app or [agent](sre-agent.md).
+5. Confirm the tenant permits the Mirrored catalog item. Choose **one** path
+   below. Only **AppRequests, AppTraces, ContainerLogV2** are approved.
+   Only tables with recent streaming data may appear. If any are missing,
+   verify source traffic, permissions, scope and sync, then retry discovery.
+   Never switch to an all-tables mirror or replace an existing item.
+
+### Existing service-principal connection
+
+Use the [catalog helper](../scripts/create-azmon-mirrored-catalog.py) with
+**`--aiops`**. Without this switch its demo behavior includes all current
+and future tables. Use an isolated Azure CLI profile signed in as the
+approved service principal. Supply the verified IDs privately, including
+the LAW **workspace/customer GUID**, not its ARM ID, and the Fabric
+workspace and paid capacity UUIDs from the reviewed Fabric plan. The
+connection must already exist. The script does not grant permissions.
+
+```powershell
+$mirror = @(
+  'scripts\create-azmon-mirrored-catalog.py', '--aiops',
+  '--tenant-id', $env:AUTHORIZED_TENANT_ID, '--app-id', $env:AUTHORIZED_APP_ID,
+  '--workspace-id', $env:AIOPS_WORKSPACE_ID, '--capacity-id', $env:AIOPS_CAPACITY_ID,
+  '--connection-id', $env:AIOPS_CONNECTION_ID, '--source-workspace-id', $env:AIOPS_LAW_CUSTOMER_ID,
+  '--name', 'aiops-azmon'
+)
+python -B @mirror
+```
+
+This preview performs read-only discovery. Use the narrowest approved
+selectable parent: omit `--scope` for a selectable root or append one
+`--scope` per discovered segment in root-first order. Review each
+[discovered table namespace](https://learn.microsoft.com/en-us/rest/api/fabric/mirroredcatalog/discovery/list-tables)
+and the exact three [mountedTables](https://learn.microsoft.com/en-us/rest/api/fabric/articles/item-management/definitions/mirrored-catalog-definition)
+entries. Stop on ambiguity, a different binding or a broader catalog.
+Only after **separate approval** for the exact preview:
+
+```powershell
+python -B @mirror --apply
+```
+
+The helper rediscovers the tables and verifies the item and definition
+on reuse or after creation. It never edits an existing item. A failed
+readback can mean creation already succeeded; inspect the item before
+retrying. Re-run preview to verify the binding without another write.
+
+### Same-tenant workspace identity alternative
+
+For a same-tenant deployment, Microsoft recommends a
+[workspace identity](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial)
+instead of personal credentials. Use this portal path **instead of** the
+service-principal script. Verify or separately approve provisioning the
+identity for `AIops Workspace`. Have the administrator grant the approved
+[connection creation role](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor#create-connection-permissions)
+to that identity at the LAW scope; Reader alone is not sufficient.
+In `AIops Workspace`, choose **New item > Mirrored Azure Monitor > New
+connection > Azure Monitor > Workspace identity**, supply the LAW workspace
+GUID and connect. Select only the three approved tables. Review the source,
+selection and item name before authorizing creation.
+
+### Verify the result
+
+Allow about 15 minutes for initial shortcuts. Only **new** data is mirrored;
+there is no historical backfill. Compare the actual mirrored set with all
+three approved tables, including checking for extras. Verify refresh status
+and stop on a mismatch. The automatic endpoint is not the existing `AIops`
+database. Follow [monitoring setup](aiops-monitoring.md) for separately
+approved external Delta registrations and acceleration in **AIops**. Verify
+the actual OneLake paths, schema, freshness and `external_table()` reads as
+each authorized consumer before enabling any rule, app or [agent](sre-agent.md).

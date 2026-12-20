@@ -1,10 +1,10 @@
 // Azure SRE Agent integration for RTI AIOps. Apply to the KQL database that holds the
 // AIops telemetry (database AIops in Eventhouse AIops by default). Apply AFTER
-// fabric/aiops-monitoring.kql: the functions below are built on its AiopsLogs and
-// AiopsRequests contract, so the agent sees OTEL, Application Insights and
-// Container Insights data identically, and creation fails early if the contract
-// is missing. Run through scripts/setup-sre-agent.py or one command at a time as
-// a database admin. Every command is idempotent.
+// fabric/aiops-monitoring.kql: the functions below are built on its AiopsLogs,
+// AiopsRequests and AiopsRequestSources functions, so the agent sees OTEL,
+// Application Insights and Container Insights data identically, and creation
+// fails early if that contract is missing. Run through scripts/setup-sre-agent.py
+// or one command at a time as a database admin. Every command is idempotent.
 
 // Append-only investigation ledger. Each row is a full snapshot of one attempt; readers
 // take the newest revision of an attempt with arg_max(UpdatedAt, *) by InvestigationId, Attempt.
@@ -28,44 +28,60 @@
     | project-away Rank, HasThread, RequestedBy, Nonce, AgentHost
 }
 
-// Read-only tools for the SRE Agent connector and the Data Agent. Every function is time bounded and row
-// limited, never runs management commands, and truncates log bodies so one noisy line cannot flood a thread.
-.create-or-alter function with (folder='SreAgent', docstring='Which log and request sources reported recently. Absent data is not a healthy signal.') SreAgentFreshness(lookback:timespan = 15m) {
+// Read-only tools for the SRE Agent connector and the Data Agent. Rules every function follows:
+//  - time bounded (lookback is clamped to 1 minute .. 7 days), row limited, and never a management command;
+//  - never returns log message text (Body), span names or attribute bags. Log tools return metadata only,
+//    so privacy does not depend on truncating text;
+//  - excludes Finite demo rows, like the monitoring rules do;
+//  - an unknown outcome (null Failed, null severity, invalid duration) is counted and reported, and a rate
+//    that has unknown rows is null with a DataState, never 0 percent;
+//  - aggregates use the deduplicated AiopsRequests; per-source health uses AiopsRequestSources, which keeps the
+//    mirrored copy that AiopsRequests hides.
+.create-or-alter function with (folder='SreAgent', docstring='Per-source health of log and request sources, including mirrored request copies. Absent or unclassifiable data is not a healthy signal.') SreAgentFreshness(lookback:timespan = 15m) {
+    let window = iff(lookback > 7d, 7d, iff(lookback < 1m, 1m, lookback));
     let expected = datatable(Signal:string, Source:string)['logs', 'OTELLogs', 'logs', 'AppTraces', 'logs', 'ContainerLogV2', 'requests', 'OTELTraces', 'requests', 'AppRequests'];
     let seen = union
-        (AiopsLogs(lookback) | summarize Rows=count(), Latest=max(Timestamp) by Source | extend Signal='logs'),
-        (AiopsRequests(lookback) | summarize Rows=count(), Latest=max(Timestamp) by Source | extend Signal='requests');
+        (AiopsLogs(window) | where not(Finite) | summarize Rows=count(), UnknownRows=countif(isnull(SeverityNumber)), Latest=max(Timestamp) by Source | extend Signal='logs'),
+        (AiopsRequestSources(window) | where not(Finite) | summarize Rows=count(), UnknownRows=countif(isnull(Failed)), Latest=max(Timestamp) by Source | extend Signal='requests');
     expected
     | join kind=fullouter seen on Signal, Source
-    | project Signal=coalesce(Signal, Signal1), Source=coalesce(Source, Source1), Rows=coalesce(Rows, long(0)), Latest, AgeMinutes=round(datetime_diff('second', now(), Latest) / 60.0, 1), State=iff(isnull(Latest), 'no-data', 'seen')
+    | project Signal=coalesce(Signal, Signal1), Source=coalesce(Source, Source1), Rows=coalesce(Rows, long(0)), UnknownRows=coalesce(UnknownRows, long(0)), Latest, AgeMinutes=round(datetime_diff('second', now(), Latest) / 60.0, 1), State=case(isnull(Latest), 'no-data', coalesce(UnknownRows, long(0)) == coalesce(Rows, long(0)), 'invalid-data', coalesce(UnknownRows, long(0)) > 0, 'partial', 'seen')
     | order by Signal asc, Source asc
 }
 
-.create-or-alter function with (folder='SreAgent', docstring='Request volume, failures and P95 latency per service and source.') SreAgentServiceHealth(lookback:timespan = 15m) {
-    AiopsRequests(lookback)
-    | summarize Requests=count(), Failed=countif(Failed == true), Unknown=countif(isnull(Failed)), P95Ms=round(percentile(DurationMs, 95), 1) by Service, Source
-    | extend ErrorRatePct=iff(Requests > 0, round(100.0 * Failed / Requests, 2), real(null))
-    | order by ErrorRatePct desc, Requests desc
+.create-or-alter function with (folder='SreAgent', docstring='Request volume, failures and P95 latency per service and source. Unknown outcomes are counted, and their rates are null.') SreAgentServiceHealth(lookback:timespan = 15m) {
+    let window = iff(lookback > 7d, 7d, iff(lookback < 1m, 1m, lookback));
+    AiopsRequests(window)
+    | where not(Finite)
+    | extend ValidDuration=iff(isnotnull(DurationMs) and isfinite(DurationMs) and DurationMs >= 0, true, false)
+    | summarize Requests=count(), Failed=countif(Failed == true), Unknown=countif(isnull(Failed)), InvalidDuration=countif(not(ValidDuration)), P95=percentile(iff(ValidDuration, DurationMs, real(null)), 95) by Service, Source
+    | extend ErrorRatePct=iff(Unknown == 0, round(100.0 * Failed / Requests, 2), real(null)), P95Ms=iff(InvalidDuration == 0, round(P95, 1), real(null)), DataState=case(Unknown == Requests, 'unknown-outcome', Unknown > 0, 'partial-outcome', InvalidDuration > 0, 'invalid-duration', 'complete'), Rank=iff(Requests > Unknown, 1.0 * Failed / (Requests - Unknown), 0.0)
+    | order by Rank desc, Unknown desc, Requests desc
     | take 50
+    | project Service, Source, Requests, Failed, Unknown, InvalidDuration, ErrorRatePct, P95Ms, DataState
 }
 
-.create-or-alter function with (folder='SreAgent', docstring='Services with the most failed requests and error logs.') SreAgentErrorHotspots(lookback:timespan = 15m) {
-    let failedRequests = AiopsRequests(lookback)
-        | where Failed == true
-        | summarize FailedRequests=count() by Service;
-    let errorLogs = AiopsLogs(lookback)
-        | where SeverityNumber >= 17
-        | summarize ErrorLogs=count() by Service;
+.create-or-alter function with (folder='SreAgent', docstring='Services with the most failed requests and error logs. Unknown outcomes and unclassified logs are counted, not treated as healthy.') SreAgentErrorHotspots(lookback:timespan = 15m) {
+    let window = iff(lookback > 7d, 7d, iff(lookback < 1m, 1m, lookback));
+    let failedRequests = AiopsRequests(window)
+        | where not(Finite)
+        | summarize FailedRequests=countif(Failed == true), UnknownRequests=countif(isnull(Failed)) by Service;
+    let errorLogs = AiopsLogs(window)
+        | where not(Finite)
+        | summarize ErrorLogs=countif(SeverityNumber >= 17), UnclassifiedLogs=countif(isnull(SeverityNumber)) by Service;
     failedRequests
     | join kind=fullouter errorLogs on Service
-    | project Service=coalesce(Service, Service1), FailedRequests=coalesce(FailedRequests, long(0)), ErrorLogs=coalesce(ErrorLogs, long(0))
-    | order by FailedRequests desc, ErrorLogs desc
+    | project Service=coalesce(Service, Service1), FailedRequests=coalesce(FailedRequests, long(0)), UnknownRequests=coalesce(UnknownRequests, long(0)), ErrorLogs=coalesce(ErrorLogs, long(0)), UnclassifiedLogs=coalesce(UnclassifiedLogs, long(0))
+    | where FailedRequests > 0 or ErrorLogs > 0 or UnknownRequests > 0 or UnclassifiedLogs > 0
+    | order by FailedRequests desc, ErrorLogs desc, UnknownRequests desc, UnclassifiedLogs desc
     | take 20
 }
 
-.create-or-alter function with (folder='SreAgent', docstring='Slowest requests with trace IDs for drill-down.') SreAgentSlowestRequests(lookback:timespan = 15m, maxRows:int = 20) {
+.create-or-alter function with (folder='SreAgent', docstring='Slowest requests with trace IDs for drill-down. Rows with an invalid duration are left out.') SreAgentSlowestRequests(lookback:timespan = 15m, maxRows:int = 20) {
+    let window = iff(lookback > 7d, 7d, iff(lookback < 1m, 1m, lookback));
     let limit = iff(maxRows > 100, 100, iff(maxRows < 1, 1, maxRows));
-    AiopsRequests(lookback)
+    AiopsRequests(window)
+    | where not(Finite) and isnotnull(DurationMs) and isfinite(DurationMs) and DurationMs >= 0
     | order by DurationMs desc
     | take limit
     | project Timestamp, Source, Service, DurationMs=round(DurationMs, 1), Failed, TraceID, SpanID
@@ -73,46 +89,52 @@
 
 // Requests per five minutes for one service (or all services when empty) in an explicit window. A page hand-off
 // carries exactly these inputs: service, window start and window end.
-.create-or-alter function with (folder='SreAgent', docstring='Request, failure and latency trend for a service inside an explicit window.') SreAgentRequestWindow(serviceName:string, windowStart:datetime, windowEnd:datetime) {
-    let lookback = iff(now() - windowStart < 1m, 1m, iff(now() - windowStart > 7d, 7d, now() - windowStart));
-    AiopsRequests(lookback)
-    | where Timestamp between (windowStart .. windowEnd) and (isempty(serviceName) or Service == serviceName)
-    | summarize Requests=count(), Failed=countif(Failed == true), P95Ms=round(percentile(DurationMs, 95), 1) by Service, Bin=bin(Timestamp, 5m)
-    | extend ErrorRatePct=iff(Requests > 0, round(100.0 * Failed / Requests, 2), real(null))
+.create-or-alter function with (folder='SreAgent', docstring='Request, failure and latency trend for a service inside an explicit window. Unknown outcomes are counted, and their rates are null.') SreAgentRequestWindow(serviceName:string, windowStart:datetime, windowEnd:datetime) {
+    let window = iff(now() - windowStart < 1m, 1m, iff(now() - windowStart > 7d, 7d, now() - windowStart));
+    AiopsRequests(window)
+    | where not(Finite) and Timestamp between (windowStart .. windowEnd) and (isempty(serviceName) or Service == serviceName)
+    | extend ValidDuration=iff(isnotnull(DurationMs) and isfinite(DurationMs) and DurationMs >= 0, true, false)
+    | summarize Requests=count(), Failed=countif(Failed == true), Unknown=countif(isnull(Failed)), InvalidDuration=countif(not(ValidDuration)), P95=percentile(iff(ValidDuration, DurationMs, real(null)), 95) by Service, Bin=bin(Timestamp, 5m)
+    | extend ErrorRatePct=iff(Unknown == 0, round(100.0 * Failed / Requests, 2), real(null)), P95Ms=iff(InvalidDuration == 0, round(P95, 1), real(null)), DataState=case(Unknown == Requests, 'unknown-outcome', Unknown > 0, 'partial-outcome', InvalidDuration > 0, 'invalid-duration', 'complete')
     | order by Bin asc, Service asc
     | take 500
+    | project Service, Bin, Requests, Failed, Unknown, InvalidDuration, ErrorRatePct, P95Ms, DataState
 }
 
-.create-or-alter function with (folder='SreAgent', docstring='Error logs for a service inside an explicit window. Bodies are truncated.') SreAgentLogWindow(serviceName:string, windowStart:datetime, windowEnd:datetime, minSeverity:int = 17) {
-    let lookback = iff(now() - windowStart < 1m, 1m, iff(now() - windowStart > 7d, 7d, now() - windowStart));
-    AiopsLogs(lookback)
-    | where Timestamp between (windowStart .. windowEnd) and SeverityNumber >= minSeverity and (isempty(serviceName) or Service == serviceName)
-    | project Timestamp, Source, Service, SeverityNumber, Body=substring(Body, 0, 400), TraceID, SpanID
+.create-or-alter function with (folder='SreAgent', docstring='Metadata of error logs for a service inside an explicit window. Message text is never returned.') SreAgentLogWindow(serviceName:string, windowStart:datetime, windowEnd:datetime, minSeverity:int = 17) {
+    let window = iff(now() - windowStart < 1m, 1m, iff(now() - windowStart > 7d, 7d, now() - windowStart));
+    AiopsLogs(window)
+    | where not(Finite) and Timestamp between (windowStart .. windowEnd) and SeverityNumber >= minSeverity and (isempty(serviceName) or Service == serviceName)
+    | project Timestamp, Source, Service, SeverityNumber, TraceID, SpanID, BodyChars=strlen(Body)
     | order by Timestamp desc
     | take 100
 }
 
-.create-or-alter function with (folder='SreAgent', docstring='Requests and log lines that share one trace ID, oldest first.') SreAgentTrace(traceId:string, lookback:timespan = 24h) {
+.create-or-alter function with (folder='SreAgent', docstring='Requests and log metadata that share one trace ID, oldest first. Message text is never returned.') SreAgentTrace(traceId:string, lookback:timespan = 24h) {
+    let window = iff(lookback > 7d, 7d, iff(lookback < 1m, 1m, lookback));
     let id = traceId;
     union
-        (AiopsRequests(lookback) | where TraceID =~ id | project Timestamp, Kind='request', Source, Service, SpanID, DurationMs=round(DurationMs, 1), Failed, Detail=''),
-        (AiopsLogs(lookback) | where TraceID =~ id | project Timestamp, Kind='log', Source, Service, SpanID, DurationMs=real(null), Failed=bool(null), Detail=substring(Body, 0, 400))
+        (AiopsRequests(window) | where not(Finite) and TraceID =~ id | project Timestamp, Kind='request', Source, Service, SpanID, DurationMs=round(DurationMs, 1), Failed, SeverityNumber=int(null)),
+        (AiopsLogs(window) | where not(Finite) and TraceID =~ id | project Timestamp, Kind='log', Source, Service, SpanID, DurationMs=real(null), Failed=bool(null), SeverityNumber)
     | order by Timestamp asc
     | take 200
 }
 
 // Operations Agent playbooks discover alert fields from a real schema, so the incident entity is a stored
 // function whose OUTPUT COLUMNS are the alert fields. One row is one five-minute incident bin.
-.create-or-alter function with (folder='SreAgent', docstring='Five-minute incident bins. Output columns are the Operations Agent alert fields.') OpsAgentIncidentBins(lookback:timespan = 24h) {
-    let requests = AiopsRequests(lookback)
-        | summarize RequestCount=count(), FailedRequests=countif(Failed == true), P95Ms=round(percentile(DurationMs, 95), 1), AffectedServices=dcountif(Service, Failed == true), TopFailingServices=make_set_if(Service, Failed == true, 3) by IncidentBin=bin(Timestamp, 5m);
-    let logs = AiopsLogs(lookback)
-        | summarize ErrorLogs=countif(SeverityNumber >= 17) by IncidentBin=bin(Timestamp, 5m);
+.create-or-alter function with (folder='SreAgent', docstring='Five-minute incident bins. Output columns are the Operations Agent alert fields. ErrorRatePct is null when any request outcome is unknown.') OpsAgentIncidentBins(lookback:timespan = 24h) {
+    let window = iff(lookback > 7d, 7d, iff(lookback < 1m, 1m, lookback));
+    let requests = AiopsRequests(window)
+        | where not(Finite)
+        | extend ValidDuration=iff(isnotnull(DurationMs) and isfinite(DurationMs) and DurationMs >= 0, true, false)
+        | summarize RequestCount=count(), FailedRequests=countif(Failed == true), UnknownRequests=countif(isnull(Failed)), P95Ms=round(percentile(iff(ValidDuration, DurationMs, real(null)), 95), 1), AffectedServices=dcountif(Service, Failed == true), TopFailingServices=make_set_if(Service, Failed == true, 3) by IncidentBin=bin(Timestamp, 5m);
+    let logs = AiopsLogs(window)
+        | where not(Finite)
+        | summarize ErrorLogs=countif(SeverityNumber >= 17), UnclassifiedLogs=countif(isnull(SeverityNumber)) by IncidentBin=bin(Timestamp, 5m);
     requests
     | join kind=fullouter logs on IncidentBin
-    | project IncidentBin=coalesce(IncidentBin, IncidentBin1), RequestCount=coalesce(RequestCount, long(0)), FailedRequests=coalesce(FailedRequests, long(0)),
-        ErrorRatePct=iff(coalesce(RequestCount, long(0)) > 0, round(100.0 * coalesce(FailedRequests, long(0)) / RequestCount, 2), real(null)),
-        P95Ms, ErrorLogs=coalesce(ErrorLogs, long(0)), AffectedServices=coalesce(AffectedServices, long(0)), TopFailingServices
+    | extend RequestCount=coalesce(RequestCount, long(0)), FailedRequests=coalesce(FailedRequests, long(0)), UnknownRequests=coalesce(UnknownRequests, long(0)), ErrorLogs=coalesce(ErrorLogs, long(0)), UnclassifiedLogs=coalesce(UnclassifiedLogs, long(0)), AffectedServices=coalesce(AffectedServices, long(0))
+    | project IncidentBin=coalesce(IncidentBin, IncidentBin1), RequestCount, FailedRequests, UnknownRequests, ErrorRatePct=iff(RequestCount > 0 and UnknownRequests == 0, round(100.0 * FailedRequests / RequestCount, 2), real(null)), P95Ms, ErrorLogs, UnclassifiedLogs, AffectedServices, TopFailingServices
     | order by IncidentBin asc
 }
 
@@ -124,7 +146,9 @@
 //   .add table SreAgentInvestigations ingestors ('aadapp=<LEDGER_CLIENT_ID>;<TENANT_ID>') 'RTI AIOps ledger writer'
 //   .add database <DATABASE> viewers ('aadapp=<LEDGER_CLIENT_ID>;<TENANT_ID>') 'RTI AIOps ledger reader'
 //
-// Azure SRE Agent connector identity: read only.
+// Azure SRE Agent connector identity: read only. Privacy boundary: the functions above omit message text, but a
+// database Viewer can still run ad hoc KQL on the raw tables, Body included. Prompts forbid that; only a separate
+// read-only database or a restricted view policy approved by the data owner enforces it (docs/sre-agent.md).
 //   .add database <DATABASE> viewers ('aadapp=<AGENT_IDENTITY_CLIENT_ID>;<TENANT_ID>') 'Azure SRE Agent (read-only)'
 //
 // Operators who open the SRE page read the ledger as themselves with an ordinary database viewer grant.

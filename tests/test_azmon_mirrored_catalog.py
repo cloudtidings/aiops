@@ -25,6 +25,7 @@ WORKSPACE = "11111111-1111-4111-8111-111111111111"
 CONNECTION = "22222222-2222-4222-8222-222222222222"
 SOURCE = "33333333-3333-4333-8333-333333333333"
 ITEM = "44444444-4444-4444-8444-444444444444"
+CAPACITY = "55555555-5555-4555-8555-555555555555"
 
 
 def arguments(apply=False):
@@ -39,6 +40,10 @@ class Client:
         self.item = existing
         self.source = source
         self.tables = tables
+        self.workspace = {"id": WORKSPACE, "displayName": "AIops Workspace", "capacityId": CAPACITY}
+        self.connection = connection(source=source)
+        self.scopes = [{"fullyQualifiedScope": [], "isSelectable": "Selectable"}]
+        self.discovery = [{"name": "ContainerAppSystemLogs"}] if tables else []
         self.connections = connections if connections is not None else [connection()]
         self.creates = []
         self.definitions = {}
@@ -48,13 +53,9 @@ class Client:
         path = path.replace(catalog.bootstrap.API_ROOT, "")
         self.requests.append((method, path))
         if path == f"/workspaces/{WORKSPACE}":
-            payload = {"displayName": "Fabric", "capacityId": "capacity"}
+            payload = self.workspace
         elif path == f"/connections/{CONNECTION}":
-            payload = {
-                "displayName": "connection", "myRole": "Owner",
-                "connectionDetails": {"type": catalog.SOURCE_TYPE, "path": self.source + ";endpoint"},
-                "credentialDetails": {"credentialType": "ServicePrincipal"},
-            }
+            payload = self.connection
         elif path == "/connections":
             payload = {"value": self.connections}
         elif path == f"/workspaces/{WORKSPACE}/mirroredCatalogs":
@@ -62,9 +63,9 @@ class Client:
         elif path == f"/workspaces/{WORKSPACE}/mirroredCatalogs/{ITEM}":
             payload = self.item
         elif "/catalogmirroring/scopes?" in path:
-            payload = {"value": [{"fullyQualifiedScope": [], "isSelectable": "Selectable"}]}
+            payload = {"value": self.scopes}
         elif "/catalogmirroring/tables?" in path:
-            payload = {"value": [{"name": "ContainerAppSystemLogs"}] if self.tables else []}
+            payload = {"value": self.discovery}
         else:
             raise AssertionError((method, path))
         return 200, {}, payload
@@ -75,7 +76,9 @@ class Client:
             return {"definition": self.definitions[ITEM]}
         self.assert_result_requested(result)
         self.creates.append(body)
-        self.item = {"id": ITEM, "displayName": body["displayName"], "properties": {"connectionId": CONNECTION}}
+        source = json.loads(base64.b64decode(body["definition"]["parts"][0]["payload"]))["properties"]["source"]
+        self.item = {"id": ITEM, "displayName": body["displayName"], "type": "MirroredCatalog",
+                     "workspaceId": WORKSPACE, "properties": {"sourceType": source["type"], **source["typeProperties"]}}
         self.definitions[ITEM] = body["definition"]
         return self.item
 
@@ -98,6 +101,111 @@ class CatalogTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             catalog.deploy(args, client)
         return output.getvalue()
+
+    def aiops(self):
+        args = arguments(apply=True)
+        args.aiops, args.capacity_id, args.scope = True, CAPACITY, []
+        client = Client()
+        client.discovery = [
+            {"name": "AppRequests", "fullyQualifiedScope": ["applications"]},
+            {"name": "AppTraces", "fullyQualifiedScope": ["applications", "traces"]},
+            {"name": "ContainerLogV2", "fullyQualifiedScope": ["containers"]},
+            {"name": "OtherTable", "fullyQualifiedScope": ["containers"]},
+        ]
+        return args, client
+
+    def test_aiops_cli_requires_explicit_targets_before_auth_and_previews_only_three_tables(self):
+        _, client = self.aiops()
+        argv = ["catalog", "--aiops", "--workspace-id", WORKSPACE, "--capacity-id", CAPACITY,
+                "--tenant-id", WORKSPACE, "--app-id", ITEM, "--connection-id", CONNECTION,
+                "--source-workspace-id", SOURCE, "--name", "mirror"]
+        with patch.dict(os.environ, {"FABRIC_WORKSPACE_ID": SOURCE, "AZMON_CONNECTION_ID": ITEM,
+                                     "AZURE_TENANT_ID": "invalid", "AZMON_CATALOG_NAME": "unapproved"}, clear=True), \
+                patch.object(catalog, "verify_identity") as auth, \
+                patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
+                patch.object(catalog, "resolve_target", side_effect=AssertionError("legacy fallback")), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()) as output:
+            for index in range(2, len(argv), 2):
+                with self.subTest(missing=argv[index]), patch.object(sys, "argv", argv[:index] + argv[index+2:]), \
+                        self.assertRaises(SystemExit):
+                    catalog.main()
+            auth.assert_not_called()
+            with patch.object(sys, "argv", argv):
+                self.assertEqual(catalog.main(), 0)
+            auth.assert_called_once_with(ITEM, WORKSPACE)
+        self.assertIn("Preview complete", output.getvalue())
+        self.assertEqual(output.getvalue().count('"tableName"'), 3)
+        self.assertNotIn("OtherTable", output.getvalue())
+        self.assertFalse(client.creates)
+
+    def test_aiops_uses_discovered_namespaces_and_reuses_exact_binding(self):
+        args, client = self.aiops()
+        args.scope = ["selected", "logs"]
+        client.scopes[0]["children"] = [{"fullyQualifiedScope": args.scope, "isSelectable": "Selectable"}]
+        for row in client.discovery:
+            row["fullyQualifiedScope"] = args.scope + row["fullyQualifiedScope"]
+        self.deploy(args, client)
+        self.assertTrue(any("scope=selected&scope=logs" in path for _, path in client.requests))
+        part = client.creates[0]["definition"]["parts"][0]
+        properties = json.loads(base64.b64decode(part["payload"]))["properties"]
+        self.assertEqual(properties["source"]["typeProperties"], {"connectionId": CONNECTION, "scope": args.scope})
+        self.assertEqual(properties["mountedTables"], [
+            {"source": {"typeProperties": {"tableName": row["name"], "fullyQualifiedScope": row["fullyQualifiedScope"]}}}
+            for row in client.discovery[:3]
+        ])
+        client.discovery.reverse()
+        self.assertIn("existing mirrored catalog verified", self.deploy(args, client))
+        self.assertEqual(len(client.creates), 1)
+
+    def test_aiops_missing_ambiguous_or_invalid_discovery_never_creates(self):
+        args, client = self.aiops()
+        rows = client.discovery
+        for discovery in (rows[1:], rows + [dict(rows[0], fullyQualifiedScope=["another"])],
+                          rows + [dict(rows[0], name="apprequests")], [{"name": "AppRequests"}] + rows[1:],
+                          [dict(rows[0], fullyQualifiedScope=[])] + rows[1:]):
+            client.discovery = discovery
+            with self.subTest(discovery=discovery), self.assertRaises(catalog.bootstrap.FabricError):
+                self.deploy(args, client)
+        client.discovery = rows
+        for scopes in ([], client.scopes * 2, [dict(client.scopes[0], isSelectable="NotSelectable")]):
+            client.scopes = scopes
+            with self.subTest(scopes=scopes), self.assertRaises(catalog.bootstrap.FabricError):
+                self.deploy(args, client)
+        self.assertFalse(client.creates)
+
+    def test_aiops_rejects_wrong_targets_and_broader_or_different_existing_bindings(self):
+        args, client = self.aiops()
+        for target, key in ((client.workspace, "id"), (client.workspace, "capacityId"),
+                            (client.connection, "id"), (client.connection["connectionDetails"], "path")):
+            with patch.dict(target, {key: ITEM}), self.assertRaises(catalog.bootstrap.FabricError):
+                self.deploy(args, client)
+        self.assertFalse(client.creates)
+        self.deploy(args, client)
+        for target, key in ((client.item, "workspaceId"), (client.item, "displayName"),
+                            (client.item["properties"], "connectionId"), (client.item["properties"], "scope")):
+            with patch.dict(target, {key: SOURCE}), self.assertRaises(catalog.bootstrap.FabricError):
+                self.deploy(args, client)
+        part = client.definitions[ITEM]["parts"][0]
+        selected = json.loads(base64.b64decode(part["payload"]))["properties"]["mountedTables"]
+        for conn, scope, mounted in ((CONNECTION, [], None), (CONNECTION, [], []),
+                                     (CONNECTION, [], selected + [selected[0]]), (CONNECTION, [], selected[:1] * 3),
+                                     (SOURCE, [], selected), (CONNECTION, ["another"], selected)):
+            client.definitions[ITEM] = catalog.catalog_definition(conn, scope, mounted)
+            with self.subTest(mounted=mounted), self.assertRaisesRegex(catalog.bootstrap.FabricError, "exact AIOps"):
+                self.deploy(args, client)
+        client.definitions[ITEM] = catalog.catalog_definition(CONNECTION, [], selected)
+        client.discovery[0]["fullyQualifiedScope"] = ["changed"]
+        with self.assertRaisesRegex(catalog.bootstrap.FabricError, "exact AIOps"):
+            self.deploy(args, client)
+        self.assertEqual(len(client.creates), 1)
+
+    def test_aiops_rejects_broad_creation_readback_without_automatic_retry(self):
+        args, client = self.aiops()
+        with patch.object(catalog, "read_definition", return_value={"properties": {"source": {
+                "type": catalog.SOURCE_TYPE, "typeProperties": {"connectionId": CONNECTION, "scope": []}}}}), \
+                self.assertRaisesRegex(catalog.bootstrap.FabricError, "exact AIOps"):
+            self.deploy(args, client)
+        self.assertEqual(len(client.creates), 1)
 
     def test_preview_discovers_tables_without_creating(self):
         client = Client()
