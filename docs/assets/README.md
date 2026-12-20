@@ -35,16 +35,14 @@ queries are deployed.
 The [interactive diagram](../diagrams/rum-real-world.html) has an
 [editable specification](../diagrams/rum-real-world-mirrored.architecture.json).
 
-`sre-agent-architecture.png` illustrates the proposed
-[Azure SRE Agent integration](../sre-agent.md); nothing in it is deployed. It
-was generated with the VS Code GitHub Copilot image generation tool, using a
-capture of `architecture-azure.png` as the style and layout reference and
-`official/aks-reference-sheet.png` and `official/consume-reference-sheet.png`
-as icon references, then revised in three edit passes that only corrected
-arrows and one level badge. No official Azure SRE Agent icon is used; the
-agent has a neutral shield glyph. Known deviations from the prompt: the Azure
-panel header shows the AKS icon, both managed identities use neutral person
-glyphs, and the investigations chip reads "Page → thread status". The
+`sre-agent-architecture.svg` illustrates the proposed
+[Azure SRE Agent integration](../sre-agent.md); the SRE Agent parts are not
+deployed. It is a hand-authored vector drawing, so it renders in Markdown
+previews without a binary asset. It follows the layout of an image generated
+with the VS Code GitHub Copilot image generation tool (prompts below), and
+adds the main pipeline from `architecture-azure.png` and both browser RUM
+paths from `rum-architecture.png` and `rum-real-world-architecture.png`. It
+uses neutral glyphs instead of official icons, and no Azure SRE Agent icon. The
 [editable SRE Agent diagram](../diagrams/sre-agent-integration.mmd) is the
 technical source of truth.
 

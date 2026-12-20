@@ -533,13 +533,15 @@ Very bottom footnote "OTLP acknowledgement is not proof of completed ingestion."
 Constraints: all cloud-hosted. No application needed. This is a concept diagram, not a fake screenshot or measured benchmark. No price claims. Use only the named product labels. Exact spelling of the three materialized views. Avoid small illegible paragraph text.
 ```
 
-## Azure SRE Agent integration (proposed, `sre-agent-architecture.png`)
+## Azure SRE Agent integration (proposed, reference for `sre-agent-architecture.svg`)
 
 Generated with the VS Code GitHub Copilot image generation tool. Image1 is a
 capture of the current `architecture-azure.png`, Image2 is
 `official/aks-reference-sheet.png`, and Image3 is
 `official/consume-reference-sheet.png`. Three edit passes followed, each using
-only the previous render as input.
+only the previous render as input. The render is not stored; the committed
+picture is a hand-authored SVG that follows its layout, adds the browser RUM
+paths, and labels the Azure panel "Azure Resources".
 
 ### Composition
 

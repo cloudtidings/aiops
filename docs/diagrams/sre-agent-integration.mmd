@@ -12,7 +12,7 @@ flowchart LR
     approver["Approver\nApproves one exact plan"]
   end
 
-  subgraph azure["Azure subscription · demo resource group"]
+  subgraph azure["Azure Resources"]
     collector["OpenTelemetry Collector\nContainer Apps · internal ingress"]
     aks["Optional AKS · otel-demo\nServices + in-cluster collector"]
     la["Log Analytics\nPlatform and collector diagnostics"]

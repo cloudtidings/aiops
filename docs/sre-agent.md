@@ -27,7 +27,7 @@ adds what an operator needs during an incident:
 
 ## Architecture
 
-![Proposed Azure SRE Agent integration: built-in tools read the Azure pipeline, read-only connectors query the Eventhouse, alerts, a scheduled task and on-call page hand-offs start investigations, and a person approves any change. Numbered badges mark the Discovery, Basic and Advanced levels.](assets/sre-agent-architecture.svg)
+![Proposed Azure SRE Agent integration: a synthetic telemetry job, AKS microservices and a browser send OpenTelemetry and RUM data through Azure Resources into the Fabric Eventhouse; built-in tools read Azure Resources, read-only connectors query the Eventhouse, alerts, a scheduled task and on-call page hand-offs start investigations, and a person approves any change. Numbered badges mark the Discovery, Basic and Advanced levels.](assets/sre-agent-architecture.svg)
 
 The illustration is explanatory. The diagram below and its editable source,
 [`diagrams/sre-agent-integration.mmd`](diagrams/sre-agent-integration.mmd),
@@ -49,7 +49,7 @@ flowchart LR
     approver["Approver\nApproves one exact plan"]
   end
 
-  subgraph azure["Azure subscription · demo resource group"]
+  subgraph azure["Azure Resources"]
     collector["OpenTelemetry Collector\nContainer Apps · internal ingress"]
     aks["Optional AKS · otel-demo\nServices + in-cluster collector"]
     la["Log Analytics\nPlatform and collector diagnostics"]
