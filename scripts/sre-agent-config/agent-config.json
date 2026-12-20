@@ -22,6 +22,10 @@
       "query": "SreAgentRequestWindow('checkout', datetime(2026-01-01T10:00:00Z), datetime(2026-01-01T10:30:00Z))"
     },
     {
+      "question": "Which error logs were reported for the checkout service between two times?",
+      "query": "SreAgentLogWindow('checkout', datetime(2026-01-01T10:00:00Z), datetime(2026-01-01T10:30:00Z))"
+    },
+    {
       "question": "What happened in trace 0123456789abcdef0123456789abcdef?",
       "query": "SreAgentTrace('0123456789abcdef0123456789abcdef', 24h)"
     },
@@ -32,7 +36,6 @@
   ],
   "dataAgentElements": {
     "functions": [
-      "AiopsLogs",
       "AiopsRequests",
       "SreAgentFreshness",
       "SreAgentServiceHealth",
@@ -45,36 +48,65 @@
     ],
     "tables": []
   },
+  "neverExposeToAgents": [
+    "AiopsLogs",
+    "AiopsRequestSources",
+    "OTELLogs",
+    "AppTraces",
+    "ContainerLogV2"
+  ],
   "kustoTools": [
     {
       "name": "AiopsFreshness",
-      "description": "Which log and request sources reported recently. Missing data is not healthy.",
-      "query": "SreAgentFreshness(15m)"
+      "description": "Which log and request sources reported recently, per source. Missing, partial or unclassifiable data is not healthy.",
+      "query": "SreAgentFreshness(##lookback##)",
+      "parameters": [
+        {"name": "lookback", "type": "string", "description": "How far back to look as a timespan literal such as 15m or 1h. At most 7d."}
+      ]
     },
     {
       "name": "AiopsServiceHealth",
-      "description": "Requests, failures and P95 latency per service and source.",
-      "query": "SreAgentServiceHealth({lookback})"
+      "description": "Requests, failures and P95 latency per service and source. An error rate is empty when some outcomes are unknown.",
+      "query": "SreAgentServiceHealth(##lookback##)",
+      "parameters": [
+        {"name": "lookback", "type": "string", "description": "How far back to look as a timespan literal such as 15m or 1h. At most 7d."}
+      ]
     },
     {
       "name": "AiopsErrorHotspots",
-      "description": "Services with the most failed requests and error logs.",
-      "query": "SreAgentErrorHotspots({lookback})"
+      "description": "Services with the most failed requests and error logs, with unknown outcomes counted separately.",
+      "query": "SreAgentErrorHotspots(##lookback##)",
+      "parameters": [
+        {"name": "lookback", "type": "string", "description": "How far back to look as a timespan literal such as 15m or 1h. At most 7d."}
+      ]
     },
     {
       "name": "AiopsRequestWindow",
       "description": "Request, failure and latency trend for one service in an explicit window.",
-      "query": "SreAgentRequestWindow('{service}', datetime({windowStart}), datetime({windowEnd}))"
+      "query": "SreAgentRequestWindow(\"##service##\", datetime(##windowStart##), datetime(##windowEnd##))",
+      "parameters": [
+        {"name": "service", "type": "string", "description": "Exact service name from the page."},
+        {"name": "windowStart", "type": "string", "description": "Window start as an ISO 8601 UTC time, for example 2026-01-01T10:00:00Z."},
+        {"name": "windowEnd", "type": "string", "description": "Window end as an ISO 8601 UTC time, for example 2026-01-01T10:30:00Z."}
+      ]
     },
     {
       "name": "AiopsLogWindow",
-      "description": "Truncated error logs for one service in an explicit window.",
-      "query": "SreAgentLogWindow('{service}', datetime({windowStart}), datetime({windowEnd}))"
+      "description": "Error log metadata (time, source, severity, trace and span ids) for one service in an explicit window. Message text is never returned.",
+      "query": "SreAgentLogWindow(\"##service##\", datetime(##windowStart##), datetime(##windowEnd##))",
+      "parameters": [
+        {"name": "service", "type": "string", "description": "Exact service name from the page."},
+        {"name": "windowStart", "type": "string", "description": "Window start as an ISO 8601 UTC time, for example 2026-01-01T10:00:00Z."},
+        {"name": "windowEnd", "type": "string", "description": "Window end as an ISO 8601 UTC time, for example 2026-01-01T10:30:00Z."}
+      ]
     },
     {
       "name": "AiopsTrace",
-      "description": "Requests and logs that share one trace id.",
-      "query": "SreAgentTrace('{traceId}', 24h)"
+      "description": "Requests and log metadata that share one trace id. Message text is never returned.",
+      "query": "SreAgentTrace(\"##traceId##\", 24h)",
+      "parameters": [
+        {"name": "traceId", "type": "string", "description": "A 32 character hexadecimal trace id."}
+      ]
     }
   ]
 }

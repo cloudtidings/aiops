@@ -37,9 +37,15 @@ LEDGER = 'SreAgentInvestigations'
 OPS_PART = 'Configurations.json'
 STAGES = ('plan', 'kql', 'grants', 'azure', 'secrets', 'data-agent', 'ops-agent', 'smoke', 'rollback')
 PRINT_ONLY = ('plan', 'azure', 'secrets')
+REQUEST_COLUMNS = {'Timestamp': 'datetime', 'Source': 'string', 'Service': 'string', 'DurationMs': 'real', 'Failed': 'bool',
+                   'TraceID': 'string', 'SpanID': 'string', 'Finite': 'bool'}
+# Columns the SRE functions read, by name and type. Column order is not part of the contract: the monitoring
+# functions deduplicate with arg_max, which moves the key columns first. Extra columns are allowed.
 CONTRACT_FUNCTIONS = {
-    'AiopsLogs': ['Timestamp', 'Source', 'Service', 'SeverityNumber', 'Body', 'TraceID', 'SpanID'],
-    'AiopsRequests': ['Timestamp', 'Source', 'Service', 'DurationMs', 'Failed', 'TraceID', 'SpanID'],
+    'AiopsLogs': {'Timestamp': 'datetime', 'Source': 'string', 'Service': 'string', 'SeverityNumber': 'int', 'Body': 'string',
+                  'TraceID': 'string', 'SpanID': 'string', 'Finite': 'bool'},
+    'AiopsRequests': REQUEST_COLUMNS,
+    'AiopsRequestSources': REQUEST_COLUMNS,
 }
 SCHEMA_BASE = 'https://developer.microsoft.com/json-schemas/fabric/item/dataAgent/definition/'
 SCHEMA_VERSIONS = {'dataAgent': '2.1.0', 'stageConfiguration': '1.0.0', 'dataSource': '1.0.0',
@@ -307,15 +313,19 @@ def kusto(client, uri, database, text, mgmt=False):
 
 
 def require_contract(client, uri, database):
-    found = {row['Name'] for row in kusto(client, uri, database, '.show functions | where Name in ("AiopsLogs", "AiopsRequests") | project Name', mgmt=True)}
+    names = ', '.join(f'"{name}"' for name in CONTRACT_FUNCTIONS)
+    found = {row['Name'] for row in kusto(client, uri, database, f'.show functions | where Name in ({names}) | project Name', mgmt=True)}
     missing = sorted(set(CONTRACT_FUNCTIONS) - found)
     if missing:
         raise Error('Missing monitoring contract functions ' + ', '.join(missing)
                     + '. Install fabric/aiops-monitoring.kql first (scripts/deploy-aiops-monitoring.py --install-kql).')
     for name, expected in CONTRACT_FUNCTIONS.items():
-        columns = [row['ColumnName'] for row in kusto(client, uri, database, f'{name}(1m) | getschema | project ColumnName, ColumnOrdinal | order by ColumnOrdinal asc')]
-        if columns[:len(expected)] != expected:
-            raise Error(f'{name} does not return the agreed columns: {", ".join(expected)}.')
+        rows = kusto(client, uri, database, f'{name}(1m) | getschema | project ColumnName, ColumnType')
+        actual = {row['ColumnName']: row['ColumnType'] for row in rows}
+        wrong = sorted(column for column, kind in expected.items() if actual.get(column) != kind)
+        if wrong:
+            raise Error(f'{name} does not return the agreed columns and types: '
+                        + ', '.join(f'{column}:{expected[column]}' for column in wrong) + '.')
 
 
 def verify_kql(client, uri, database, commands):
