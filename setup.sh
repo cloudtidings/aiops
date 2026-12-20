@@ -49,7 +49,10 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 require() { [[ -n "${!1:-}" ]] || fail "Set $1 before deployment."; }
 tool() { command -v "$1" >/dev/null || fail "Required command not found: $1"; }
 value() {
-  "$PYTHON" -c 'import json,sys; v=json.load(open(sys.argv[1], encoding="utf-8"))[sys.argv[2]]; assert isinstance(v,str) and v.strip(), "Missing output: "+sys.argv[2]; print(v)' "$1" "$2"
+  "$PYTHON" -c 'import json,sys
+v=json.load(open(sys.argv[1], encoding="utf-8"))[sys.argv[2]]
+if not isinstance(v,str) or not v.strip(): sys.exit("Missing output: "+sys.argv[2])
+print(v)' "$1" "$2"
 }
 output() {
   local result
@@ -87,7 +90,8 @@ for name in AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID FABRIC_CAPACITY_ID; do require
 [[ "${RESOURCE_GROUP,,}" != "${DEMO_RESOURCE_GROUP,,}" ]] || fail "Monitoring and demo resource groups must be different."
 tool az
 tool "$PYTHON"
-"$PYTHON" -c 'import sys; assert sys.version_info >= (3,10), "Python 3.10+ is required"'
+"$PYTHON" -c 'import sys
+if sys.version_info < (3,10): sys.exit("Python 3.10+ is required")'
 if [[ "$DEPLOY_GRAFANA" == true ]]; then require GRAFANA_ADMIN_PRINCIPAL_ID; fi
 if [[ "$ENABLE_AKS" == true ]]; then
   if [[ "$PROVISION_AKS" == true ]]; then
@@ -254,7 +258,10 @@ if [[ "$ENABLE_AKS" == true ]]; then
     az deployment group what-if --resource-group "$DEMO_RESOURCE_GROUP" \
       --template-file infra/optional/aks-demo.bicep --parameters "${aks_parameters[@]}" \
       --result-format FullResourcePayloads --output json > "$OUTPUT_DIR/aks/plan.local.json"
-    "$PYTHON" -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p.get("status") == "Succeeded" and isinstance(p.get("changes"),list), "AKS what-if did not return a successful changes list"; assert not any(r["changeType"] == "Delete" for r in p["changes"]), "AKS what-if contains deletion; review and deploy separately"' "$OUTPUT_DIR/aks/plan.local.json"
+    "$PYTHON" -c 'import json,sys
+p=json.load(open(sys.argv[1]))
+if p.get("status") != "Succeeded" or not isinstance(p.get("changes"),list): sys.exit("AKS what-if did not return a successful changes list")
+if any(r["changeType"] == "Delete" for r in p["changes"]): sys.exit("AKS what-if contains deletion; review and deploy separately")' "$OUTPUT_DIR/aks/plan.local.json"
     az deployment group create --name "$AKS_DEPLOYMENT" --resource-group "$DEMO_RESOURCE_GROUP" \
       --template-file infra/optional/aks-demo.bicep --parameters "${aks_parameters[@]}" --output none
     AKS_CLUSTER="$(output "$AKS_DEPLOYMENT" aksClusterName "$DEMO_RESOURCE_GROUP")"

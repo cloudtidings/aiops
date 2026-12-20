@@ -225,7 +225,8 @@ class SetupTests(unittest.TestCase):
         self.assertIn("kusto.database=DB-Observability", helm)
 
     def test_aks_deletion_what_if_is_not_deployed(self):
-        result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT, FAIL_AKS_PLAN="true")
+        result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT,
+                                         FAIL_AKS_PLAN="true", PYTHONOPTIMIZE="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("contains deletion", result.stderr)
         self.assertFalse(any(cmd[:4] == ["az", "deployment", "group", "create"]
