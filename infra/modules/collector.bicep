@@ -14,6 +14,7 @@ param kustoDatabase string
 
 param collectorImage string
 param emitterImage string
+param deployDemoJob bool = true
 
 var collectorName = 'frti-collector-${nameSuffix}'
 
@@ -154,51 +155,20 @@ resource collector 'Microsoft.App/containerApps@2025-07-01' = {
   }
 }
 
-resource demoJob 'Microsoft.App/jobs@2025-07-01' = {
-  name: 'frti-synthetic-${nameSuffix}'
-  location: location
-  tags: tags
-  properties: {
+module demoJob './demo-job.bicep' = if (deployDemoJob) {
+  name: 'synthetic-job'
+  params: {
+    location: location
+    tags: tags
+    jobName: 'frti-synthetic-${nameSuffix}'
     environmentId: environment.id
-    workloadProfileName: 'Consumption'
-    configuration: {
-      triggerType: 'Manual'
-      replicaTimeout: 300
-      replicaRetryLimit: 0
-      manualTriggerConfig: {
-        parallelism: 1
-        replicaCompletionCount: 1
-      }
-    }
-    template: {
-      containers: [
-        {
-          name: 'synthetic-telemetry'
-          image: emitterImage
-          command: [
-            'python3'
-            '-c'
-            loadTextContent('../../demo/emit.py')
-          ]
-          args: [
-            '--endpoint'
-            'https://${collector.properties.configuration.ingress.fqdn}'
-            '--count'
-            '60'
-            '--interval'
-            '1'
-          ]
-          resources: {
-            cpu: json('0.25')
-            memory: '0.5Gi'
-          }
-        }
-      ]
-    }
+    collectorEndpoint: 'https://${collector.properties.configuration.ingress.fqdn}'
+    emitterImage: emitterImage
   }
 }
 
 output collectorAppName string = collector.name
 output collectorInternalEndpoint string = 'https://${collector.properties.configuration.ingress.fqdn}'
-output demoJobName string = demoJob.name
+output demoJobName string = deployDemoJob ? demoJob!.outputs.demoJobName : ''
+output collectorEnvironmentId string = environment.id
 output platformLogAnalyticsWorkspaceId string = logs.id

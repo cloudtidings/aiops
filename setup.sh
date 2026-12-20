@@ -9,6 +9,7 @@ cd "$ROOT"
 export AZURE_TENANT_ID="${AZURE_TENANT_ID:-}"
 export AZURE_SUBSCRIPTION_ID="${AZURE_SUBSCRIPTION_ID:-}"
 export RESOURCE_GROUP="${RESOURCE_GROUP:-rg-aiops}"
+export DEMO_RESOURCE_GROUP="${DEMO_RESOURCE_GROUP:-rg-observability-demo-apps}"
 export LOCATION="${LOCATION:-australiaeast}"
 export FABRIC_CAPACITY_ID="${FABRIC_CAPACITY_ID:-}"
 export WORKSPACE_NAME="${WORKSPACE_NAME:-WKS-Observability}"
@@ -16,6 +17,7 @@ export EVENTHOUSE_NAME="${EVENTHOUSE_NAME:-EH-Observability}"
 export KUSTO_DATABASE="${KUSTO_DATABASE:-DB-Observability}"
 FOUNDATION_DEPLOYMENT="${FOUNDATION_DEPLOYMENT:-aiops-foundation}"
 RUNTIME_DEPLOYMENT="${RUNTIME_DEPLOYMENT:-aiops-runtime}"
+DEMO_DEPLOYMENT="${DEMO_DEPLOYMENT:-aiops-demo}"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/output}"
 PYTHON="${PYTHON:-python3}"
 
@@ -46,7 +48,7 @@ value() {
 }
 output() {
   local result
-  result="$(az deployment group show --resource-group "$RESOURCE_GROUP" --name "$1" \
+  result="$(az deployment group show --resource-group "${3:-$RESOURCE_GROUP}" --name "$1" \
     --query "properties.outputs.$2.value" -o tsv)"
   [[ -n "$result" && "$result" != null ]] || fail "Deployment $1 returned no $2."
   printf '%s\n' "$result"
@@ -62,7 +64,8 @@ done
 case "${1:---plan}" in
   --plan)
     printf 'Target: %s / %s / %s\n' "$AZURE_SUBSCRIPTION_ID" "$RESOURCE_GROUP" "$LOCATION"
-    printf 'Baseline: register providers -> Azure foundation -> Fabric bootstrap -> verified ingestor grant -> collector/job\n'
+    printf 'Demo job and AKS resource group: %s\n' "$DEMO_RESOURCE_GROUP"
+    printf 'Baseline: register providers -> Azure foundation -> Fabric bootstrap -> verified ingestor grant -> collector -> separate demo job\n'
     for flag in DEPLOY_GRAFANA DEPLOY_FABRIC_DASHBOARDS RUN_DEMO ENABLE_AZMON_IDENTITY \
       ENABLE_AZMON_CONNECTION ENABLE_AZMON_CATALOG ENABLE_AKS ENABLE_RUM ENABLE_EVENT_HUBS \
       ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_AGENT ENABLE_DATA_AGENT ENABLE_OPS_AGENT ENABLE_SRE_GRANTS; do
@@ -76,6 +79,7 @@ case "${1:---plan}" in
 esac
 
 for name in AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID FABRIC_CAPACITY_ID; do require "$name"; done
+[[ "${RESOURCE_GROUP,,}" != "${DEMO_RESOURCE_GROUP,,}" ]] || fail "Monitoring and demo resource groups must be different."
 tool az
 tool "$PYTHON"
 "$PYTHON" -c 'import sys; assert sys.version_info >= (3,10), "Python 3.10+ is required"'
@@ -133,7 +137,9 @@ done
 
 mkdir -p "$OUTPUT_DIR"
 az group create --name "$RESOURCE_GROUP" --location "$LOCATION" --output none
+az group create --name "$DEMO_RESOURCE_GROUP" --location "$LOCATION" --output none
 parameters=("location=$LOCATION" "deployFabricCapacity=false" "deployManagedGrafana=$DEPLOY_GRAFANA" \
+  "deployDemoJob=false" \
   "grafanaAdminPrincipalId=${GRAFANA_ADMIN_PRINCIPAL_ID:-}" \
   "grafanaAdminPrincipalType=${GRAFANA_ADMIN_PRINCIPAL_TYPE:-User}")
 az deployment group create --name "$FOUNDATION_DEPLOYMENT" --resource-group "$RESOURCE_GROUP" \
@@ -163,10 +169,15 @@ az deployment group create --name "$RUNTIME_DEPLOYMENT" --resource-group "$RESOU
   --template-file infra/main.bicep --parameters "${parameters[@]}" deployCollector=true \
   "kustoClusterUri=$KUSTO_CLUSTER_URI" "kustoDatabase=$KUSTO_DATABASE" --output none
 COLLECTOR_APP_NAME="$(output "$RUNTIME_DEPLOYMENT" collectorAppName)"
-DEMO_JOB_NAME="$(output "$RUNTIME_DEPLOYMENT" demoJobName)"
 state="$(az containerapp show --name "$COLLECTOR_APP_NAME" --resource-group "$RESOURCE_GROUP" \
   --query properties.provisioningState -o tsv)"
 [[ "$state" == Succeeded ]] || fail "Collector provisioning state is $state."
+COLLECTOR_ENVIRONMENT_ID="$(output "$RUNTIME_DEPLOYMENT" collectorEnvironmentId)"
+COLLECTOR_ENDPOINT="$(output "$RUNTIME_DEPLOYMENT" collectorInternalEndpoint)"
+az deployment group create --name "$DEMO_DEPLOYMENT" --resource-group "$DEMO_RESOURCE_GROUP" \
+  --template-file infra/modules/demo-job.bicep --parameters "location=$LOCATION" \
+  "environmentId=$COLLECTOR_ENVIRONMENT_ID" "collectorEndpoint=$COLLECTOR_ENDPOINT" --output none
+DEMO_JOB_NAME="$(output "$DEMO_DEPLOYMENT" demoJobName "$DEMO_RESOURCE_GROUP")"
 
 if [[ "$DEPLOY_GRAFANA" == true ]]; then
   "$PYTHON" - "$OUTPUT_DIR" <<'PY'
@@ -219,7 +230,7 @@ fi
 
 if [[ "$ENABLE_AKS" == true ]]; then
   export KUBECONFIG
-  az aks get-credentials --resource-group "$RESOURCE_GROUP" --name "$AKS_CLUSTER" --file "$KUBECONFIG"
+  az aks get-credentials --resource-group "$DEMO_RESOURCE_GROUP" --name "$AKS_CLUSTER" --file "$KUBECONFIG"
   kubelogin convert-kubeconfig --login azurecli --kubeconfig "$KUBECONFIG"
   kubectl apply -f k8s/namespace.yaml
   helm upgrade --install otel-demo k8s/otel-demo --namespace otel-demo \
@@ -229,7 +240,8 @@ if [[ "$ENABLE_RUM" == true ]]; then
   law="$(output "$RUNTIME_DEPLOYMENT" platformLogAnalyticsWorkspaceId)"
   az deployment group create --name aiops-rum --resource-group "$RESOURCE_GROUP" \
     --template-file infra/optional/rum.bicep --parameters "logAnalyticsWorkspaceId=$law" --output none
-  "$PYTHON" scripts/bootstrap-fabric.py "${bootstrap_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
+  "$PYTHON" scripts/bootstrap-fabric.py --capacity-id "$FABRIC_CAPACITY_ID" --workspace-id "$FABRIC_WORKSPACE_ID" \
+    --eventhouse-name "$EVENTHOUSE_NAME" --database-name "$KUSTO_DATABASE" \
     --schema-file fabric/rum.kql --update-schema > "$OUTPUT_DIR/rum.local.json"
   hub_namespace="$(output aiops-rum eventHubNamespaceName)"
   hub_name="$(output aiops-rum eventHubName)"
@@ -303,7 +315,7 @@ if [[ "$ENABLE_OPS_AGENT" == true ]]; then
   printf 'Operations Agent deployed STOPPED. Knowledge source, playbook and start remain portal gates.\n'
 fi
 if [[ "$RUN_DEMO" == true ]]; then
-  az containerapp job start --name "$DEMO_JOB_NAME" --resource-group "$RESOURCE_GROUP"
+  az containerapp job start --name "$DEMO_JOB_NAME" --resource-group "$DEMO_RESOURCE_GROUP"
   printf 'Demo execution started; verify completion and per-run Fabric counts before presenting data.\n'
 fi
 printf 'Deployment stages completed. Fabric configuration: %s/fabric.local.json\n' "$OUTPUT_DIR"

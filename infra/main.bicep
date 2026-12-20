@@ -24,6 +24,9 @@ param deployManagedGrafana bool = false
 @description('Opt in to cloud collector hosting, a manual synthetic telemetry job and platform diagnostics. Enable after Fabric setup and managed identity grants.')
 param deployCollector bool = false
 
+@description('Keep true for the original single-resource-group deployment. The main setup script deploys the job separately in its demo resource group.')
+param deployDemoJob bool = true
+
 @description('Fabric KQL QUERY service URI, required when deployCollector is true. Do not use the ingest URI.')
 param kustoClusterUri string = ''
 
@@ -127,6 +130,7 @@ module collector './modules/collector.bicep' = if (deployCollector) {
     kustoDatabase: kustoDatabase
     collectorImage: collectorImage
     emitterImage: emitterImage
+    deployDemoJob: deployDemoJob
   }
 }
 
@@ -142,4 +146,5 @@ output tenantId string = tenant().tenantId
 output collectorAppName string = deployCollector ? collector!.outputs.collectorAppName : ''
 output collectorInternalEndpoint string = deployCollector ? collector!.outputs.collectorInternalEndpoint : ''
 output demoJobName string = deployCollector ? collector!.outputs.demoJobName : ''
+output collectorEnvironmentId string = deployCollector ? collector!.outputs.collectorEnvironmentId : ''
 output platformLogAnalyticsWorkspaceId string = deployCollector ? collector!.outputs.platformLogAnalyticsWorkspaceId : ''
