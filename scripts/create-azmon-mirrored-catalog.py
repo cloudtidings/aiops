@@ -538,13 +538,8 @@ def deploy(args, client):
         verify_eventhouse_target(client, args.workspace_id, target)
         database = target["databaseName"]
         print(f"Target: Eventhouse {target['eventhouseId']} / {database}. Register all mirrored tables with acceleration.")
-        if args.apply:
-            roles = bootstrap.kusto_rows(client, target["queryServiceUri"], database,
-                                         f".show database ['{database}'] principal roles | project Role", mgmt=True)
-            admin_roles = {"Database Admin", f"Database {database} Admin", "DatabaseAdmin", "AllDatabasesAdmin",
-                           "All Databases Admin"}
-            if not any(row.get("Role") in admin_roles for row in roles):
-                raise bootstrap.FabricError("Database Admin is required to enable query acceleration. Check the deployment identity.")
+        if args.apply and not bootstrap.has_database_admin(client, target["queryServiceUri"], database):
+            raise bootstrap.FabricError("Database Admin is required to enable query acceleration. Check the deployment identity.")
 
     catalog_id = ensure_catalog(args, client, workspace, connection)
     if target and catalog_id:

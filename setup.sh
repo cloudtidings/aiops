@@ -51,11 +51,11 @@ GRAFANA_ADMIN_PRINCIPAL_TYPE="${GRAFANA_ADMIN_PRINCIPAL_TYPE:-User}"
 AKS_ADMIN_PRINCIPAL_TYPE="${AKS_ADMIN_PRINCIPAL_TYPE:-User}"
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-usage="Usage: bash setup.sh [--plan|--apply|--interactive]"
+usage="Usage: bash setup.sh [--plan|--check-permissions|--apply|--interactive]"
 mode="${1:---plan}"
 (( $# <= 1 )) || fail "$usage"
 case "$mode" in
-  --plan|--apply|--interactive) ;;
+  --plan|--check-permissions|--apply|--interactive) ;;
   *) fail "$usage" ;;
 esac
 
@@ -180,7 +180,7 @@ if [[ "$mode" != --plan ]]; then
   require FABRIC_CAPACITY_ID 'existing Fabric capacity UUID, not an ARM resource ID'
   require AZURE_DEPLOYMENT_APP_ID 'application client UUID for workspace Contributor'
   require FABRIC_ADMIN_PRINCIPAL_ID 'Entra user or group object UUID for workspace Admin'
-  for name in AZURE_DEPLOYMENT_APP_ID FABRIC_ADMIN_PRINCIPAL_ID; do
+  for name in AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID FABRIC_CAPACITY_ID AZURE_DEPLOYMENT_APP_ID FABRIC_ADMIN_PRINCIPAL_ID; do
     [[ "${!name}" =~ $uuid_pattern ]] || fail "$name must be a UUID."
   done
   if [[ "$mode" == --interactive ]]; then
@@ -193,8 +193,10 @@ if [[ "$mode" != --plan ]]; then
   fi
   [[ "$FABRIC_ADMIN_PRINCIPAL_TYPE" == User || "$FABRIC_ADMIN_PRINCIPAL_TYPE" == Group ]] \
     || fail "FABRIC_ADMIN_PRINCIPAL_TYPE must be User or Group."
+  [[ -z "${WORKSPACE_ID:-}" || "$WORKSPACE_ID" =~ $uuid_pattern ]] || fail "WORKSPACE_ID must be a UUID."
   [[ "${RESOURCE_GROUP,,}" != "${DEMO_RESOURCE_GROUP,,}" ]] || fail "Monitoring and demo resource groups must be different."
 fi
+export "${flags[@]}"
 
 aiops_sources=otel
 if [[ "$ENABLE_APPS" == true && "$ENABLE_AZMON_CATALOG" == true ]]; then aiops_sources=combined; fi
@@ -208,7 +210,7 @@ show_plan() {
   printf 'Target: %s / %s / %s\n' "$AZURE_SUBSCRIPTION_ID" "$RESOURCE_GROUP" "$LOCATION"
   printf 'Demo job and AKS resource group: %s\n' "$DEMO_RESOURCE_GROUP"
   printf 'Fabric: create or reuse %s; verify Contributor for AZURE_DEPLOYMENT_APP_ID and Admin for FABRIC_ADMIN_PRINCIPAL_ID (%s) before integration checks.\n' "$WORKSPACE_NAME" "$FABRIC_ADMIN_PRINCIPAL_TYPE"
-  printf 'Baseline: workspace access -> register providers -> create missing resource groups -> Azure foundation -> Eventhouse and database -> verified ingestor grant -> collector -> separate demo job\n'
+  printf 'Baseline: read-only permission check -> workspace access -> register providers -> create missing resource groups -> Azure foundation -> Eventhouse and database -> verified ingestor grant -> collector -> separate demo job\n'
   for flag in "${flags[@]}"; do
     printf '%s=%s\n' "$flag" "${!flag}"
   done
@@ -246,12 +248,12 @@ check_runtime() {
 if sys.version_info < (3,10): sys.exit("Python 3.10+ is required")
 print("Deployment Python:", sys.version.split()[0])'
 }
-if [[ "$mode" == --apply ]]; then check_runtime; fi
-if [[ "$DEPLOY_GRAFANA" == true ]]; then
+if [[ "$mode" != --interactive ]]; then check_runtime; fi
+if [[ "$DEPLOY_GRAFANA" == true && "$mode" != --check-permissions ]]; then
   require GRAFANA_ADMIN_PRINCIPAL_ID 'Grafana administrator object UUID'
   if [[ "$mode" == --interactive ]]; then prompt_default GRAFANA_ADMIN_PRINCIPAL_TYPE 'User, Group or ServicePrincipal'; fi
 fi
-if [[ "$ENABLE_AKS" == true ]]; then
+if [[ "$ENABLE_AKS" == true && "$mode" != --check-permissions ]]; then
   if [[ "$PROVISION_AKS" == true ]]; then
     require AKS_ADMIN_PRINCIPAL_ID 'AKS administrator object UUID'
     if [[ "$mode" == --interactive ]]; then prompt_default AKS_ADMIN_PRINCIPAL_TYPE 'User, Group or ServicePrincipal'; fi
@@ -275,36 +277,35 @@ if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
   if [[ -z "${AZMON_CONNECTION_ID:-}" ]]; then
     require AZURE_KEY_VAULT_NAME
     require AZURE_KEY_VAULT_SECRET_NAME 'secret name only, never the value'
-    require AZMON_CONNECTION_NAME
+    if [[ "$mode" != --check-permissions ]]; then require AZMON_CONNECTION_NAME; fi
   else
     require AZMON_CONNECTION_ID
   fi
 fi
 if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
-  require AZMON_CATALOG_NAME
+  if [[ "$mode" != --check-permissions ]]; then require AZMON_CATALOG_NAME; fi
   if [[ "$ENABLE_AZMON_CONNECTION" == false ]]; then
     require AZMON_CONNECTION_ID
     require LOG_ANALYTICS_WORKSPACE_ID
   fi
 fi
-if [[ "$ENABLE_APPS" == true ]]; then
+if [[ "$ENABLE_APPS" == true && "$mode" != --check-permissions ]]; then
   if [[ "$mode" == --interactive ]]; then prompt_default ONCALL_PRINCIPAL_TYPE 'Group or User'; fi
   [[ "$ONCALL_PRINCIPAL_TYPE" == Group || "$ONCALL_PRINCIPAL_TYPE" == User ]] \
     || fail "ONCALL_PRINCIPAL_TYPE must be Group or User."
   require ONCALL_PRINCIPAL_ID 'Entra security group or user object UUID for database read and OnCallRoster ingestion'
   [[ "$ONCALL_PRINCIPAL_ID" =~ $uuid_pattern ]] || fail "ONCALL_PRINCIPAL_ID must be a UUID."
-  [[ "$AZURE_TENANT_ID" =~ $uuid_pattern ]] || fail "AZURE_TENANT_ID must be a UUID."
   [[ "$OUTPUT_DIR" == "$ROOT/output" ]] || fail "ENABLE_APPS requires the default OUTPUT_DIR (configure-mock-live.py reads output/fabric.local.json)."
 fi
-if [[ "$ENABLE_SRE_AGENT" == true ]]; then
+if [[ "$ENABLE_SRE_AGENT" == true && "$mode" != --check-permissions ]]; then
   require SRE_REVIEWED_SHA256 'digest of the reviewed SRE Agent plan'
   require SRE_APPROVED_REGION 'type the region only after approving residency, model and cost'
 fi
-if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
+if [[ "$ENABLE_SRE_GRANTS" == true && "$mode" != --check-permissions ]]; then
   require SRE_LEDGER_CLIENT_ID
   require SRE_AGENT_IDENTITY_CLIENT_ID
 fi
-if [[ "$ENABLE_MONITORING" == true ]]; then
+if [[ "$ENABLE_MONITORING" == true && "$mode" != --check-permissions ]]; then
   require AIOPS_EMAIL
   require AIOPS_TEAMS
 fi
@@ -322,6 +323,15 @@ if [[ "$mode" == --interactive ]]; then
   esac
   check_runtime
 fi
+
+providers=(Microsoft.ManagedIdentity Microsoft.Dashboard Microsoft.App \
+  Microsoft.OperationalInsights Microsoft.Insights Microsoft.Fabric)
+if [[ "$ENABLE_AKS" == true ]]; then providers+=(Microsoft.ContainerService); fi
+if [[ "$ENABLE_EVENT_HUBS" == true || "$ENABLE_RUM" == true ]]; then providers+=(Microsoft.EventHub); fi
+"$PYTHON" scripts/check-deployment-permissions.py "${providers[@]}" </dev/null \
+  || fail "Permission check failed. Resolve blockers before deploying. No changes made."
+if [[ "$mode" == --check-permissions ]]; then exit 0; fi
+
 if [[ "$ENABLE_AKS" == true ]]; then
   for command in kubectl kubelogin helm; do tool "$command"; done
 fi
@@ -360,11 +370,12 @@ if [[ "$install_monitoring_kql" == true && "$ENABLE_AZMON_CATALOG" == false ]]; 
     --database "$KUSTO_DATABASE" --preflight monitoring \
     || fail "Workspace access is configured, but Fabric prerequisites are not ready. Run the baseline first; see docs/deployment.md."
 fi
-providers=(Microsoft.ManagedIdentity Microsoft.Dashboard Microsoft.App \
-  Microsoft.OperationalInsights Microsoft.Insights Microsoft.Fabric)
-if [[ "$ENABLE_AKS" == true ]]; then providers+=(Microsoft.ContainerService); fi
-if [[ "$ENABLE_EVENT_HUBS" == true || "$ENABLE_RUM" == true ]]; then providers+=(Microsoft.EventHub); fi
 for provider in "${providers[@]}"; do
+  state="$(az provider show --namespace "$provider" --query registrationState -o tsv)"
+  if [[ "$state" == Registered ]]; then
+    printf '%s is already registered.\n' "$provider"
+    continue
+  fi
   printf 'Registering %s...\n' "$provider"
   az provider register --namespace "$provider" --wait --output none
   state="$(az provider show --namespace "$provider" --query registrationState -o tsv)"

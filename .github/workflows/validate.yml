@@ -39,6 +39,8 @@ jobs:
           az bicep build --file infra/optional/rum.bicep --outfile /tmp/fabric-rti.rum.json
           az bicep build --file infra/modules/demo-job.bicep --outfile /tmp/fabric-rti.demo-job.json
           az bicep build --file infra/optional/aks-demo.bicep --outfile /tmp/fabric-rti.aks-demo.json
+          az bicep build --file infra/optional/key-vault.bicep --outfile /tmp/fabric-rti.key-vault.json
+          az bicep build --file infra/optional/key-vault-secret.bicep --outfile /tmp/fabric-rti.key-vault-secret.json
 
   terraform:
     runs-on: ubuntu-latest

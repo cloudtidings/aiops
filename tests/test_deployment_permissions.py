@@ -1,0 +1,191 @@
+"""Exercise the live preflight against read-only ARM, Fabric and CLI fakes."""
+
+from contextlib import redirect_stderr, redirect_stdout
+import importlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+    azure = importlib.import_module("azure_deployment")
+    check = azure.load_script("check-deployment-permissions")
+
+SUB = "00000000-0000-0000-0000-000000000001"
+TENANT = "00000000-0000-0000-0000-000000000002"
+APP = "00000000-0000-0000-0000-000000000003"
+ADMIN = "00000000-0000-0000-0000-000000000004"
+SP = "00000000-0000-0000-0000-000000000005"
+CAPACITY = "00000000-0000-0000-0000-000000000006"
+WORKSPACE = "00000000-0000-0000-0000-000000000007"
+ROOT = f"/subscriptions/{SUB}"
+WS = {"id": WORKSPACE, "displayName": "Monitoring", "capacityId": CAPACITY}
+GRANTS = [{"principal": {"id": SP, "type": "ServicePrincipal"}, "role": "Contributor"},
+          {"principal": {"id": ADMIN, "type": "User"}, "role": "Admin"}]
+
+
+class PermissionTests(unittest.TestCase):
+    def setUp(self):
+        self.env = dict(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=SUB, AZURE_DEPLOYMENT_APP_ID=APP,
+                        RESOURCE_GROUP="monitoring", DEMO_RESOURCE_GROUP="demo", FABRIC_CAPACITY_ID=CAPACITY,
+                        FABRIC_ADMIN_PRINCIPAL_ID=ADMIN, FABRIC_ADMIN_PRINCIPAL_TYPE="User",
+                        WORKSPACE_NAME="Monitoring", KUSTO_DATABASE="Telemetry", EVENTHOUSE_NAME="Test")
+        for flag in ("DEPLOY_GRAFANA", "DEPLOY_KEY_VAULT", "ENABLE_AKS", "ENABLE_EVENT_HUBS", "ENABLE_RUM",
+                     "ENABLE_SRE_AGENT", "ENABLE_OPS_AGENT", "ENABLE_APPS", "RUN_DEMO", "ENABLE_AZMON_IDENTITY",
+                     "ENABLE_AZMON_CONNECTION", "ENABLE_AZMON_CATALOG"):
+            self.env[flag] = "false"
+        self.permissions = [{"actions": ["*"], "notActions": ["Microsoft.Authorization/*/Write"]}]
+        self.registrations = "Registered"
+        self.new_group = False
+        self.pages = {"/workspaces": [WS], f"/workspaces/{WORKSPACE}/roleAssignments": GRANTS,
+                      f"/workspaces/{WORKSPACE}/kqlDatabases": []}
+        self.client = Mock(spec=azure.bootstrap.FabricClient)
+        self.client.list_all.side_effect = self.pages.__getitem__
+        self.client.request.side_effect = self.fabric_get
+        self.cli_calls = []
+
+    def cli(self, *args, profile=None):
+        self.cli_calls.append((args, profile))
+        if args[:2] == ("account", "show"):
+            user = {"type": "user"} if profile == "reader" else {"type": "servicePrincipal", "name": APP}
+            return {"tenantId": TENANT, "id": SUB, "user": user, "environmentName": "AzureCloud"}
+        if args[:3] == ("ad", "sp", "list"):
+            return [{"appId": APP, "id": SP}]
+        if args[:3] == ("ad", "signed-in-user", "show"):
+            return ADMIN
+        raise AssertionError(args)
+
+    def arm_get(self, url, path, optional=False):
+        if path == ROOT + "/providers/Microsoft.App":
+            return {"registrationState": self.registrations}
+        if path.endswith("/providers/Microsoft.Authorization/permissions"):
+            return {"value": self.permissions}
+        if path.endswith("/resources"):
+            return {"value": []}
+        if path.endswith("/workspaces/source"):
+            return {"properties": {"customerId": WORKSPACE}}
+        if optional and path in (ROOT + "/resourceGroups/monitoring", ROOT + "/resourceGroups/demo"):
+            return None if self.new_group else {"id": path}
+        raise AssertionError(path)
+
+    def fabric_get(self, method, path):
+        self.assertEqual(method, "GET")
+        if path == "/workspaces/" + WORKSPACE:
+            return 200, {}, WS
+        if path.endswith("/kqlDatabases/database"):
+            return 200, {}, {"properties": {"parentEventhouseItemId": "eventhouse",
+                                            "queryServiceUri": "https://example.kusto.fabric.microsoft.com"}}
+        raise AssertionError(path)
+
+    def run_check(self, **flags):
+        output = io.StringIO()
+        with patch.dict(os.environ, {**self.env, **flags}, clear=True), \
+                patch.object(azure.bootstrap, "azure_json", self.cli), \
+                patch.object(azure.ArmReader, "_read", self.arm_get), \
+                patch.object(check, "fabric_client", return_value=self.client), \
+                redirect_stdout(output), redirect_stderr(output):
+            code = check.main(["Microsoft.App"])
+        self.client.mutate.assert_not_called()
+        self.client.execute_schema_commands.assert_not_called()
+        return code, output.getvalue()
+
+    def test_baseline_needs_no_subscription_changes_or_unrelated_admin_rights(self):
+        code, text = self.run_check()
+        self.assertEqual(code, 0, text)
+        self.assertIn("UNVERIFIED: Database Admin", text)
+        self.assertNotIn("roleAssignments/write", text)
+        self.assertNotIn("create workspaces", text)
+
+    def test_contributor_exclusion_and_separate_grant_are_evaluated_per_role(self):
+        code, text = self.run_check(DEPLOY_GRAFANA="true")
+        self.assertEqual(code, 1)
+        self.assertIn("roleAssignments/write", text)
+        self.assertIn("resourceGroups/monitoring", text)
+        self.permissions.append({"actions": ["microsoft.authorization/roleassignments/WRITE"]})
+        code, text = self.run_check(DEPLOY_GRAFANA="true")
+        self.assertEqual(code, 0, text)
+
+    def test_new_groups_and_providers_check_inherited_actions_without_registering(self):
+        self.new_group = True
+        self.registrations = "NotRegistered"
+        self.permissions = [{"actions": ["*/read"]}]
+        code, text = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("Microsoft.App/register/action", text)
+        self.assertIn("resourceGroups/write", text)
+        self.assertIn("Microsoft.App/jobs/write", text)
+
+    def test_unreadable_or_conditional_grants_are_not_reported_as_verified(self):
+        for grants in ([{"actions": ["*"], "condition": "scope-dependent"}], [{"actions": "*"}]):
+            self.permissions = grants
+            code, text = self.run_check()
+            self.assertEqual(code, 0, text)
+            self.assertIn("UNVERIFIED:", text)
+            self.assertNotIn("PASS: Azure actions", text)
+
+    def test_existing_workspace_only_requires_admin_for_privileged_changes(self):
+        self.pages[f"/workspaces/{WORKSPACE}/roleAssignments"] = GRANTS[:1]
+        self.pages["/workspaces?roles=Admin"] = []
+        code, text = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("workspace Admin is required", text)
+        self.pages["/workspaces?roles=Admin"] = [WS]
+        code, text = self.run_check()
+        self.assertEqual(code, 0, text)
+
+    def test_new_workspace_requires_active_accessible_capacity_without_assuming_tenant_policy(self):
+        self.pages["/workspaces"] = []
+        self.pages["/capacities"] = [{"id": CAPACITY, "state": "Inactive"}]
+        code, text = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("active Fabric capacity", text)
+        self.pages["/capacities"][0]["state"] = "Active"
+        code, text = self.run_check()
+        self.assertEqual(code, 0, text)
+        self.assertIn("tenant permission to create workspaces", text)
+
+    def test_existing_database_only_uses_show_and_requires_admin(self):
+        self.pages[f"/workspaces/{WORKSPACE}/kqlDatabases"] = [{"id": "database", "displayName": "Telemetry"}]
+        self.pages[f"/workspaces/{WORKSPACE}/eventhouses"] = [{"id": "eventhouse", "displayName": "Test"}]
+        with patch.object(azure.bootstrap, "kusto_rows", return_value=[{"Role": "Database User"}]) as rows:
+            code, text = self.run_check()
+            self.assertEqual(code, 1)
+            self.assertIn("Database Admin on Telemetry", text)
+            self.assertTrue(rows.call_args.args[3].startswith(".show database "))
+            rows.return_value = [{"Role": "Database Telemetry Admin"}]
+            code, text = self.run_check()
+            self.assertEqual(code, 0, text)
+
+    def test_profiles_checked_separately_without_reading_the_connection_secret(self):
+        self.permissions = [{"actions": ["*"]}]
+        options = dict(ENABLE_AZMON_CONNECTION="true", LOG_ANALYTICS_RESOURCE_GROUP="logs",
+                       LOG_ANALYTICS_WORKSPACE="source", FABRIC_SP_PROFILE="sp", KEY_VAULT_READER_PROFILE="reader")
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 0, text)
+        self.assertIn("No secret value", text)
+        self.assertEqual({profile for _, profile in self.cli_calls}, {None, "reader", "sp"})
+        options["KEY_VAULT_READER_PROFILE"] = "sp"
+        self.assertEqual(self.run_check(**options)[0], 1)
+        code, text = self.run_check(ENABLE_OPS_AGENT="true")
+        self.assertEqual(code, 1)
+        self.assertIn("requires a signed-in user", text)
+
+    def test_arm_pagination_uses_only_get_and_rejects_a_different_host(self):
+        path = ROOT + "/providers/Microsoft.Authorization/permissions"
+        with patch.dict(os.environ, self.env), patch.object(azure.bootstrap, "azure_cli_token", return_value="test"):
+            arm = azure.ArmReader()
+            next_link = azure.ARM + path + "?page=2"
+            arm.opener = Mock()
+            arm.opener.open.side_effect = [
+                io.StringIO(json.dumps({"value": [], "nextLink": next_link})),
+                io.StringIO(json.dumps({"value": self.permissions})),
+                io.StringIO(json.dumps({"value": [], "nextLink": "https://other.invalid" + path})),
+            ]
+            self.assertEqual(arm.list(path, "2022-04-01"), self.permissions)
+            with self.assertRaisesRegex(azure.Error, "pagination URL"):
+                arm.list(path, "2022-04-01")
+            self.assertEqual([c.args[0].get_method() for c in arm.opener.open.call_args_list], ["GET"] * 3)

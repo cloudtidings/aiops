@@ -1,4 +1,4 @@
-# Azure deployment plan: on-call access and private Key Vault
+# Azure deployment plan: access, private Key Vault and mirror authentication
 
 > **Status:** Executing
 
@@ -7,7 +7,8 @@ Prepared: 2026-12-21
 ## 1. Project overview
 
 Modify the existing observability deployment to prepare and grant on-call app
-access and add an optional private Key Vault. No live target is selected.
+access, add an optional private Key Vault and support a choice of Azure Monitor
+mirroring credentials. No live target is selected.
 
 ## 2. Requirements
 
@@ -22,7 +23,9 @@ Validate locally only. Do not record secrets or actual resource identifiers here
 - `scripts/deploy-aiops-monitoring.py` and `fabric/oncall.kql`: Fabric KQL
   schema, checks and role assignments.
 - `infra/optional/`: standalone resource-group Bicep templates.
-- `scripts/create-azmon-connection.py`: existing user-profile secret reader.
+- `scripts/setup-azmon-deployment-identity.py`, `scripts/create-azmon-connection.py`
+  and `scripts/create-azmon-mirrored-catalog.py`: selected Azure Monitor identity,
+  source grants, connection and catalog deployment.
 
 ## 4. Recipe
 
@@ -54,6 +57,13 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
   before `--apply` writes and after interactive confirmation. Report
   unverified permissions separately and stop on blockers. Do not elevate
   the deployment account or read any secret value in preflight.
+- When any Azure Monitor stage is selected, ask for `ServicePrincipal`
+  (backwards-compatible default) or `WorkspaceIdentity`. For the latter use
+  the signed-in user for Fabric management and the target workspace identity
+  for the same-tenant source. Check connector support, reuse or provision
+  the workspace identity, verify source access and use only matching
+  connections. Do not request SP profiles or secrets for this mode.
+  Keep the existing separate deployment SP Contributor and admin grants.
 
 ## 6. Provisioning limits
 
@@ -65,6 +75,8 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
 | Microsoft.Network/privateDnsZones and virtualNetworkLinks | 1 each | No conflicting VNet link; 0 new if reusing a linked zone |
 | Microsoft.Network/privateEndpoints/privateDnsZoneGroups | 1 | Permission to join the zone |
 | Microsoft.Authorization/roleAssignments | 1 | Only for new connection, secret-scoped |
+| Fabric workspace identity | 1 | Only for workspace identity mode, when absent and approved |
+| Log Analytics role assignment | 1 | Only on the selected workspace, for the chosen identity |
 
 Offline preparation creates zero cloud resources. Current usage and quotas
 are not assessed: the operator selected offline validation, not a specific
@@ -81,6 +93,10 @@ subscription. Check live limits, available IPs and permissions before applying.
   support secure input without opening public access. The
   [create-only decorator](https://learn.microsoft.com/azure/azure-resource-manager/bicep/resource-declaration#onlyifnotexists)
   preserves existing resources.
+- [Azure Monitor authentication](https://learn.microsoft.com/fabric/mirroring/catalog-mirroring/azure-monitor)
+  and [workspace identity provisioning](https://learn.microsoft.com/rest/api/fabric/core/workspaces/provision-identity)
+  distinguish the source credential from the caller. Check the tenant's supported
+  credential types before attempting a new workspace-identity connection.
 
 ## 7. Execution checklist
 
@@ -88,11 +104,15 @@ subscription. Check live limits, available IPs and permissions before applying.
 - [x] Verify Azure contracts and finalize the resource inventory.
 - [x] Confirm plan: both stages, Group by default or an individual User.
 - [x] Add and test on-call schema preparation and verified grants.
-- [ ] Add standalone and automatic read-only permission checks.
+- [x] Add standalone and automatic read-only permission checks.
+- [ ] Implement and verify both Azure Monitor authentication paths.
 - [ ] Implement the optional deployment and document its inputs.
 - [ ] Check private networking, secret handling and least-privilege access.
 - [ ] Run offline checks.
 
 ## 8. Validation proof
 
+Offline only: 78 bootstrap, identity and catalog tests, 9 permission-reader
+tests and 5 focused fake-CLI orchestration tests passed. The Azure CLI
+standard-input parameter parser was verified using a dummy value.
 No live deployment or capacity verification authorized.

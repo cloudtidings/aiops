@@ -61,6 +61,13 @@ def create_role(definition):
         return azure("role", "definition", "create", "--role-definition", f"@{path}")
 
 
+def find_role(lookup, group_scope, definition):
+    roles = lookup("role", "definition", "list", "--name", definition["Name"], "--scope", group_scope)
+    if not isinstance(roles, list) or len(roles) > 1:
+        raise bootstrap.FabricError("Cannot uniquely determine the existing custom role; review it manually.")
+    return verify_role(roles[0], definition) if roles else None
+
+
 def configure(args, client):
     account = azure("account", "show", "--subscription", args.subscription)
     current_account = azure("account", "show")
@@ -83,10 +90,7 @@ def configure(args, client):
     _, _, workspace = client.request("GET", fabric_path)
     fabric_roles = client.list_all(fabric_path + "/roleAssignments")
     definition = role_definition(group_scope)
-    roles = azure("role", "definition", "list", "--name", definition["Name"], "--scope", group_scope)
-    if len(roles) > 1:
-        raise bootstrap.FabricError("Multiple matching custom roles exist; review them manually.")
-    role_id = verify_role(roles[0], definition) if roles else None
+    role_id = find_role(azure, group_scope, definition)
 
     if args.app_id:
         app = azure("ad", "app", "show", "--id", args.app_id)
@@ -139,17 +143,7 @@ def configure(args, client):
 
     if not role_id:
         role_id = verify_role(create_role(definition), definition)
-    assignments = azure(
-        "role", "assignment", "list", "--assignee-object-id", principal_id,
-        "--scope", source_id, "--role", role_id, "--fill-principal-name", "false",
-    )
-    existing_assignments = [
-        item for item in assignments
-        if item.get("scope", "").lower() == source_id.lower()
-        and item.get("roleDefinitionId", "").lower().endswith("/" + role_id.rsplit("/", 1)[-1].lower())
-        and not item.get("condition")
-    ]
-    if not existing_assignments:
+    if not bootstrap.has_assignment(azure, principal_id, source_id, role_id):
         granted = azure(
             "role", "assignment", "create", "--assignee-object-id", principal_id,
             "--assignee-principal-type", "ServicePrincipal", "--role", role_id, "--scope", source_id,

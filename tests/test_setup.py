@@ -87,7 +87,11 @@ if kind == "az":
     if args[:2] == ["account", "show"]:
         print(os.environ["AZURE_TENANT_ID"])
     elif args[:2] == ["provider", "show"]:
-        print("Registering" if os.environ.get("FAIL_PROVIDER") else "Registered")
+        provider = args[args.index("--namespace") + 1]
+        registered = os.environ.get("ALREADY_REGISTERED") or any(
+            cmd[:3] == ["az", "provider", "register"] and provider in cmd
+            for cmd in map(json.loads, Path(os.environ["COMMAND_LOG"]).read_text().splitlines()))
+        print("Registered" if registered and not os.environ.get("FAIL_PROVIDER") else "Registering")
     elif args[:2] == ["group", "exists"]:
         name = args[args.index("--name") + 1]
         result = json.loads(os.environ.get("FAKE_GROUP_EXISTS", "{}")).get(name, "false")
@@ -145,7 +149,10 @@ if kind == "az":
     elif args[:3] == ["monitor", "app-insights", "component"]:
         print("InstrumentationKey=00000000-0000-0000-0000-000000000000;")
 elif kind in ("python", "python3.15", "python3"):
-    if args and args[0].endswith("bootstrap-fabric.py"):
+    if args and args[0].endswith("check-deployment-permissions.py"):
+        if os.environ.get("FAIL_PERMISSIONS"):
+            sys.exit("BLOCKED: missing roleAssignments/write")
+    elif args and args[0].endswith("bootstrap-fabric.py"):
         target = {"workspaceId": "00000000-0000-0000-0000-000000000005",
                   "queryServiceUri": "https://example.kusto.fabric.microsoft.com",
                   "databaseName": os.environ["KUSTO_DATABASE"]}
@@ -235,6 +242,22 @@ class SetupTests(unittest.TestCase):
         result, commands = self.run_setup("--plan", AZURE_DEPLOYMENT_APP_ID="", FABRIC_ADMIN_PRINCIPAL_ID="")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(commands, [])
+
+    def test_standalone_permission_check_runs_only_the_reader_without_deployment_inputs(self):
+        result, commands = self.run_setup("--check-permissions", ENABLE_APPS="true", ENABLE_MONITORING="true",
+                                          ENABLE_AKS="true", ENABLE_RUM="true", DEPLOY_GRAFANA="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([cmd[1] for cmd in commands], ["-c", "scripts/check-deployment-permissions.py"])
+        self.assertIn("Microsoft.ContainerService", commands[-1])
+        self.assertIn("Microsoft.EventHub", commands[-1])
+
+    def test_permission_failure_precedes_profile_changes_workspace_and_all_writes(self):
+        for mode in ("--apply", "--interactive", "--check-permissions"):
+            with self.subTest(mode=mode):
+                result, commands = self.run_setup(mode, answers=("",) * 7 + ("current", "yes"), FAIL_PERMISSIONS="1")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("BLOCKED: missing roleAssignments/write", result.stderr)
+                self.assertEqual([cmd[1] for cmd in commands], ["-c", "scripts/check-deployment-permissions.py"])
 
     def test_interactive_baseline_needs_explicit_confirmation_before_running_tools(self):
         targets = ("",) * 7
@@ -344,6 +367,11 @@ class SetupTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not Registered", result.stderr)
         self.assertFalse(any(cmd[:3] == ["az", "group", "create"] for cmd in commands))
+
+    def test_registered_providers_do_not_require_registration_rights_again(self):
+        result, commands = self.run_setup(ALREADY_REGISTERED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(cmd[:3] == ["az", "provider", "register"] for cmd in commands))
 
     def test_only_missing_groups_are_created_before_bicep(self):
         groups = ("rg-platform", "rg-workloads")

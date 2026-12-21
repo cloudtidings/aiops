@@ -1,0 +1,117 @@
+"""Read deployment metadata with the selected Azure CLI login, without changing profiles."""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+
+def load_script(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+bootstrap = load_script("bootstrap-fabric")
+Error = bootstrap.FabricError
+ARM = "https://management.azure.com"
+
+
+def account(profile=None):
+    subscription = os.environ["AZURE_SUBSCRIPTION_ID"].lower()
+    options = [] if profile else ["--subscription", subscription]
+    selected = bootstrap.azure_json("account", "show", *options, profile=profile)
+    if (not isinstance(selected, dict) or selected.get("environmentName") != "AzureCloud"
+            or selected.get("tenantId", "").lower() != os.environ["AZURE_TENANT_ID"].lower()
+            or (not profile and selected.get("id", "").lower() != subscription)):
+        raise Error("Azure CLI cloud, tenant or subscription mismatch. Check the selected login.")
+    return selected["user"]
+
+
+def reader_id():
+    profile = os.environ["KEY_VAULT_READER_PROFILE"]
+    if not profile or account(profile).get("type") != "user":
+        raise Error("KEY_VAULT_READER_PROFILE must be signed in as a user in the selected tenant.")
+    value = bootstrap.azure_json("ad", "signed-in-user", "show", "--query", "id", profile=profile)
+    return str(uuid.UUID(str(value)))
+
+
+def fabric_client(profile=None):
+    def token(resource):
+        return bootstrap.azure_cli_token(resource, profile=profile,
+                                         subscription=None if profile else os.environ["AZURE_SUBSCRIPTION_ID"])
+
+    return bootstrap.FabricClient(
+        token_provider=lambda: token("https://api.fabric.microsoft.com"),
+        kusto_token_provider=lambda: token("https://kusto.kusto.windows.net"),
+        request_headers={"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli" if profile else "eventhouse-cli"},
+    )
+
+
+def resource_name(name):
+    if not re.fullmatch(r"[\w.()-]{1,90}", name) or name.endswith("."):
+        raise Error(f"Invalid Azure resource or group name: {name!r}.")
+    return name
+
+
+class ArmReader:
+    def __init__(self, profile=None):
+        self.subscription = str(uuid.UUID(os.environ["AZURE_SUBSCRIPTION_ID"]))
+        self.root = "/subscriptions/" + self.subscription
+        self.profile = profile
+        self.opener = urllib.request.build_opener(bootstrap.NoRedirect)
+        self._token = None
+
+    def group(self, name):
+        return self.root + "/resourceGroups/" + resource_name(name)
+
+    def cli(self, *args):
+        return bootstrap.azure_json(*args, "--subscription", self.subscription, profile=self.profile)
+
+    def _read(self, url, path, optional=False):
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme != "https" or parsed.netloc != "management.azure.com"
+                or urllib.parse.unquote(parsed.path).lower() != path.lower()
+                or not path.lower().startswith(self.root + "/") or parsed.fragment):
+            raise Error("Refusing an unexpected ARM metadata or pagination URL.")
+        if not self._token:
+            self._token = bootstrap.azure_cli_token(ARM + "/", subscription=self.subscription, profile=self.profile)
+        request = urllib.request.Request(url, headers={"Authorization": "Bearer " + self._token})
+        try:
+            with self.opener.open(request, timeout=60) as response:
+                result = json.load(response)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if optional and exc.code == 404:
+                return None
+            raise Error(f"Cannot read {path} (ARM HTTP {exc.code}). Check access and provider registration.") from exc
+        except (OSError, ValueError) as exc:
+            raise Error(f"Cannot read ARM metadata for {path}. Check connectivity and retry.") from exc
+        if not isinstance(result, dict):
+            raise Error(f"Invalid ARM response for {path}.")
+        return result
+
+    def get(self, path, version, *, optional=False):
+        url = ARM + urllib.parse.quote(path) + "?api-version=" + version
+        return self._read(url, path, optional)
+
+    def list(self, path, version):
+        url = ARM + urllib.parse.quote(path) + "?api-version=" + version
+        seen = set()
+        items = []
+        while url:
+            if not isinstance(url, str) or url in seen:
+                raise Error(f"Invalid ARM pagination for {path}.")
+            seen.add(url)
+            page = self._read(url, path)
+            if not isinstance(page.get("value"), list) or not all(isinstance(i, dict) for i in page["value"]):
+                raise Error(f"Incomplete ARM list for {path}.")
+            items.extend(page["value"])
+            url = page.get("nextLink")
+        return items

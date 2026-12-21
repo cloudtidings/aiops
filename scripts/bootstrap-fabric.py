@@ -9,6 +9,7 @@ capacity. See docs/deployment.md for prerequisites and separate identity grants.
 import argparse
 import base64
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -34,7 +35,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def azure_json(*args):
+def azure_json(*args, profile=None):
     executable = shutil.which("az")
     if not executable:
         raise FabricError("Azure CLI was not found on PATH.")
@@ -42,6 +43,7 @@ def azure_json(*args):
         result = subprocess.run(
             [executable, *args, "--output", "json", "--only-show-errors"],
             check=True, capture_output=True, text=True,
+            env={**os.environ, "AZURE_CONFIG_DIR": profile} if profile else None,
         )
     except OSError as exc:
         raise FabricError("Cannot start Azure CLI.") from exc
@@ -71,15 +73,33 @@ def find_service_principal_id(azure, app_id):
         raise FabricError("The deployment service principal has no valid object ID.") from exc
 
 
-def azure_cli_token(resource="https://api.fabric.microsoft.com"):
+def has_assignment(lookup, principal_id, scope, role_id):
+    assignments = lookup(
+        "role", "assignment", "list", "--assignee-object-id", principal_id,
+        "--scope", scope, "--role", role_id, "--fill-principal-name", "false",
+    )
+    if not isinstance(assignments, list):
+        raise FabricError("Azure CLI returned an invalid role assignment list.")
+    return any(
+        item.get("principalId", "").lower() == principal_id.lower()
+        and item.get("scope", "").lower() == scope.lower()
+        and item.get("roleDefinitionId", "").lower().endswith("/" + role_id.rsplit("/", 1)[-1].lower())
+        and not item.get("condition")
+        for item in assignments
+    )
+
+
+def azure_cli_token(resource="https://api.fabric.microsoft.com", *, subscription=None, profile=None):
     executable = shutil.which("az")
     if not executable:
         raise FabricError("Azure CLI was not found on PATH. Install Azure CLI and restart the terminal.")
+    options = ["--subscription", subscription] if subscription else []
+    environment = {"env": {**os.environ, "AZURE_CONFIG_DIR": profile}} if profile else {}
     try:
         result = subprocess.run(
             [executable, "account", "get-access-token", "--resource",
-             resource, "--query", "accessToken", "-o", "tsv"],
-            check=True, capture_output=True, text=True,
+             resource, *options, "--query", "accessToken", "-o", "tsv"],
+            check=True, capture_output=True, text=True, **environment,
         )
     except OSError as exc:
         raise FabricError("Cannot start Azure CLI. Verify the Azure CLI installation and PATH, then restart the terminal.") from exc
@@ -195,6 +215,16 @@ def kusto_rows(client, uri, database, text, mgmt=False):
     if not names or len(set(names)) != len(names):
         raise FabricError("Missing or duplicate Kusto result columns.")
     return [dict(zip(names, row)) for row in tables[0]["Rows"]]
+
+
+def has_database_admin(client, uri, database):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", database):
+        raise FabricError("Invalid database name for the role check.")
+    roles = kusto_rows(client, uri, database,
+                       f".show database ['{database}'] principal roles | project Role", mgmt=True)
+    admin_roles = {"Database Admin", f"Database {database} Admin", "DatabaseAdmin", "AllDatabasesAdmin",
+                   "All Databases Admin"}
+    return any(row.get("Role") in admin_roles for row in roles)
 
 
 class FabricClient:
@@ -367,26 +397,26 @@ def split_schema_commands(schema):
     return commands
 
 
-def ensure_workspace_roles(client, workspace_id, deployment_id, admin_id, admin_type):
+def workspace_assignments(client, path, principals):
+    assignments = {}
+    for assignment in client.list_all(path):
+        principal = assignment.get("principal")
+        if not isinstance(principal, dict) or not isinstance(principal.get("id"), str) or not principal["id"]:
+            raise FabricError("Fabric returned a workspace role assignment without a principal ID.")
+        principal_id = principal["id"].lower()
+        if principal_id not in principals:
+            continue
+        if principal_id in assignments or principal.get("type") != principals[principal_id]:
+            raise FabricError("Conflicting workspace role assignments or principal type. Review workspace access.")
+        assignments[principal_id] = assignment
+    return assignments
+
+
+def workspace_role_plan(client, workspace_id, deployment_id, admin_id, admin_type):
     path = f"/workspaces/{workspace_id}/roleAssignments"
     principals = {admin_id: admin_type, deployment_id: "ServicePrincipal"}
     expected = {admin_id: "Admin", deployment_id: "Contributor"}
-
-    def read_assignments():
-        assignments = {}
-        for assignment in client.list_all(path):
-            principal = assignment.get("principal")
-            if not isinstance(principal, dict) or not isinstance(principal.get("id"), str) or not principal["id"]:
-                raise FabricError("Fabric returned a workspace role assignment without a principal ID.")
-            principal_id = principal["id"].lower()
-            if principal_id not in principals:
-                continue
-            if principal_id in assignments or principal.get("type") != principals[principal_id]:
-                raise FabricError("Conflicting workspace role assignments or principal type. Review workspace access.")
-            assignments[principal_id] = assignment
-        return assignments
-
-    current = read_assignments()
+    current = workspace_assignments(client, path, principals)
     changes = []
     for principal_id, kind in principals.items():
         role = expected[principal_id]
@@ -405,53 +435,71 @@ def ensure_workspace_roles(client, workspace_id, deployment_id, admin_id, admin_
         except ValueError as exc:
             raise FabricError("Cannot upgrade a workspace role without a valid assignment ID.") from exc
         changes.append(("PATCH", f"{path}/{assignment_id}", {"role": role}))
+    return changes, principals, expected
 
+
+def ensure_workspace_roles(client, workspace_id, deployment_id, admin_id, admin_type):
+    changes, principals, expected = workspace_role_plan(client, workspace_id, deployment_id, admin_id, admin_type)
     if changes:
         for method, url, body in changes:
             client.mutate(method, url, body)
-        verified = read_assignments()
+        verified = workspace_assignments(client, f"/workspaces/{workspace_id}/roleAssignments", principals)
         for principal_id, role in expected.items():
             if verified.get(principal_id, {}).get("role") != role:
                 raise FabricError(f"Fabric did not confirm workspace {role} for the {principals[principal_id]}. "
                                   "Review workspace access and retry.")
 
 
-def ensure_workspace(client, args):
-    deployment_id = None
-    if getattr(args, "deployment_app_id", None):
-        deployment_id = find_service_principal_id(azure_json, args.deployment_app_id)
-        if not deployment_id:
-            raise FabricError("No service principal for AZURE_DEPLOYMENT_APP_ID in the selected tenant.")
-        if args.admin_principal_id in (deployment_id, args.deployment_app_id):
-            raise FabricError("The Fabric admin must be a separate Entra user or group object ID.")
+def deployment_principal(azure, app_id, admin_id):
+    deployment_id = find_service_principal_id(azure, app_id)
+    if not deployment_id:
+        raise FabricError("No service principal for AZURE_DEPLOYMENT_APP_ID in the selected tenant.")
+    if admin_id in (deployment_id, app_id):
+        raise FabricError("The Fabric admin must be a separate Entra user or group object ID.")
+    return deployment_id
 
-    identity_id = getattr(args, "workspace_identity_principal_id", None)
-    workspace_id = args.workspace_id
-    if not workspace_id:
-        workspaces = client.list_all("/workspaces")
-        if any(not item.get("displayName") or not item.get("id") for item in workspaces):
-            raise FabricError("Fabric returned an incomplete workspace list. Check the target before retrying.")
-        workspace = unique_named(workspaces, args.workspace_name, case_sensitive=False)
-        if workspace is None:
-            if identity_id:
-                raise FabricError("Event Hubs requires an existing Fabric workspace identity. Bootstrap with ENABLE_EVENT_HUBS=false first.")
-            workspace = client.mutate("POST", "/workspaces", {
-                "displayName": args.workspace_name,
-                "capacityId": args.capacity_id,
-                "description": "Dedicated OpenTelemetry and Fabric observability demonstration.",
-            }, result=True)
-        workspace_id = workspace["id"]
 
+def find_workspace_id(client, args):
+    if args.workspace_id:
+        return args.workspace_id
+    workspaces = client.list_all("/workspaces")
+    if any(not item.get("displayName") or not item.get("id") for item in workspaces):
+        raise FabricError("Fabric returned an incomplete workspace list. Check the target before retrying.")
+    workspace = unique_named(workspaces, args.workspace_name, case_sensitive=False)
+    if workspace:
+        return workspace["id"]
+    if getattr(args, "workspace_identity_principal_id", None):
+        raise FabricError("Event Hubs requires an existing Fabric workspace identity. Bootstrap with ENABLE_EVENT_HUBS=false first.")
+    return None
+
+
+def verify_workspace(client, workspace_id, args):
     _, _, workspace = client.request("GET", "/workspaces/" + workspace_id)
     if (workspace.get("id", "").lower() != workspace_id.lower()
             or (args.workspace_name is not None and workspace.get("displayName") != args.workspace_name)):
         raise FabricError("The selected workspace does not match the requested ID and name.")
     if (workspace.get("capacityId") or "").lower() != args.capacity_id.lower():
         raise FabricError("Existing workspace is not on the requested capacity. Assign it deliberately in Fabric or choose a new workspace; this script never migrates a workspace.")
+    identity_id = getattr(args, "workspace_identity_principal_id", None)
     if identity_id:
         identity = workspace.get("workspaceIdentity") or {}
         if (identity.get("servicePrincipalId") or "").lower() != identity_id.lower():
             raise FabricError("The Fabric workspace identity is missing or does not match the Event Hubs receiver principal ID.")
+
+
+def ensure_workspace(client, args):
+    deployment_id = None
+    if getattr(args, "deployment_app_id", None):
+        deployment_id = deployment_principal(azure_json, args.deployment_app_id, args.admin_principal_id)
+    workspace_id = find_workspace_id(client, args)
+    if not workspace_id:
+        workspace = client.mutate("POST", "/workspaces", {
+            "displayName": args.workspace_name,
+            "capacityId": args.capacity_id,
+            "description": "Dedicated OpenTelemetry and Fabric observability demonstration.",
+        }, result=True)
+        workspace_id = workspace["id"]
+    verify_workspace(client, workspace_id, args)
     if deployment_id:
         ensure_workspace_roles(client, workspace_id, deployment_id, args.admin_principal_id, args.admin_principal_type)
     return workspace_id
