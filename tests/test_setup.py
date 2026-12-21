@@ -152,6 +152,9 @@ elif kind in ("python", "python3.15", "python3"):
         assert "--json" in args
         print(json.dumps({"connectionId": "00000000-0000-0000-0000-000000000006",
                           "sourceWorkspaceId": "00000000-0000-0000-0000-000000000007"}))
+    elif args and args[0].endswith("deploy-aiops-monitoring.py") and "--preflight" in args:
+        if os.environ.get("FAIL_PREFLIGHT"):
+            sys.exit("Cannot read AppRequests")
     elif args and args[0].startswith("scripts/"):
         pass
     else:
@@ -176,7 +179,7 @@ class SetupTests(unittest.TestCase):
             log = folder / "commands.jsonl"
             env = {key: val for key, val in os.environ.items()
                    if not key.startswith(("ENABLE_", "DEPLOY_", "AZURE_", "FABRIC_", "RUN_DEMO", "UPDATE_SCHEMA",
-                                          "AZMON_", "LOG_ANALYTICS_", "WORKSPACE_", "KUSTO_"))}
+                                          "AZMON_", "LOG_ANALYTICS_", "WORKSPACE_", "KUSTO_", "ONCALL_"))}
             env.update(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=CLIENT,
                        FABRIC_CAPACITY_ID=CLIENT, RESOURCE_GROUP="monitoring",
                        DEMO_RESOURCE_GROUP="rg-observability-demo-apps",
@@ -258,6 +261,27 @@ class SetupTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("AKS_CLUSTER", result.stderr)
         self.assertFalse(any(cmd[0] == "az" for cmd in commands))
+
+    def test_app_users_require_reviewed_access_before_deployment(self):
+        result, commands = self.run_setup(ENABLE_APPS="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ONCALL_ACCESS_CONFIRMED", result.stderr)
+        self.assertFalse(any(cmd[0] == "az" for cmd in commands))
+
+    def test_missing_monitoring_source_blocks_agent_before_provider_registration(self):
+        result, commands = self.run_setup(ENABLE_DATA_AGENT="true", FAIL_PREFLIGHT="true",
+                                          WORKSPACE_NAME="Custom Workspace", WORKSPACE_ID=CLIENT,
+                                          KUSTO_DATABASE="CustomDB")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot read AppRequests", result.stderr)
+        check = next(cmd for cmd in commands if "--preflight" in cmd)
+        self.assertIn("monitoring", check)
+        self.assertNotIn("apps", check)
+        self.assertNotIn("--apply", check)
+        self.assertEqual(check[check.index("--workspace") + 1], "Custom Workspace")
+        self.assertEqual(check[check.index("--workspace-id") + 1], CLIENT)
+        self.assertEqual(check[check.index("--database") + 1], "CustomDB")
+        self.assertFalse(any(cmd[:3] == ["az", "provider", "register"] for cmd in commands))
 
     def test_grafana_create_and_dashboard_bindings(self):
         result, commands = self.run_setup(DEPLOY_GRAFANA="true", GRAFANA_ADMIN_PRINCIPAL_ID=CLIENT,

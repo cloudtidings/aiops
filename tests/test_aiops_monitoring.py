@@ -44,6 +44,46 @@ class MonitoringTests(unittest.TestCase):
         self.assertEqual(out.getvalue().count('DRY RUN'), 3)
         self.assertNotIn('@', out.getvalue())
 
+    def test_preflight_accepts_empty_sources_but_not_partial_reads(self):
+        client = Mock()
+        client.kusto_token_provider.return_value = 'test-token'
+        frames = [{'FrameType': 'DataSetHeader'},
+                  {'TableKind': 'PrimaryResult', 'Columns': [{'ColumnName': 'Count', 'ColumnType': 'long'}],
+                   'Rows': [[0]]},
+                  {'FrameType': 'DataSetCompletion', 'HasErrors': False}]
+        client.opener.open.side_effect = lambda *a, **kw: io.StringIO(json.dumps(frames))
+        with patch.object(m.bootstrap, 'FabricClient', return_value=client), \
+                patch.object(m, 'resolve', return_value=(TARGET, 'https://example.kusto.fabric.microsoft.com')):
+            m.main(['--preflight', 'monitoring'])
+            queries = [json.loads(call.args[0].data) for call in client.opener.open.call_args_list]
+            self.assertEqual(len(queries), 3)
+            for name in ('AppRequests', 'AppTraces', 'ContainerLogV2'):
+                query = next(q for q in queries if f"external_table('{name}')" in q['csl'])
+                self.assertTrue(query['properties']['Options']['request_readonly'])
+                self.assertIn('take 1 | count', query['csl'])
+            frames[-1]['HasErrors'] = True
+            with self.assertRaisesRegex(m.Error, 'AppRequests'):
+                m.main(['--preflight', 'monitoring'])
+        client.execute_schema_commands.assert_not_called()
+        client.mutate.assert_not_called()
+
+    def test_app_preflight_stops_on_incompatible_roster_before_reading_user_data(self):
+        client = Mock()
+        client.kusto_token_provider.return_value = 'test-token'
+        frames = [{'FrameType': 'DataSetHeader'},
+                  {'TableKind': 'PrimaryResult', 'Columns': [{'ColumnName': 'UserId', 'ColumnType': 'string'}],
+                   'Rows': []},
+                  {'FrameType': 'DataSetCompletion', 'HasErrors': False}]
+        client.opener.open.return_value = io.StringIO(json.dumps(frames))
+        with patch.object(m.bootstrap, 'FabricClient', return_value=client), \
+                patch.object(m, 'resolve', return_value=(TARGET, 'https://example.kusto.fabric.microsoft.com')), \
+                self.assertRaisesRegex(m.Error, 'OnCallRoster'):
+            m.main(['--preflight', 'apps'])
+        query = json.loads(client.opener.open.call_args.args[0].data)
+        self.assertEqual(query['csl'], 'OnCallRoster | take 0')
+        self.assertTrue(query['properties']['Options']['request_readonly'])
+        client.execute_schema_commands.assert_not_called()
+
     def test_reconcile_stages_stable_ids_and_requires_exact_reviewed_contacts(self):
         client = FakeFabric()
         stopped = m.render(TARGET, DEST)

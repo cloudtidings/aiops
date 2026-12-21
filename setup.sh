@@ -68,6 +68,14 @@ for flag in DEPLOY_GRAFANA DEPLOY_FABRIC_DASHBOARDS RUN_DEMO UPDATE_SCHEMA \
   [[ "${!flag}" == true || "${!flag}" == false ]] || fail "$flag must be true or false."
 done
 
+prerequisites=()
+if [[ "$ENABLE_APPS" == true ]]; then prerequisites+=(apps); fi
+install_monitoring_kql=false
+if [[ "$ENABLE_MONITORING" == true || "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
+  install_monitoring_kql=true
+  prerequisites+=(monitoring)
+fi
+
 case "${1:---plan}" in
   --plan)
     printf 'Target: %s / %s / %s\n' "$AZURE_SUBSCRIPTION_ID" "$RESOURCE_GROUP" "$LOCATION"
@@ -80,6 +88,12 @@ case "${1:---plan}" in
     done
     printf 'Offline plan only. Existing Fabric capacity required. Run with --apply to create billable resources.\n'
     printf 'PROVISION_AKS=%s (used only with ENABLE_AKS=true). Event Hubs creates only the broker foundation.\n' "$PROVISION_AKS"
+    if [[ "$ENABLE_APPS" == true ]]; then
+      printf 'Apps require the existing on-call schema and ONCALL_ACCESS_CONFIRMED=true after reviewing user grants.\n'
+    fi
+    if [[ "$install_monitoring_kql" == true ]]; then
+      printf 'Monitoring KQL requires queryable external tables: AppRequests, AppTraces, ContainerLogV2.\n'
+    fi
     exit 0 ;;
   --apply) [[ $# == 1 ]] || fail "Usage: bash setup.sh [--plan|--apply]" ;;
   *) fail "Usage: bash setup.sh [--plan|--apply]" ;;
@@ -125,11 +139,12 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
     require LOG_ANALYTICS_WORKSPACE_ID
   fi
 fi
-if [[ "$ENABLE_APPS" == true || "$ENABLE_MONITORING" == true || "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
+if (( ${#prerequisites[@]} )); then
   tool node
   node -e 'if (Number(process.versions.node.split(".")[0]) < 24) throw Error("Node.js 24+ is required")'
 fi
 if [[ "$ENABLE_APPS" == true ]]; then
+  [[ "${ONCALL_ACCESS_CONFIRMED:-}" == true ]] || fail "Verify app users have database read and OnCallRoster Table Ingestor access before setting ONCALL_ACCESS_CONFIRMED=true. See docs/mock-apps.md."
   tool npm
   tool npx
   [[ "$OUTPUT_DIR" == "$ROOT/output" ]] || fail "ENABLE_APPS requires the default OUTPUT_DIR (configure-mock-live.py reads output/fabric.local.json)."
@@ -151,6 +166,14 @@ fi
 az account set --subscription "$AZURE_SUBSCRIPTION_ID"
 tenant="$(az account show --query tenantId -o tsv)"
 [[ "${tenant,,}" == "${AZURE_TENANT_ID,,}" ]] || fail "Azure CLI tenant mismatch. Sign in to the configured tenant first."
+workspace_id_args=()
+if [[ -n "${WORKSPACE_ID:-}" ]]; then workspace_id_args+=(--workspace-id "$WORKSPACE_ID"); fi
+monitoring_args=(--workspace "$WORKSPACE_NAME" --eventhouse "$EVENTHOUSE_NAME")
+if (( ${#prerequisites[@]} )); then
+  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" "${workspace_id_args[@]}" \
+    --database "$KUSTO_DATABASE" --preflight "${prerequisites[@]}" \
+    || fail "Fabric prerequisites not ready. For a new workspace, run the baseline first; see docs/deployment.md."
+fi
 az bicep version
 providers=(Microsoft.ManagedIdentity Microsoft.Dashboard Microsoft.App \
   Microsoft.OperationalInsights Microsoft.Insights Microsoft.Fabric)
@@ -183,8 +206,7 @@ workspace_args=(--capacity-id "$FABRIC_CAPACITY_ID" --workspace-name "$WORKSPACE
 if [[ "$ENABLE_EVENT_HUBS" == true ]]; then
   workspace_args+=(--workspace-identity-principal-id "$FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID")
 fi
-bootstrap_args=("${workspace_args[@]}" --database-name "$KUSTO_DATABASE")
-if [[ -n "${WORKSPACE_ID:-}" ]]; then bootstrap_args+=(--workspace-id "$WORKSPACE_ID"); fi
+bootstrap_args=("${workspace_args[@]}" "${workspace_id_args[@]}" --database-name "$KUSTO_DATABASE")
 if [[ "$UPDATE_SCHEMA" == true ]]; then bootstrap_args+=(--update-schema); fi
 if [[ "$DEPLOY_GRAFANA" == true ]]; then
   GRAFANA_PRINCIPAL_ID="$(output "$FOUNDATION_DEPLOYMENT" grafanaPrincipalId)"
@@ -360,13 +382,12 @@ if [[ "$ENABLE_APPS" == true ]]; then
     (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up --workspace-id "$FABRIC_WORKSPACE_ID" --item-name "$item")
   done
 fi
-monitoring_args=(--workspace "$WORKSPACE_NAME" --eventhouse "$EVENTHOUSE_NAME" \
-  --database "$KUSTO_DATABASE" --app "$MONITORING_APP_NAME")
-if [[ "$ENABLE_MONITORING" == true || "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
-  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --install-kql --apply
+monitoring_args+=(--database "$KUSTO_DATABASE" --app "$MONITORING_APP_NAME")
+if [[ "$install_monitoring_kql" == true ]]; then
+  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" --install-kql --apply
 fi
 if [[ "$ENABLE_MONITORING" == true ]]; then
-  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --apply
+  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" --apply
   printf 'Monitoring rules deployed STOPPED. Delivery canary and enablement are separate approvals.\n'
 fi
 if [[ "$ENABLE_SRE_AGENT" == true ]]; then

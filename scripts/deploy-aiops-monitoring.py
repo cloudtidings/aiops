@@ -84,6 +84,8 @@ def resolve(client, args):
         return item['id']
 
     workspace = lookup('/workspaces', args.workspace)
+    if args.workspace_id and workspace.lower() != args.workspace_id:
+        raise Error('The monitoring workspace name does not match the requested workspace ID.')
     base = '/workspaces/' + workspace
     eventhouse = lookup(base + '/eventhouses', args.eventhouse)
     database = lookup(base + '/kqlDatabases', args.database)
@@ -96,8 +98,8 @@ def resolve(client, args):
     return {'workspaceId': workspace, 'databaseItemId': database}, uri
 
 
-def check_frames(frames):
-    if not isinstance(frames, list) or not frames:
+def primary_result(frames):
+    if not isinstance(frames, list) or not frames or not all(isinstance(f, dict) for f in frames):
         raise Error('Missing query response.')
     completion = frames[-1]
     if (frames[0].get('FrameType') != 'DataSetHeader' or completion.get('FrameType') != 'DataSetCompletion'
@@ -105,10 +107,18 @@ def check_frames(frames):
             or completion.get('Cancelled') or any(f.get('OneApiErrors') or f.get('error') for f in frames)):
         raise Error('Incomplete, cancelled or failed query.')
     primary = [f for f in frames if f.get('TableKind') == 'PrimaryResult']
+    if (len(primary) != 1 or not isinstance(primary[0].get('Columns'), list)
+            or not isinstance(primary[0].get('Rows'), list)):
+        raise Error('Expected one complete Kusto result table.')
+    return primary[0]
+
+
+def check_frames(frames):
+    table = primary_result(frames)
     names = ['Timestamp', 'Source', 'Service', 'Signal', 'State', 'Value', 'Notify']
-    if len(primary) != 1 or [c['ColumnName'] for c in primary[0]['Columns']] != names:
+    if [c['ColumnName'] for c in table['Columns']] != names:
         raise Error('Unexpected monitoring result schema.')
-    rows = primary[0]['Rows']
+    rows = table['Rows']
     if not rows or any(len(row) != len(names) or not all(row[:5]) or row[6] not in (0, 1)
                        or (row[5] is None and row[4] not in ('invalid-data', 'no-data'))
                        or row[4] not in ('no-data', 'invalid-data', 'breach', 'stale', 'stopped', 'ok', 'low-volume')
@@ -117,15 +127,55 @@ def check_frames(frames):
     return rows
 
 
-def probe(client, uri, database, name):
+def query_frames(client, uri, database, csl):
     url = bootstrap.kusto_management_url(uri).removesuffix('/v1/rest/mgmt') + '/v2/rest/query'
-    csl = source_query(name).replace(PARAMS, 'let endTime=now()-2m; let startTime=endTime-5m;\n')
     body = {'db': database, 'csl': csl, 'properties': {'Options': {
         'request_readonly': True, 'servertimeout': '00:00:40', 'results_progressive_enabled': False}}}
     request = urllib.request.Request(url, data=json.dumps(body).encode(), headers={
         'Authorization': 'Bearer ' + client.kusto_token_provider(), 'Content-Type': 'application/json'})
     with client.opener.open(request, timeout=50) as response:
-        return check_frames(json.load(response))
+        return json.load(response)
+
+
+def probe(client, uri, database, name):
+    csl = source_query(name).replace(PARAMS, 'let endTime=now()-2m; let startTime=endTime-5m;\n')
+    return check_frames(query_frames(client, uri, database, csl))
+
+
+def preflight(client, uri, database, stages):
+    def read(name, csl):
+        try:
+            return primary_result(query_frames(client, uri, database, csl))
+        except (Error, OSError, http.client.HTTPException, ValueError) as exc:
+            reason = f'HTTP {exc.code}' if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__
+            raise Error(f'Cannot read {name} ({reason}). Check its schema and the deployment identity’s read access.') from exc
+
+    if 'apps' in stages:
+        commands = bootstrap.split_schema_commands((ROOT / 'fabric/oncall.kql').read_text(encoding='utf-8'))
+        if not commands:
+            raise Error('Missing table definitions in fabric/oncall.kql.')
+        for command in commands:
+            match = re.fullmatch(r'\.create-merge table (OnCall\w+) \((.+)\)', command)
+            if not match:
+                raise Error('Expected on-call table definitions in fabric/oncall.kql.')
+            name, schema = match.groups()
+            # The app appends by column position. Request the schema without retrieving roster data.
+            table = read(name, f'{name} | take 0')
+            expected = [tuple(part.strip() for part in field.split(':')) for field in schema.split(',')]
+            actual = [(c['ColumnName'], c['ColumnType']) for c in table['Columns']]
+            if actual != expected or table['Rows']:
+                raise Error(f'{name} must match fabric/oncall.kql in column order and types.')
+
+    if 'monitoring' in stages:
+        sources = {'AppRequests': 'DurationMs, Success', 'AppTraces': 'Message', 'ContainerLogV2': 'LogMessage'}
+        for name, columns in sources.items():
+            table = read(name, f"external_table('{name}') | where TimeGenerated >= ago(15m) "
+                               f"| project {columns} | take 1 | count")
+            fields, rows = table['Columns'], table['Rows']
+            if ([(c['ColumnName'], c['ColumnType']) for c in fields] != [('Count', 'long')]
+                    or rows not in ([[0]], [[1]]) or type(rows[0][0]) is not int):
+                raise Error(f'Unexpected read check result for {name}.')
+    print('Verified database prerequisites for the deployment identity: ' + ', '.join(stages))
 
 
 def watch(client, uri, database):
@@ -246,18 +296,21 @@ def reconcile(client, target, app, desired=None, *, canary=False, stop=False, ve
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--workspace', default='AIops Workspace')
+    parser.add_argument('--workspace-id', type=bootstrap.uuid_argument, help='Require this ID for the named workspace.')
     parser.add_argument('--eventhouse', default='AIops')
     parser.add_argument('--database', default='AIops')
     parser.add_argument('--app', default='rti-aiops-app')
     parser.add_argument('--apply', action='store_true')
     actions = parser.add_mutually_exclusive_group()
+    actions.add_argument('--preflight', nargs='+', choices=('apps', 'monitoring'),
+                         help='Check existing tables and deployment identity read access without writing.')
     for action in ('install-kql', 'enable', 'disable', 'test-delivery', 'verify-delivery', 'stop-test', 'watch'):
         actions.add_argument('--' + action, action='store_true')
     args = parser.parse_args(argv)
     commands = bootstrap.split_schema_commands((ROOT / 'fabric/aiops-monitoring.kql').read_text())
-    if args.watch and args.apply:
-        parser.error('--watch is read-only; omit --apply')
-    if not args.apply and not args.watch:
+    if (args.watch or args.preflight) and args.apply:
+        parser.error('--watch and --preflight are read-only; omit --apply')
+    if not args.apply and not args.watch and not args.preflight:
         target = {'workspaceId': str(uuid.uuid4()), 'databaseItemId': str(uuid.uuid4())}
         entities = render(target, {'email': ['dry-run@example.invalid'], 'teams': ['dry-run@example.invalid']},
                           canary=args.test_delivery)
@@ -269,7 +322,9 @@ def main(argv=None):
         watch(client, os.environ.get('KUSTO_CLUSTER_URI', ''), args.database)
         return
     target, uri = resolve(client, args)
-    if args.install_kql:
+    if args.preflight:
+        preflight(client, uri, args.database, args.preflight)
+    elif args.install_kql:
         client.execute_schema_commands(uri, args.database, commands)
         watch(client, uri, args.database)
     elif args.disable or args.stop_test:
