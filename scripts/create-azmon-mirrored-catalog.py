@@ -304,7 +304,7 @@ def verify_eventhouse_target(client, workspace_id, target):
     if (str(item.get("id")).lower() != database_id or str(item.get("workspaceId")).lower() != workspace_id
             or item.get("displayName") != target["databaseName"]
             or str(properties.get("parentEventhouseItemId")).lower() != eventhouse_id
-            or properties.get("databaseType", "ReadWrite") != "ReadWrite"
+            or properties.get("databaseType") != "ReadWrite"
             or str(properties.get("queryServiceUri")).rstrip("/") != uri.rstrip("/")):
         raise bootstrap.FabricError("The writable KQL database and parent Eventhouse must match the bootstrap output.")
 

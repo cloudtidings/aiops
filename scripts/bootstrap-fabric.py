@@ -102,13 +102,14 @@ def kusto_management_url(query_service_uri):
 
 def checked_kusto_tables(payload):
     """Kusto can report a partial failure after sending HTTP 200."""
-    if not isinstance(payload, dict) or payload.get("Exceptions") or payload.get("error"):
+    failure_fields = ("Exceptions", "error", "HasErrors", "OneApiErrors", "Cancelled")
+    if not isinstance(payload, dict) or any(payload.get(key) for key in failure_fields):
         raise FabricError("Kusto reported a failed operation.")
     tables = payload.get("Tables", [])
     if not isinstance(tables, list):
         raise FabricError("Malformed Kusto response.")
     for index, table in enumerate(tables):
-        if (not isinstance(table, dict) or table.get("Exceptions") or table.get("error")
+        if (not isinstance(table, dict) or any(table.get(key) for key in failure_fields)
                 or not isinstance(table.get("Rows"), list) or not isinstance(table.get("Columns"), list)):
             raise FabricError("Incomplete Kusto response.")
         names = [column.get("ColumnName") if isinstance(column, dict) else None for column in table["Columns"]]
@@ -121,6 +122,10 @@ def checked_kusto_tables(payload):
             severity = names.index("Severity")
             if any(type(row[severity]) is not int or row[severity] <= 2 for row in table["Rows"]):
                 raise FabricError("Kusto reported a partial query failure.")
+        if table.get("TableName") == "QueryCompletionInformation" and "StatusCode" in names:
+            code = names.index("StatusCode")
+            if any(row[code] != 0 for row in table["Rows"]):
+                raise FabricError("Kusto did not complete the query.")
     return tables
 
 
@@ -146,7 +151,8 @@ def kusto_rows(client, uri, database, text, mgmt=False):
     except (OSError, ValueError) as exc:
         raise FabricError("Cannot read from the Fabric Kusto endpoint. Check connectivity and permissions.") from exc
     tables = checked_kusto_tables(payload)
-    if not tables or tables[0].get("TableName") == "QueryStatus":
+    if not tables or tables[0].get("TableName") in (
+            "QueryStatus", "QueryCompletionInformation", "TableOfContents", "ExtendedProperties"):
         raise FabricError("Kusto returned no complete result table.")
     names = [column["ColumnName"] for column in tables[0]["Columns"]]
     if not names or len(set(names)) != len(names):

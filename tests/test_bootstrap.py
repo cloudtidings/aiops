@@ -199,6 +199,8 @@ class BootstrapTests(unittest.TestCase):
         status = {"TableName": "QueryStatus", "Columns": [{"ColumnName": "Severity"}], "Rows": [[2]]}
         for payload in ({"Tables": [primary, status]}, {"Tables": [primary], "HasErrors": True},
                         {"Tables": [primary], "OneApiErrors": [{"code": "Failure"}]},
+                        {"Tables": [primary, {"TableName": "QueryCompletionInformation",
+                                              "Columns": [{"ColumnName": "StatusCode"}], "Rows": [[1]]}]},
                         {"Tables": [primary, dict(status, Rows=[[]])]},
                         {"Tables": [dict(primary, TableName="TableOfContents")]}):
             with self.subTest(payload=payload):

@@ -205,6 +205,9 @@ class CatalogTests(unittest.TestCase):
         for kind in ("Shortcut", None):
             with patch.dict(database["properties"], databaseType=kind), self.assertRaises(catalog.bootstrap.FabricError):
                 catalog.verify_eventhouse_target(client, WORKSPACE, TARGET)
+        del database["properties"]["databaseType"]
+        with self.assertRaises(catalog.bootstrap.FabricError):
+            catalog.verify_eventhouse_target(client, WORKSPACE, TARGET)
         client.execute_schema_commands.assert_not_called()
 
     def test_catalog_apply_checks_acceleration_rights_before_creating_anything(self):

@@ -70,10 +70,10 @@ done
 
 prerequisites=()
 if [[ "$ENABLE_APPS" == true ]]; then prerequisites+=(apps); fi
-combined_app=false
-if [[ "$ENABLE_APPS" == true && "$ENABLE_AZMON_CATALOG" == true ]]; then combined_app=true; fi
+aiops_sources=otel
+if [[ "$ENABLE_APPS" == true && "$ENABLE_AZMON_CATALOG" == true ]]; then aiops_sources=combined; fi
 install_monitoring_kql=false
-if [[ "$combined_app" == true || "$ENABLE_MONITORING" == true || "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
+if [[ "$aiops_sources" == combined || "$ENABLE_MONITORING" == true || "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
   install_monitoring_kql=true
   if [[ "$ENABLE_AZMON_CATALOG" == false ]]; then prerequisites+=(monitoring); fi
 fi
@@ -99,8 +99,10 @@ case "${1:---plan}" in
     if [[ "$install_monitoring_kql" == true ]]; then
       printf 'Monitoring KQL requires queryable external tables: AppRequests, AppTraces, ContainerLogV2.\n'
     fi
-    if [[ "$combined_app" == true ]]; then
+    if [[ "$aiops_sources" == combined ]]; then
       printf 'Install monitoring KQL before publishing RTI AIOps with combined Azure Monitor and OTel inputs.\n'
+    elif [[ "$ENABLE_APPS" == true ]]; then
+      printf 'Publish RTI AIOps with OTel inputs only.\n'
     fi
     exit 0 ;;
   --apply) [[ $# == 1 ]] || fail "Usage: bash setup.sh [--plan|--apply]" ;;
@@ -393,9 +395,7 @@ if [[ "$ENABLE_APPS" == true ]]; then
     item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
     (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up --workspace-id "$FABRIC_WORKSPACE_ID" --item-name "$item")
   done
-  live_args=(--apps rti-oncall rti-aiops)
-  if [[ "$combined_app" == true ]]; then live_args+=(--aiops-sources combined); fi
-  "$PYTHON" scripts/configure-mock-live.py "${live_args[@]}"
+  "$PYTHON" scripts/configure-mock-live.py --apps rti-oncall rti-aiops --aiops-sources "$aiops_sources"
   for app in rti-oncall rti-aiops; do
     item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
     (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up --workspace-id "$FABRIC_WORKSPACE_ID" --item-name "$item")
