@@ -194,14 +194,64 @@ class CatalogTests(unittest.TestCase):
     def test_eventhouse_target_must_match_the_bootstrapped_database_and_parent(self):
         client = Mock()
         database = {"id": DATABASE, "workspaceId": WORKSPACE, "displayName": "Telemetry",
-                    "properties": {"queryServiceUri": URI, "parentEventhouseItemId": EVENTHOUSE}}
+                    "properties": {"queryServiceUri": URI, "parentEventhouseItemId": EVENTHOUSE,
+                                   "databaseType": "ReadWrite"}}
         client.request.return_value = 200, {}, database
         for key, value in (("eventhouseId", ITEM), ("workspaceId", SOURCE), ("databaseItemId", ITEM),
                            ("databaseName", "Other"), ("queryServiceUri", "https://other.kusto.fabric.microsoft.com")):
             with self.subTest(key=key), self.assertRaises(catalog.bootstrap.FabricError):
                 catalog.verify_eventhouse_target(client, WORKSPACE, {**TARGET, key: value})
         catalog.verify_eventhouse_target(client, WORKSPACE, TARGET)
+        for kind in ("Shortcut", None):
+            with patch.dict(database["properties"], databaseType=kind), self.assertRaises(catalog.bootstrap.FabricError):
+                catalog.verify_eventhouse_target(client, WORKSPACE, TARGET)
         client.execute_schema_commands.assert_not_called()
+
+    def test_catalog_apply_checks_acceleration_rights_before_creating_anything(self):
+        args, client = self.aiops()
+        args.all_tables = True
+        args.eventhouse_target = Mock()
+        args.eventhouse_target.read_text.return_value = json.dumps(TARGET)
+        with patch.object(catalog, "verify_eventhouse_target"), \
+                patch.object(catalog.bootstrap, "kusto_rows", return_value=[{"Role": "Database User"}]) as roles, \
+                patch.object(catalog, "mirror_paths", return_value={"Custom_CL": f"{ITEM}/Tables/dbo/Custom_CL"}), \
+                patch.object(catalog, "sync_eventhouse") as sync:
+            with self.assertRaisesRegex(catalog.bootstrap.FabricError, "Database Admin"):
+                self.deploy(args, client)
+            self.assertFalse(client.creates)
+            sync.assert_not_called()
+            roles.return_value = [{"Role": "Database Telemetry Admin"}]
+            self.deploy(args, client)
+            sync.assert_called_once_with(client, TARGET, {"Custom_CL": f"{ITEM}/Tables/dbo/Custom_CL"}, True)
+            args.apply = False
+            self.deploy(args, client)
+            sync.assert_called_with(client, TARGET, {"Custom_CL": f"{ITEM}/Tables/dbo/Custom_CL"}, False)
+            self.assertEqual(len(client.creates), 1)
+
+    def test_onelake_pagination_stays_under_the_catalog_and_ignores_files(self):
+        client = Mock()
+        directory = f"{ITEM}/Tables/dbo"
+
+        def page(name, token=None):
+            response = io.StringIO(json.dumps({"paths": [
+                {"name": name, "isDirectory": "true"}, {"name": f"{directory}/file"},
+            ]}))
+            response.headers = {"x-ms-continuation": token}
+            return response
+
+        client.opener.open.side_effect = [page(f"{directory}/AppRequests", "next+page"),
+                                          page(f"{directory}/Custom_CL"), page("other/Tables/dbo/Unexpected")]
+        with patch.object(catalog.bootstrap, "azure_cli_token", return_value="test"):
+            self.assertEqual(catalog.onelake_directories(client, WORKSPACE, directory), {"AppRequests", "Custom_CL"})
+            request = client.opener.open.call_args.args[0]
+            url = urllib.parse.urlsplit(request.full_url)
+            self.assertEqual((url.hostname, url.path), ("onelake.dfs.fabric.microsoft.com", f"/{WORKSPACE}"))
+            self.assertEqual(urllib.parse.parse_qs(url.query), {
+                "resource": ["filesystem"], "directory": [directory], "recursive": ["false"],
+                "continuation": ["next+page"],
+            })
+            with self.assertRaisesRegex(catalog.bootstrap.FabricError, "outside"):
+                catalog.onelake_directories(client, WORKSPACE, directory)
 
     def test_root_mirror_waits_for_every_table_and_checks_real_onelake_paths(self):
         client = Mock()

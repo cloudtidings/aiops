@@ -94,9 +94,10 @@ async function fetchBundle({ minutes = 60, target, source = 'live', limits, hist
     query(metrics, target),
     history ?? fetchHistory({ target, historyDays, query }),
   ]);
-  if (combined && (spanRows.some((row) => !row.source || !row.service || !row.startTime
+  if (combined && (spanRows.some((row) => !['OTELTraces', 'AppRequests'].includes(row.source) || !row.service || !row.startTime
     || !Number.isFinite(row.durationMs) || row.durationMs < 0 || (row.spanKind === 'SPAN_KIND_SERVER' && !row.status))
-    || logRows.some((row) => !row.source || !row.ts || !row.service || !row.severity || row.body == null)
+    || logRows.some((row) => !['OTELLogs', 'AppTraces', 'ContainerLogV2'].includes(row.source)
+      || !row.ts || !row.service || !row.severity || row.body == null)
     || metricRows.some((row) => !row.name || !row.t || !Number.isFinite(row.type === 'Sum' ? row.sumValue : row.avgValue)))) {
     throw new Error('Incomplete combined telemetry evidence. Check Eventhouse columns and values.');
   }

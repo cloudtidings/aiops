@@ -193,6 +193,25 @@ class BootstrapTests(unittest.TestCase):
             client.execute_schema_commands("https://evil.example.com", "db", [".show tables"])
         self.assertEqual(opener.requests, [])
 
+    def test_partial_kusto_results_never_authorize_registration_or_later_commands(self):
+        uri = "https://example.kusto.fabric.microsoft.com"
+        primary = {"Columns": [{"ColumnName": "Count"}], "Rows": [[1]]}
+        status = {"TableName": "QueryStatus", "Columns": [{"ColumnName": "Severity"}], "Rows": [[2]]}
+        for payload in ({"Tables": [primary, status]}, {"Tables": [primary], "HasErrors": True},
+                        {"Tables": [primary], "OneApiErrors": [{"code": "Failure"}]},
+                        {"Tables": [primary, dict(status, Rows=[[]])]},
+                        {"Tables": [dict(primary, TableName="TableOfContents")]}):
+            with self.subTest(payload=payload):
+                client, _ = self.client([Response(200, payload)])
+                client.kusto_token_provider = lambda: "test"
+                with self.assertRaises(bootstrap.FabricError):
+                    bootstrap.kusto_rows(client, uri, "Telemetry", "probe")
+        client, opener = self.client([Response(200, {"Tables": [primary, status]})])
+        client.kusto_token_provider = lambda: "test"
+        with self.assertRaisesRegex(bootstrap.FabricError, "partial query failure"):
+            client.execute_schema_commands(uri, "Telemetry", ["first", "second"])
+        self.assertEqual(len(opener.requests), 1)
+
     def test_failed_lro_stops_without_fetching_result(self):
         client, opener = self.client([
             Response(202, {}, {"Location": bootstrap.API_ROOT + "/operations/op"}),

@@ -2,7 +2,7 @@
 
 export type Severity = 'UNKNOWN' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'FATAL';
 type Observation = 'observed' | 'no-data';
-type RequestSource = 'OTELTraces' | 'AppRequests';
+export type RequestSource = 'OTELTraces' | 'AppRequests';
 export type SpanKind = 'server' | 'client' | 'internal' | 'producer' | 'consumer';
 export type SpanStatus = 'ok' | 'error' | 'unset';
 
@@ -65,6 +65,9 @@ export interface ServicePoint {
   p95: number;
   p99: number;
 }
+
+/** One service's returned server requests for the detail window, timestamped at the latest request. */
+export type RequestInput = Pick<ServicePoint, 't' | 'service' | 'requests' | 'errors' | 'p95'>;
 
 export interface DependencyEdge {
   from: string;
@@ -176,6 +179,8 @@ export interface TelemetryBundle {
   windowMinutes: number;
   environment: Environment;
   services: ServiceSummary[];
+  /** Absent on older bundles. A missing AppRequests key means the mirror was not queried. */
+  requestInputs?: { OTELTraces: RequestInput[]; AppRequests?: RequestInput[] };
   servicePoints: ServicePoint[];
   edges: DependencyEdge[];
   logs: LogEntry[];

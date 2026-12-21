@@ -72,6 +72,33 @@ class MockLiveConfigTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 configure.redirect_uris(Path("/nonexistent"), value)
 
+    def test_source_selection_only_changes_aiops_in_both_live_build_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            apps = ["rti-oncall", "rti-aiops"]
+            for name in apps:
+                (root / "apps" / name / "packages/frontend").mkdir(parents=True)
+            target = root / "output/fabric.local.json"
+            target.parent.mkdir()
+            target.write_text(json.dumps({"queryServiceUri": "https://demo.kusto.fabric.microsoft.com",
+                                          "databaseName": "observability"}))
+            for sources in ("combined", "otel"):
+                with patch.object(configure, "ROOT", root), patch.object(configure, "redirect_uris", return_value=[]), \
+                        patch.object(configure, "azure", side_effect=[
+                            {"tenantId": "test-tenant"},
+                            [{"appId": "kusto", "oauth2PermissionScopes": [{
+                                "value": "user_impersonation", "isEnabled": True, "type": "User", "id": "scope"}]}],
+                            [], {"appId": "public-client"},
+                        ]):
+                    configure.configure(SimpleNamespace(apps=apps, callback_path="/auth-redirect.html",
+                                                        aiops_sources=sources))
+                for filename in (".env.local", ".env.production.local"):
+                    aiops = (root / "apps/rti-aiops/packages/frontend" / filename).read_text()
+                    oncall = (root / "apps/rti-oncall/packages/frontend" / filename).read_text()
+                    self.assertEqual(aiops.count("VITE_AIOPS_SOURCES="), 1)
+                    self.assertIn(f"VITE_AIOPS_SOURCES={sources}", aiops)
+                    self.assertNotIn("VITE_AIOPS_SOURCES", oncall)
+
     def test_standalone_configuration_only_updates_the_selected_app(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Bell, CalendarClock, CircleAlert, Clock, Plus, RefreshCw, Timer, UserCheck, Users, Workflow, Zap } from 'lucide-react';
+import { Bell, CalendarClock, CircleAlert, Clock, Cloud, Database, Plus, RefreshCw, Timer, UserCheck, Users, Workflow, Zap } from 'lucide-react';
 import { CAPABILITIES, clock, computeAnalytics, duration, shiftAround, SUPPORT_LABEL, WHO_IS_ON_CALL_KQL, type Support } from '@oncall';
+import { SourcePanel } from '../components/SourcePanel';
 import { NewPageDialog } from '../components/dialogs';
 import { PageTable, PagingFlowSteps, PagingFlowStrip } from '../components/oncall';
 import { Card, CodeBlock, Command, CommandBar, Disclosure, Kpi, Person, SupportBadge, ViewHeader } from '../components/ui';
+import { sourcePanels } from '../lib/evidence';
 import { SUPPORT_ORDER } from '../lib/fabric';
 import { useData, useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
@@ -79,7 +81,8 @@ function FabricCapabilities() {
 
 export function Overview() {
   const { model, now } = useOnCall();
-  const { refresh, mode, bundle } = useData();
+  const { refresh, mode, bundle, error } = useData();
+  const panels = useMemo(() => bundle && sourcePanels(bundle), [bundle]);
   const [creating, setCreating] = useState(false);
   const stats = useMemo(() => computeAnalytics(model), [model]);
   const open = model.pages.filter((page) => page.status !== 'resolved');
@@ -106,11 +109,21 @@ export function Overview() {
         <Kpi icon={Clock} label="MTTR, 7 days" value={duration(stats.mttrMs)} hint={`${stats.pages} pages, ${stats.high} high urgency`} />
       </div>
 
-      {bundle && <Card title="Live workload inputs" subtitle={`Eventhouse · ${bundle.windowMinutes}-minute detail window · refreshed ${bundle.generatedAt}`}>
-        <p>OTELTraces: {bundle.totals.spans.toLocaleString()} spans. OTELLogs: {bundle.totals.logs.toLocaleString()} logs. OTELMetrics: {bundle.totals.metricPoints.toLocaleString()} metric points.</p>
-        <p className="muted small">Error rate, latency, request rate and no-data monitors use server-span history. Logs and scalar metrics provide supporting evidence on each page; they do not silently become new alert signals. Empty inputs and query failures are not healthy signals.</p>
+      {bundle && <Card title={mode === 'live' ? 'Live workload inputs' : 'Snapshot workload inputs'} subtitle={`Eventhouse · ${bundle.windowMinutes}-minute detail window · ${bundle.generatedAt}`}>
+        {error && <p role="status">Refresh failed. Showing the last available data.</p>}
+        <p>Loaded {bundle.totals.spans.toLocaleString()} spans, {bundle.totals.logs.toLocaleString()} logs and {bundle.totals.metricPoints.toLocaleString()} metric points.</p>
+        {panels && <p className="muted small">
+          {panels.mirror ? 'Matching requests count once, with OpenTelemetry preferred.' : 'OpenTelemetry only. The Azure Monitor mirror was not queried.'}
+          {' '}Totals include all returned server requests. Tables show up to two samples per input, with request summaries by service at the latest request time.
+        </p>}
+        <p className="muted small">Monitors use request history. Logs and metrics provide supporting evidence. Empty inputs and query failures are not healthy signals.</p>
         <p className="muted small">Profiles come from OnCallRoster. Team and schedule templates require configuration. Page timelines and actions remain simulations; only published Fabric alerts execute externally.</p>
       </Card>}
+
+      {panels && <div className={panels.mirror ? 'grid grid--split' : 'grid'}>
+        {panels.mirror && <SourcePanel title="Azure Monitor mirror" icon={Cloud} {...panels.mirror} />}
+        <SourcePanel title="OpenTelemetry Eventhouse" icon={Database} {...panels.otel} />
+      </div>}
 
       <Card title="Active alerts" icon={CircleAlert} subtitle="Triggered and acknowledged pages" actions={<a href={href(paths.pages())}>View all pages</a>} flush>
         <PageTable pages={open} caption="Active alerts" empty="No open alerts" />

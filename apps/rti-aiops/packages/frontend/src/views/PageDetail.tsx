@@ -45,16 +45,16 @@ function TelemetryEvidence({ page }: { page: Page }) {
   if (!bundle) return null;
   const evidence = pageEvidence(bundle, page);
   return (
-    <Card title="Workload evidence" subtitle={`OTELTraces, OTELLogs and OTELMetrics · loaded ${bundle.windowMinutes}-minute window`}>
+    <Card title="Workload evidence" subtitle={`${bundle.requestInputs?.AppRequests ? 'Azure Monitor mirror and OpenTelemetry' : 'OpenTelemetry'} · loaded ${bundle.windowMinutes}-minute window`}>
       <p className="muted small">Bounded samples around this alert, including five minutes before it fired. Logs also correlate across services by trace ID. Missing evidence is not a healthy signal; older alerts can fall outside this window.</p>
       <Disclosure summary={`Traces (${evidence.traces.length}, at most 5)`}>
         {evidence.traces.length ? <ul className="stack">{evidence.traces.map((trace) => (
-          <li key={trace.traceId}><strong>{trace.rootService}: {trace.rootName}</strong> · {trace.durationMs.toFixed(1)} ms · {trace.status}<br /><code>{trace.traceId}</code></li>
+          <li key={trace.traceId}><strong>{trace.rootService}: {trace.rootName}</strong> · {trace.source ?? 'OTELTraces'} · {trace.durationMs.toFixed(1)} ms · {trace.status}<br /><code>{trace.traceId}</code></li>
         ))}</ul> : <p className="muted">No matching traces in the loaded sample.</p>}
       </Disclosure>
       <Disclosure summary={`Logs (${evidence.logs.length}, at most 10)`}>
         {evidence.logs.length ? <ul className="stack">{evidence.logs.map((log) => (
-          <li key={log.id}><strong>{log.severity} · {log.service}</strong> · {log.ts}<p>{log.body}</p><code>{log.traceId || 'No trace ID'}</code></li>
+          <li key={log.id}><strong>{log.severity} · {log.service}</strong> · {log.source ?? 'OTELLogs'} · {log.ts}<p>{log.body}</p><code>{log.traceId || 'No trace ID'}</code></li>
         ))}</ul> : <p className="muted">No matching logs in the loaded sample.</p>}
       </Disclosure>
       <Disclosure summary={`Metric series (${evidence.metrics.length})`}>

@@ -1,13 +1,5 @@
-import { buildSeed, evaluateMonitors, formatMonitorValue, type HistoryPoint } from '@rti-mock/oncall';
-import type { LogEntry, TraceSummary } from '@telemetry';
-
-type RequestBucket = HistoryPoint & { source: NonNullable<TraceSummary['source']> };
-type SampleLog = Pick<LogEntry, 'service' | 'severity' | 'body' | 'traceId'> & {
-  t: string;
-  source: NonNullable<LogEntry['source']>;
-};
-type Metric = { t: string; service: string; source: 'OTELMetrics'; name: string; value: number; unit: string };
-export type SampleRow = RequestBucket | SampleLog | Metric;
+import { buildSeed, evaluateMonitors, formatMonitorValue } from '@rti-mock/oncall';
+import type { SourceRow as SampleRow } from './evidence';
 
 const at = (time: string) => `2026-06-18T14:${time}Z`;
 export const traceId = '7ca190e2b2644eebb985516f880f1340';

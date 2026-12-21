@@ -2,12 +2,13 @@ import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Activity, ArrowRight, Bell, Bot, ChartNoAxesCombined, Clock3, Cloud, Database, FlaskConical,
-  GitFork, ListChecks, MessagesSquare, RotateCcw, Send, Sparkles, Workflow, Zap, type LucideIcon,
+  GitFork, ListChecks, MessagesSquare, RotateCcw, Send, Sparkles, Workflow, Zap,
 } from 'lucide-react';
-import { formatClock, formatPercent } from '../../../../telemetry/client/format.ts';
+import { formatClock } from '../../../../telemetry/client/format.ts';
+import { Reading, SourcePanel } from './components/SourcePanel';
 import { Button, Card } from './components/ui';
 import { SIGNAL_LABEL } from './lib/fabric';
-import { analyzeTelemetry, eventhouse, findLogs, mirror, sample, traceId, type Proposal, type SampleRow } from './lib/preview';
+import { analyzeTelemetry, eventhouse, findLogs, mirror, sample, traceId, type Proposal } from './lib/preview';
 import { href, navigate, useHash } from './lib/router';
 import './styles/preview.css';
 
@@ -18,42 +19,6 @@ const sections = [
 ];
 const shortTrace = traceId.slice(0, 8);
 const traceQuestion = `What happened on trace ${shortTrace}?`;
-
-function Reading({ row }: { row: SampleRow }) {
-  if ('requests' in row) return <>{row.errors} of {row.requests} failed <span className="detail">p95 {row.p95} ms</span></>;
-  if ('body' in row) return <><span className={`level ${row.severity}`}>{row.severity}</span> {row.body}</>;
-  return <>{row.name} <span className="detail">{row.value} {row.unit}</span></>;
-}
-
-function SourcePanel({ title, icon, rows }: { title: string; icon: LucideIcon; rows: SampleRow[] }) {
-  const buckets = rows.filter((row) => 'requests' in row);
-  const requests = buckets.reduce((total, row) => total + row.requests, 0);
-  const errors = buckets.reduce((total, row) => total + row.errors, 0);
-  return (
-    <Card title={title} icon={icon} actions={<span className="muted">{rows.length} rows</span>} flush>
-      <dl className="stats">
-        <div><dt>Requests</dt><dd>{requests.toLocaleString()}</dd></div>
-        <div><dt>Failed</dt><dd>{errors}</dd></div>
-        <div><dt>Error rate</dt><dd>{formatPercent(errors / requests, 1)}</dd></div>
-      </dl>
-      <div className="table-wrap" tabIndex={0} role="region" aria-label={`${title} sample data`}>
-        <table aria-label={title}>
-          <thead><tr><th scope="col">UTC</th><th scope="col">Table</th><th scope="col">Service</th><th scope="col">Signal</th></tr></thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={`${row.source}-${row.t}`}>
-                <td><time dateTime={row.t}>{formatClock(row.t, false)}</time></td>
-                <td><code>{row.source}</code></td>
-                <td>{row.service}</td>
-                <td><Reading row={row} /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </Card>
-  );
-}
 
 function Condition({ proposal }: { proposal: Proposal }) {
   return <>{SIGNAL_LABEL[proposal.signal]} at or above {proposal.threshold} over {proposal.windowMinutes} min</>;

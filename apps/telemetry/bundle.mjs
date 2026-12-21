@@ -105,6 +105,26 @@ function summarizeServices(spans, logs) {
   return byService;
 }
 
+// Use every returned server span, including requests without a trace ID or a root span.
+function requestInputs(services, combined) {
+  const inputs = combined ? { OTELTraces: [], AppRequests: [] } : { OTELTraces: [] };
+  for (const [source, rows] of Object.entries(inputs)) {
+    for (const { name, spans } of services.values()) {
+      const requests = combined ? spans.filter((span) => span.source === source) : spans;
+      if (!requests.length) continue;
+      rows.push({
+        t: iso(requests.reduce((latest, span) => Math.max(latest, span.startMs), -Infinity)),
+        service: name,
+        requests: requests.length,
+        errors: requests.filter((span) => span.status === 'error').length,
+        p95: round(percentile(requests.map((span) => span.durationMs).sort((a, b) => a - b), 95)),
+      });
+    }
+    rows.sort((a, b) => b.t.localeCompare(a.t) || a.service.localeCompare(b.service));
+  }
+  return inputs;
+}
+
 function operationsFor(spans) {
   const groups = new Map();
   for (const span of spans) {
@@ -285,6 +305,7 @@ export function buildBundle({ spans: spanRows, logs: logRows, metrics: metricRow
   const observedMinutes = Number.isFinite(first) ? Math.min(windowMinutes, Math.max((last - first) / 60_000, 1)) : windowMinutes;
 
   const grouped = summarizeServices(spans, allLogs);
+  const inputs = requestInputs(grouped, combined);
   const edges = buildEdges(spans);
   const services = [...grouped.values()].map((item) => {
     const own = combined || item.spans.length ? item.spans : item.all;
@@ -385,6 +406,7 @@ export function buildBundle({ spans: spanRows, logs: logRows, metrics: metricRow
       lastSeen: Number.isFinite(last) ? iso(last) : generatedAt,
     },
     services,
+    requestInputs: inputs,
     servicePoints,
     edges,
     logs,

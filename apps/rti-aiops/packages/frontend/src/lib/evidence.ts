@@ -1,5 +1,46 @@
 import type { Page } from '@oncall';
-import type { TelemetryBundle } from '@telemetry';
+import type { LogEntry, RequestInput, RequestSource, TelemetryBundle } from '@telemetry';
+
+type LogSource = NonNullable<LogEntry['source']>;
+type SourceLog = Pick<LogEntry, 'service' | 'severity' | 'body' | 'traceId'> & { t: string; source: LogSource };
+type SourceMetric = { t: string; service: string; source: 'OTELMetrics'; name: string; value: number; unit: string };
+export type SourceRow = (RequestInput & { source: RequestSource }) | SourceLog | SourceMetric;
+
+export function requestTotals(requests: RequestInput[]) {
+  return requests.reduce((total, row) => ({
+    requests: total.requests + row.requests, errors: total.errors + row.errors,
+  }), { requests: 0, errors: 0 });
+}
+
+export function sourcePanels(bundle: TelemetryBundle) {
+  const inputs = bundle.requestInputs;
+  if (bundle.source !== 'live' || !inputs) return null;
+
+  function panel(source: RequestSource, requests: RequestInput[], logSources: LogSource[]) {
+    const rows: SourceRow[] = requests.slice(0, 2).map((row) => ({ ...row, source }));
+    const missing: SourceRow['source'][] = requests.length ? [] : [source];
+    for (const table of logSources) {
+      const logs = bundle.logs.filter((log) => (log.source ?? 'OTELLogs') === table).slice(0, 2);
+      if (!logs.length) missing.push(table);
+      for (const log of logs) rows.push({ ...log, t: log.ts, source: table });
+    }
+    if (source === 'OTELTraces') {
+      const latest = bundle.metrics.flatMap(({ name, unit, points }) => {
+        const point = points.at(-1);
+        return point ? [{ ...point, name, unit }] : [];
+      }).sort((a, b) => b.t.localeCompare(a.t)).slice(0, 2);
+      if (!latest.length) missing.push('OTELMetrics');
+      for (const point of latest) rows.push({ ...point, source: 'OTELMetrics' });
+    }
+    rows.sort((a, b) => Date.parse(b.t) - Date.parse(a.t));
+    return { rows, missing, totals: requestTotals(requests) };
+  }
+
+  return {
+    mirror: inputs.AppRequests ? panel('AppRequests', inputs.AppRequests, ['AppTraces', 'ContainerLogV2']) : null,
+    otel: panel('OTELTraces', inputs.OTELTraces, ['OTELLogs']),
+  };
+}
 
 /** Evidence is bounded by the loaded window, not the seven-day monitor history. */
 export function pageEvidence(bundle: TelemetryBundle, page: Page) {

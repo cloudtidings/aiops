@@ -172,7 +172,7 @@ class SetupTests(unittest.TestCase):
             for name, kind in (("az", "az"), ("fake-python", "python"),
                                ("python3.15", "python3.15"), ("python3", "python3"),
                                ("helm", "helm"), ("kubectl", "kubectl"), ("kubelogin", "kubelogin"),
-                               ("node", "node")):
+                               ("node", "node"), ("npm", "npm"), ("npx", "npx")):
                 path = folder / name
                 path.write_text(f'#!/usr/bin/env bash\nexec "{bash_path(sys.executable)}" "{bash_path(runner)}" {kind} "$@"\n')
                 path.chmod(0o755)
@@ -194,6 +194,14 @@ class SetupTests(unittest.TestCase):
                          "ENABLE_OPS_AGENT", "ENABLE_SRE_GRANTS", "UPDATE_SCHEMA", "RUN_DEMO"):
                 env[flag] = "false"
             env.update(overrides)
+            if env["ENABLE_APPS"] == "true":
+                # App deployment requires the default output folder. Keep the entire fake run isolated.
+                script = folder / "setup.sh"
+                shutil.copyfile(ROOT / "setup.sh", script)
+                for app in ("rti-aiops", "rti-oncall"):
+                    (folder / "apps" / app).mkdir(parents=True)
+                env["SETUP_SCRIPT"] = bash_path(script)
+                env.pop("OUTPUT_DIR")
             result = subprocess.run(
                 [BASH, "-c", 'export PATH="$FAKE_BIN:$PATH"; exec bash "$SETUP_SCRIPT" "$1"', "test", mode],
                 env=env, capture_output=True, text=True, timeout=120,
@@ -355,6 +363,28 @@ class SetupTests(unittest.TestCase):
         self.assertLess(registration, preflight)
         self.assertIn("monitoring", commands[preflight])
         self.assertFalse(any("--install-kql" in cmd for cmd in commands))
+
+    def test_apps_install_combined_inputs_before_publishing_only_when_mirroring(self):
+        for enabled, sources in (("true", "combined"), ("false", "otel")):
+            with self.subTest(sources=sources):
+                result, commands = self.run_setup(
+                    ENABLE_APPS="true", ONCALL_ACCESS_CONFIRMED="true", ENABLE_AZMON_CATALOG=enabled,
+                    LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
+                    AZURE_DEPLOYMENT_APP_ID=CLIENT, FABRIC_SP_PROFILE="isolated-profile",
+                    AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                configure = next(cmd for cmd in commands if "scripts/configure-mock-live.py" in cmd)
+                self.assertEqual(configure[configure.index("--aiops-sources") + 1], sources)
+                checks = [cmd[cmd.index("--preflight") + 1:] for cmd in commands if "--preflight" in cmd]
+                if enabled == "true":
+                    self.assertEqual(checks, [["apps"], ["monitoring"]])
+                    install = next(i for i, cmd in enumerate(commands) if "--install-kql" in cmd)
+                    publish = next(i for i, cmd in enumerate(commands) if cmd[0] == "npx")
+                    self.assertLess(install, publish)
+                else:
+                    self.assertEqual(checks, [["apps"]])
+                    self.assertFalse(any("--install-kql" in cmd for cmd in commands))
 
     def test_catalog_without_connection_stage_still_requires_an_id_before_cloud_calls(self):
         result, commands = self.run_setup(

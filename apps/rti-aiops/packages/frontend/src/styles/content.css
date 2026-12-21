@@ -286,6 +286,31 @@
   white-space: nowrap;
 }
 
+.source-panel .stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding-bottom: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.source-panel .stats div { padding-inline: 16px; }
+.source-panel .stats div + div { border-left: 1px solid var(--border); }
+.source-panel dt, .source-panel .detail { color: var(--text-2); font-size: 12px; }
+.source-panel dd { font-size: 20px; line-height: 28px; font-weight: 600; }
+.source-panel td { overflow-wrap: anywhere; }
+.source-panel time, .source-panel code { white-space: nowrap; }
+.source-panel .detail { display: block; }
+.source-panel .level { font-weight: 600; }
+.source-panel .WARN { color: var(--warning); }
+.source-panel .ERROR, .source-panel .FATAL { color: var(--danger); }
+
+.source-panel .reading {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
 .row-link {
   cursor: pointer;
 }
