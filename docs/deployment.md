@@ -410,10 +410,10 @@ access is verified:
 | `ENABLE_AZMON_CONNECTION` | Supply `AZMON_CONNECTION_ID` to pin a connection or `AZMON_CONNECTION_NAME` to find or create one. SP mode uses `FABRIC_SP_PROFILE` and `KEY_VAULT_READER_PROFILE`, grants the reader connection **Owner**, and needs vault and secret names for creation. Workspace Identity needs none of these profiles or secrets. |
 | `ENABLE_AZMON_CATALOG` | Mirrors **all current and future tables** at the root scope and registers materialized tables in the [existing Eventhouse](#use-the-existing-eventhouse) on each run. Set `AZMON_CATALOG_NAME` and, for SP mode only, `FABRIC_SP_PROFILE`. Without the connection stage, also supply `AZMON_CONNECTION_ID` and `LOG_ANALYTICS_WORKSPACE_ID` (customer GUID). |
 | `ENABLE_MONITORING` | Installs monitoring KQL and reconciles **stopped** rules. Requires Node.js 24+ and approved `AIOPS_EMAIL` and `AIOPS_TEAMS` recipients. Delivery canary and enabling notifications remain separate approvals. |
-| `ENABLE_SRE_AGENT` | Provisions and verifies the Azure SRE Agent in the monitoring group. Requires `SRE_REVIEWED_SHA256` from the existing provisioner's plan and `SRE_APPROVED_REGION`; the SRE portal gates remain separate. |
+| `ENABLE_SRE_AGENT` | Provisions and verifies the Azure SRE Agent in the monitoring group. Interactive setup retrieves the plan digest and region for [your approval](#sre-agent-approval-and-identity). The SRE portal gates remain separate. |
 | `ENABLE_DATA_AGENT`, `ENABLE_OPS_AGENT` | Install prerequisite monitoring/SRE KQL and deploy the requested Fabric agents. Require Node.js 24+ and the monitoring tables above. Operations Agent defaults to `true` and stays [stopped pending portal review](sre-agent.md#6-operations-agent). |
 | `OPS_AGENT_PROFILE` | Azure CLI directory for the Operations Agent user, not a username. Leave blank to use the current user. Required when the deployment login is a service principal and `ENABLE_OPS_AGENT=true`. |
-| `ENABLE_SRE_GRANTS` | Installs prerequisite KQL and applies explicit ledger/reader grants. Requires `SRE_LEDGER_CLIENT_ID` and `SRE_AGENT_IDENTITY_CLIENT_ID`. |
+| `ENABLE_SRE_GRANTS` | Installs prerequisite KQL and grants ledger writer and agent reader access. Supply the [ledger app's client ID](sre-agent.md#register-the-sre-ledger-writer) in `SRE_LEDGER_CLIENT_ID`. Setup discovers `SRE_AGENT_IDENTITY_CLIENT_ID` when provisioning the agent. |
 
 All Azure Monitor stages require `AZURE_DEPLOYMENT_APP_ID`,
 `LOG_ANALYTICS_RESOURCE_GROUP` and `LOG_ANALYTICS_WORKSPACE`. The connection
@@ -421,6 +421,28 @@ stage checks any supplied `LOG_ANALYTICS_WORKSPACE_ID` against the source and
 passes both verified IDs to the catalog in the same run. They are saved in
 `$OUTPUT_DIR/azmon-connection.local.json`. To reuse the connection on a later
 run, set `AZMON_CONNECTION_ID` to its `connectionId` before retrying.
+
+#### SRE Agent approval and identity
+
+With `ENABLE_SRE_AGENT=true`, `bash setup.sh --interactive` shows the offline
+plan for the selected subscription, monitoring group, region and agent name.
+Review the roles, [data residency, model and cost](sre-agent.md#order-of-operations-and-the-region-gate).
+Approving this plan supplies its digest and region for this run only. The final
+deployment confirmation is separate. Declining either stops before cloud calls.
+
+For `--apply`, set `AZURE_SUBSCRIPTION_ID` and run `bash setup.sh --plan`
+with the same deployment settings. After review, export the displayed
+`SRE_REVIEWED_SHA256` and `SRE_APPROVED_REGION`. Missing or mismatched values
+stop setup before cloud calls. Regenerate and review the plan after changes.
+`--check-permissions` does not require approval.
+
+After provisioning, setup verifies the agent's attached managed identity and
+prints its **client ID** as `SRE_AGENT_IDENTITY_CLIENT_ID`. Leave it unset
+for automatic discovery. With `ENABLE_SRE_GRANTS=true`, setup uses this ID for
+database Viewer and stops before grants if a supplied ID differs. If provisioning
+is disabled, supply the existing agent identity's client ID yourself.
+
+#### AKS provisioning
 
 For AKS provisioning, `AKS_ENVIRONMENT` defaults to `demo`, `AKS_PROJECT` to
 `observability`, and `AKS_ADMIN_PRINCIPAL_TYPE` to `User`.

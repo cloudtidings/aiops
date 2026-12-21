@@ -274,7 +274,7 @@ created with `actionConfiguration.mode` **Review** and `accessLevel` **Low**.
 
 ```powershell
 $sub = '<subscription-id>'   # from your own session; not committed
-python scripts\provision-sre-agent.py --out "$env:TEMP\sre-aiops"                  # offline plan, digest, template files
+python scripts\provision-sre-agent.py --subscription-id $sub --out "$env:TEMP\sre-aiops"  # offline plan and digest
 python scripts\provision-sre-agent.py --subscription-id $sub --stage what-if --live  # read-only ARM what-if
 python scripts\provision-sre-agent.py --subscription-id $sub --stage apply --apply `
   --reviewed-sha256 <digest-from-plan-with-this-subscription> --approve-region australiaeast
@@ -334,10 +334,41 @@ and never creates a credential. In order:
    action (`az provider operation show --namespace Microsoft.App`), then create
    the custom role. Pass `--threads-write-kind dataAction` if it is a data
    action.
-3. Register two Entra applications: the **trigger caller** and the **ledger
-   writer**. Create each client secret yourself. Assign the caller the custom
+3. Register two Entra applications: the **trigger caller** and the [ledger
+   writer](#register-the-sre-ledger-writer). Create each client secret yourself. Assign the caller the custom
    role and `SRE Agent Reader` on the agent. Verify that role name exists in your
    tenant first. Do not assign `SRE Agent User`.
+
+#### Register the SRE ledger writer
+
+Register this app **before** running [the installer](deployment.md#sre-agent-approval-and-identity)
+with `ENABLE_SRE_GRANTS=true`. Use a dedicated app, not `AZURE_DEPLOYMENT_APP_ID`,
+the trigger caller or the agent's read-only managed identity. The Rayfin function
+uses the ledger app's credentials at runtime.
+
+1. In the [Microsoft Entra admin center](https://entra.microsoft.com), select
+   the Fabric tenant. Go to **Entra ID > App registrations > New registration**.
+2. Name it `SRE_LEDGER` (example), choose **Single tenant**, leave **Redirect URI**
+   blank and select **Register**.
+3. On **Overview**, confirm the **Directory (tenant) ID** matches `AZURE_TENANT_ID`.
+   Copy the **Application (client) ID**, not the Object ID. Paste it at the
+   installer prompt or set it in the Bash session:
+
+   ```bash
+   export SRE_LEDGER_CLIENT_ID='<ledger application client ID>'
+   ```
+
+4. Have the Fabric administrator confirm the ledger service principal is allowed
+   by the tenant's [service principal settings](https://learn.microsoft.com/fabric/admin/service-admin-portal-developer#service-principals-can-call-fabric-public-apis).
+   Setup grants database **Viewer** and **Table Ingestor** on `SreAgentInvestigations`
+   only. Do not grant Azure Contributor, SRE Agent roles or Microsoft Graph
+   application permissions to the ledger app.
+5. The installer needs **no ledger secret**. After deploying `rti-aiops-app`,
+   select **Certificates & secrets > Client secrets > New client secret** on
+   the ledger registration. Choose a short expiry and select **Add**. Enter the
+   **Value**, not the secret ID, directly into the [Rayfin masked prompt](#4-rayfin-app-and-secrets)
+   for `SRE_LEDGER_CLIENT_SECRET`. Set `SRE_LEDGER_CLIENT_ID` and `SRE_TENANT_ID`
+   in Rayfin too. Never put the secret in a command line or repository file.
 
 ### 2. Eventhouse schema and grants (database admin)
 
