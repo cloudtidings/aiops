@@ -67,8 +67,10 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
   or defer a missing identity to the selected Azure Monitor Workspace Identity
   stage. Reject conflicting explicit object IDs. Recheck the selected
   workspace before assigning Data Receiver on the hub.
-- When any Azure Monitor stage is selected, ask for `ServicePrincipal`
-  (backwards-compatible default) or `WorkspaceIdentity`. For the latter use
+- Distinguish a forbidden workspace role listing from a duplicate assignment
+  or mismatched principal type. Never choose a different administrator.
+- When any Azure Monitor stage is selected, offer `ServicePrincipal`
+  or `WorkspaceIdentity` (default). For the latter use
   the signed-in user for Fabric management and the target workspace identity
   for the same-tenant source. Check connector support, reuse or provision
   the workspace identity, verify source access and use only matching
@@ -115,6 +117,8 @@ subscription. Check live limits, available IPs and permissions before applying.
 - [Get Workspace](https://learn.microsoft.com/rest/api/fabric/core/workspaces/get-workspace)
   returns `workspaceIdentity.servicePrincipalId` for Azure RBAC, separately
   from the workspace UUID and identity application ID.
+- [List Workspace Role Assignments](https://learn.microsoft.com/rest/api/fabric/core/workspaces/list-workspace-role-assignments)
+  requires Member or Admin and returns each principal's ID and type.
 
 ## 7. Execution checklist
 
@@ -126,6 +130,8 @@ subscription. Check live limits, available IPs and permissions before applying.
 - [x] Implement and verify both Azure Monitor authentication paths.
 - [x] Implement the optional deployment and document its inputs.
 - [x] Check private networking, secret handling and least-privilege access.
+- [x] Check tenant-scoped Entra calls and verify demo group access.
+- [x] Discover the Event Hubs receiver and distinguish workspace role conflicts.
 - [x] Run offline checks.
 
 ## 8. Validation proof

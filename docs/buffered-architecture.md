@@ -22,7 +22,8 @@ end to end.
 | Collector directly exporting to Eventhouse; typed `OTEL*` tables; minute materialized views; Grafana | Implemented in the primary sample, with offline validation. Cloud acceptance remains a deployment step. |
 | Event Hubs Standard namespace, hub, consumer group and managed identity role assignments | Provided by [`infra/optional/event-hubs.bicep`](../infra/optional/event-hubs.bicep) and the opt-in [Terraform module](../infra/terraform/modules/event_hubs/). Not deployed by `infra/main.bicep`. |
 | Collector Kafka exporter sending OTLP JSON with managed identity | Design target. No Kafka exporter configuration is supplied or activated. |
-| Fabric workspace identity, Event Hubs connection and Eventstream | Design target requiring separate Fabric setup. Not created by the primary bootstrap or either broker IaC option. |
+| Fabric workspace identity | [Full setup](deployment.md#event-hubs-receiver) discovers it and can provision it through the Azure Monitor identity stage. Standalone broker templates require an existing identity. |
+| Event Hubs connection and Eventstream | Require separate Fabric setup. Neither the installer nor the broker templates create them. |
 | `CollectorRaw` bronze table and transactional update policies | Design target. No table, parsing functions or policies for this profile are supplied. |
 | Replay-safe deduplication and metric exemplars | Design target. The primary sample does not implement these capabilities. |
 | Native Fabric Real-Time Dashboards | Implemented as optional definitions in [`fabric/dashboards/`](../fabric/dashboards/), deployed by [`scripts/deploy-fabric-dashboard.py`](../scripts/deploy-fabric-dashboard.py). They read the direct-profile tables; no buffered-profile tiles are defined. |
@@ -151,11 +152,11 @@ See [Event Hubs data roles and scope](https://learn.microsoft.com/en-us/azure/ev
 For Terraform, use the [optional broker inputs](terraform-deployment.md#optional-event-hubs-foundation)
 in the main root. The following commands describe the standalone Bicep option.
 
-First complete the identity foundation from the
-[primary deployment guide](deployment.md). In Fabric **Workspace settings >
-Workspace identity**, create or enable the intended workspace identity and obtain
-its principal object ID. The primary bootstrap does not create it. Use a
-dedicated workspace and verify that the identity belongs to the intended tenant.
+If you already deployed the broker with `ENABLE_EVENT_HUBS=true`, skip these
+standalone steps. Otherwise complete the identity foundation from the
+[primary deployment guide](deployment.md). Use a dedicated workspace in the
+intended tenant. Create its identity if missing and obtain the service principal
+object ID, not the application ID.
 
 Create `infra/optional/event-hubs.local.bicepparam` with:
 

@@ -131,8 +131,11 @@ deployment creates or reuses the Fabric workspace and verifies Contributor acces
 (an Entra user or group object ID). For a new workspace with `--apply`, use
 the [baseline-only settings](docs/deployment.md#main-deployment-script):
 the unattended defaults include AKS, demo execution, and integrations that require
-existing Fabric tables and permissions. The synthetic job and optional AKS
-cluster use a separate demo resource group. See the
+existing Fabric tables and permissions. Setup creates or reuses a separate
+demo resource group for the synthetic job and optional AKS cluster and verifies
+Azure Contributor or Owner access there for the deployment app. The optional
+[Event Hubs receiver](docs/deployment.md#event-hubs-receiver) uses the Fabric
+workspace identity, discovered automatically. See the
 [script configuration](docs/deployment.md#main-deployment-script) for variables,
 permissions, and costs. The individual IaC templates still keep billable
 switches off by default. Use one IaC owner per Azure resource.

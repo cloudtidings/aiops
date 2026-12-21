@@ -105,8 +105,8 @@ The job and AKS Python containers default to `python:3.15.3-slim`. Set
 **No service principal (SP) login is needed by default.** With
 `WorkspaceIdentity`, a signed-in user runs setup and the Fabric workspace
 identity reads Log Analytics. `AZURE_DEPLOYMENT_APP_ID` is still required for
-the independent workspace Contributor grant; it identifies the app but does
-not authenticate it.
+the deployment app's separate Contributor grants on the Fabric workspace and
+the Azure demo resource group. It identifies the app but does not authenticate it.
 
 Only the Azure Monitor connection and catalog stages in `ServicePrincipal`
 mode require `FABRIC_SP_PROFILE`. It points to the Azure CLI directory signed
@@ -226,6 +226,10 @@ such as tenant policies, conditional grants, private reachability and rights on
 not-yet-created resources. Passing is not proof that writes will succeed.
 The same checks run before writes in `--apply` and after interactive confirmation.
 
+Entra directory lookups use the active Azure CLI tenant. If preflight reports
+an active tenant mismatch, select the subscription in the deployment profile
+with `az account set --subscription "$AZURE_SUBSCRIPTION_ID"` and retry.
+
 After preflight, **every deployment** creates
 `WORKSPACE_NAME` on `FABRIC_CAPACITY_ID` if missing, or reuses the matching
 workspace. Set `WORKSPACE_ID` only to pin an existing workspace. An ID, name
@@ -239,6 +243,12 @@ Both workspace grants are required, even with Azure Monitor disabled:
 | --- | --- |
 | `AZURE_DEPLOYMENT_APP_ID` | **Contributor** for the existing deployment service principal. Setup resolves the application **client ID** to its service principal **object ID** in the selected tenant. It does not create an app or service principal. |
 | `FABRIC_ADMIN_PRINCIPAL_ID` | **Admin** for this explicit Entra **object ID**. `FABRIC_ADMIN_PRINCIPAL_TYPE` defaults to `User`; set `Group` for a security group. This does not assign a tenant administrator role or infer an admin from the CLI login. |
+
+Do not use the Fabric workspace identity as the administrator. If preflight
+reports a type mismatch, verify the intended administrator's object ID and set
+`FABRIC_ADMIN_PRINCIPAL_TYPE=User` or `Group` to match. If Fabric returns
+multiple assignments for the same principal, review **Manage access** in the
+selected workspace. Neither case means the caller needs a higher role.
 
 Setup adds missing grants, upgrades lower roles and preserves an existing
 service principal **Member** or **Admin** role. It verifies both assignments
@@ -258,6 +268,14 @@ Before deploying Bicep, setup checks `RESOURCE_GROUP` and
 `DEMO_RESOURCE_GROUP` in the selected subscription. It creates only missing
 groups in `LOCATION` and reuses existing groups without updating them. A failed
 or inconclusive lookup stops the deployment. `--plan` makes no Azure calls.
+
+`--check-permissions` reports planned group creation and grants without making
+changes. On apply, [demo access setup](../scripts/setup-demo-access.py) checks
+the deployment service principal's direct and inherited Azure **Contributor**
+or **Owner** access. If neither is present, it grants and verifies **Contributor**
+on `DEMO_RESOURCE_GROUP` only. It stops on unverified or conditional access
+rather than overriding a restriction. It does not grant subscription access,
+role assignment rights or AKS administrator access.
 
 The monitoring resource group contains Grafana, the collector managed identity,
 Container Apps environment, collector, and platform Log Analytics workspace.
@@ -279,6 +297,30 @@ hard-coding them. Results and optional AKS state are in the ignored `output/`
 directory; `OUTPUT_DIR` can override it except when deploying the apps.
 Protect and retain that directory. The setup script no longer needs Terraform
 or a Terraform backend, including for AKS provisioning.
+
+#### Event Hubs receiver
+
+For full setup, leave `FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID` **unset**.
+Setup discovers the Fabric workspace identity's Entra service principal
+**object ID** ([`workspaceIdentity.servicePrincipalId`](https://learn.microsoft.com/rest/api/fabric/core/workspaces/get-workspace)).
+This is not the workspace UUID, the identity's application/client ID, the
+deployment app ID or the administrator ID.
+
+If the identity is missing, preflight reports a plan to provision it only with
+`AZMON_AUTH_MODE=WorkspaceIdentity` and `ENABLE_AZMON_IDENTITY=true` (the
+defaults). Otherwise, Event Hubs needs an existing workspace identity.
+Setup checks the selected workspace again immediately before assigning
+**Azure Event Hubs Data Receiver** on the hub.
+
+Set `FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID` only to require a specific existing
+identity. A mismatch blocks setup. Verify `WORKSPACE_NAME`, `WORKSPACE_ID`
+(if set) and `FABRIC_CAPACITY_ID` before correcting the value or returning to
+automatic discovery in the same Bash session:
+
+```bash
+unset FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID
+bash setup.sh --check-permissions
+```
 
 ### Optional private Key Vault
 
@@ -348,7 +390,7 @@ access is verified:
 | `ENABLE_AKS` | Provisions the demo cluster through the [Bicep template](../infra/optional/aks-demo.bicep), then installs the chart. Requires Helm, kubectl, kubelogin, and `AKS_ADMIN_PRINCIPAL_ID`; Terraform is not required. |
 | `PROVISION_AKS` | Defaults to `true` when AKS is enabled. Set `false` to reuse `AKS_CLUSTER` in the demo group with an existing `AKS_HELM_VALUES` file and an already configured collector federated credential. |
 | `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
-| `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. `FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID` must be the object ID of the existing workspace identity, verified at bootstrap. It does **not** implement Eventstream/Kafka ingestion or projections. |
+| `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. The [receiver identity](#event-hubs-receiver) is discovered automatically. This does **not** implement Eventstream/Kafka ingestion or projections. |
 | `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Deploys both apps, configures live access, then redeploys. With the catalog enabled, installs monitoring KQL before publishing RTI AIOps in `combined` mode, even when `ENABLE_MONITORING=false`. Otherwise explicitly selects `otel`. See [the app guide](mock-apps.md). |
 | `AZMON_AUTH_MODE` | `WorkspaceIdentity` (default) or `ServicePrincipal`. Controls every enabled Azure Monitor stage, not the two independent Fabric bootstrap grants. |
 | `ENABLE_AZMON_IDENTITY` | Grants and verifies the connection role on the selected Log Analytics workspace for the deployment SP or the Fabric workspace identity. Provisions the latter if missing. Does not create credentials. |
@@ -417,9 +459,11 @@ end-to-end acceptance have not been executed for this repository.
 - Permission to check both resource groups and deploy resources in them. If
   either group is missing, the main script also requires
   `Microsoft.Resources/subscriptions/resourceGroups/write` at subscription scope.
-  Grafana, AKS and Event Hubs role assignments require
+  The demo group Contributor grant (if missing), Grafana, AKS and Event Hubs role assignments require
   `Microsoft.Authorization/roleAssignments/write` at their respective scopes;
-  Contributor alone is insufficient. The Azure Monitor identity stage also
+  Contributor alone is insufficient. For a new group, the caller must inherit
+  the necessary permissions, or an administrator can pre-create the group
+  and grant access there. The Azure Monitor identity stage also
   needs permission to manage the custom role definition at the source group
   and assign it at the Log Analytics workspace. A subscription administrator may need
   to register the required providers: `Microsoft.ManagedIdentity`,
@@ -429,7 +473,9 @@ end-to-end acceptance have not been executed for this repository.
   bootstrap identity needs Contributor or Admin permission on that capacity. The
   newly created dedicated workspace gives its creator administrative access.
 - For the main script, permission to read the deployment service principal in
-  Entra and workspace **Admin** access on an existing workspace to
+  Entra and **Member** or **Admin** on an existing workspace to
+  [list workspace roles](https://learn.microsoft.com/rest/api/fabric/core/workspaces/list-workspace-role-assignments).
+  Workspace **Admin** is required to provision a missing workspace identity,
   [add an Admin](https://learn.microsoft.com/en-us/rest/api/fabric/core/workspaces/add-workspace-role-assignment)
   or [upgrade a role](https://learn.microsoft.com/en-us/rest/api/fabric/core/workspaces/update-workspace-role-assignment).
   The main Azure CLI login must have these rights even when it is the
