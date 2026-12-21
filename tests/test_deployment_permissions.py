@@ -272,6 +272,45 @@ class PermissionTests(unittest.TestCase):
         code, text = self.run_check()
         self.assertEqual(code, 0, text)
 
+    def test_event_hubs_can_wait_for_workspace_identity_on_existing_and_new_workspaces(self):
+        self.caller_type = "user"
+        self.permissions = [{"actions": ["*"]}]
+        options = dict(ENABLE_EVENT_HUBS="true", ENABLE_AZMON_IDENTITY="true",
+                       LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
+        self.pages["/workspaces?roles=Admin"] = [WS]
+        self.pages["/capacities"] = [{"id": CAPACITY, "state": "Active"}]
+        for workspaces in ([WS], []):
+            self.pages["/workspaces"] = workspaces
+            code, text = self.run_check(**options)
+            self.assertEqual(code, 0, text)
+            self.assertIn("PLAN: Event Hubs", text)
+            self.assertIn("will be provisioned", text)
+
+    def test_event_hubs_requires_an_existing_identity_when_provisioning_is_off(self):
+        self.permissions = [{"actions": ["*"]}]
+        code, text = self.run_check(ENABLE_EVENT_HUBS="true")
+        self.assertEqual(code, 1, text)
+        self.assertIn("ENABLE_AZMON_IDENTITY", text)
+        self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
+        code, text = self.run_check(ENABLE_EVENT_HUBS="true")
+        self.assertEqual(code, 0, text)
+        self.assertIn(IDENTITY, text)
+
+    def test_explicit_event_hubs_receiver_is_never_silently_replaced(self):
+        self.permissions = [{"actions": ["*"]}]
+        options = dict(ENABLE_EVENT_HUBS="true", FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID=APP)
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1, text)
+        self.assertIn("no workspace identity", text)
+        self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1, text)
+        self.assertIn("FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID", text)
+        self.assertIn(IDENTITY, text)
+        options["FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID"] = IDENTITY
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 0, text)
+
     def test_new_workspace_requires_active_accessible_capacity_without_assuming_tenant_policy(self):
         self.pages["/workspaces"] = []
         self.pages["/capacities"] = [{"id": CAPACITY, "state": "Inactive"}]

@@ -20,6 +20,7 @@ CLIENT = "00000000-0000-0000-0000-000000000001"
 TENANT = "00000000-0000-0000-0000-000000000002"
 DEPLOYMENT_APP = "00000000-0000-0000-0000-000000000008"
 FABRIC_ADMIN = "00000000-0000-0000-0000-000000000009"
+RECEIVER = "00000000-0000-0000-0000-00000000000a"
 TARGET = {"databaseName": "DB-Observability", "queryServiceUri": "https://example.kusto.fabric.microsoft.com"}
 
 
@@ -166,6 +167,9 @@ elif kind in ("python", "python3.15", "python3"):
                   "databaseName": os.environ["KUSTO_DATABASE"]}
         if "--workspace-id" in args:
             target["workspaceId"] = args[args.index("--workspace-id") + 1]
+        if "--event-hubs-receiver" in args:
+            print(os.environ.get("FAKE_RECEIVER", "00000000-0000-0000-0000-00000000000a"))
+            sys.exit(0)
         if "--workspace-only" in args:
             if os.environ.get("FAIL_WORKSPACE_ACCESS"):
                 sys.exit("Fabric did not confirm workspace Admin")
@@ -540,19 +544,20 @@ class SetupTests(unittest.TestCase):
 
     def test_aks_provisions_only_demo_group_and_reuses_monitoring_identity(self):
         result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT, ENABLE_RUM="true",
-                                          ENABLE_EVENT_HUBS="true", FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID=TENANT,
+                                          ENABLE_EVENT_HUBS="true", FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID=RECEIVER,
                                           WORKSPACE_NAME="Custom Workspace")
         self.assertEqual(result.returncode, 0, result.stderr)
         plan = next(cmd for cmd in commands if cmd[:4] == ["az", "deployment", "group", "what-if"])
         self.assertIn("--no-pretty-print", plan)
-        bootstrap, rum = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("bootstrap-fabric.py")
-                          and "--workspace-only" not in cmd]
-        for cmd in (bootstrap, rum):
+        bootstrap, rum, receiver = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("bootstrap-fabric.py")
+                                    and "--workspace-only" not in cmd]
+        self.assertIn("--event-hubs-receiver", receiver)
+        for cmd in (bootstrap, rum, receiver):
             self.assertEqual(cmd[cmd.index("--workspace-name") + 1], "Custom Workspace")
             self.assertEqual(cmd[cmd.index("--workspace-id") + 1], "00000000-0000-0000-0000-000000000005")
-            self.assertEqual(cmd[cmd.index("--workspace-identity-principal-id") + 1], TENANT)
+            self.assertEqual(cmd[cmd.index("--workspace-identity-principal-id") + 1], RECEIVER)
         broker = next(cmd for cmd in commands if "infra/optional/event-hubs.bicep" in cmd)
-        self.assertIn(f"fabricWorkspaceIdentityPrincipalId={TENANT}", broker)
+        self.assertIn(f"fabricWorkspaceIdentityPrincipalId={RECEIVER}", broker)
         deployment = next(cmd for cmd in commands if cmd[:4] == ["az", "deployment", "group", "create"]
                           and "infra/optional/aks-demo.bicep" in cmd)
         self.assertEqual(deployment[deployment.index("--resource-group") + 1], "rg-observability-demo-apps")
@@ -563,6 +568,24 @@ class SetupTests(unittest.TestCase):
         helm = next(cmd for cmd in commands if cmd[0] == "helm")
         self.assertIn(f"workloadIdentity.clientId={CLIENT}", helm)
         self.assertIn("kusto.database=DB-Observability", helm)
+
+    def test_event_hubs_reads_the_receiver_after_identity_setup_and_never_uses_a_missing_id(self):
+        options = dict(ENABLE_EVENT_HUBS="true", ENABLE_AZMON_IDENTITY="true", ALREADY_REGISTERED="1",
+                       LOG_ANALYTICS_RESOURCE_GROUP="source-logs", LOG_ANALYTICS_WORKSPACE="logs")
+        result, commands = self.run_setup(**options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        provision = next(cmd for cmd in commands if "scripts/setup-azmon-deployment-identity.py" in cmd)
+        receiver = next(cmd for cmd in commands if "--event-hubs-receiver" in cmd)
+        self.assertEqual(provision[provision.index("--fabric-workspace-id") + 1],
+                         receiver[receiver.index("--workspace-id") + 1])
+        self.assertNotIn("--workspace-identity-principal-id", receiver)
+        broker = next(cmd for cmd in commands if "infra/optional/event-hubs.bicep" in cmd)
+        self.assertLess(commands.index(provision), commands.index(receiver))
+        self.assertLess(commands.index(receiver), commands.index(broker))
+        self.assertIn(f"fabricWorkspaceIdentityPrincipalId={RECEIVER}", broker)
+        result, commands = self.run_setup(FAKE_RECEIVER="", **options)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any("infra/optional/event-hubs.bicep" in cmd for cmd in commands))
 
     def test_aks_deletion_what_if_is_not_deployed(self):
         result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT,

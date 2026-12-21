@@ -1,6 +1,6 @@
 # Azure deployment plan: access, private Key Vault and mirror authentication
 
-> **Status:** Approved for offline demo access changes; not deployed
+> **Status:** Approved for offline demo access and Event Hubs receiver changes; not deployed
 
 Prepared: 2026-12-21
 
@@ -63,6 +63,10 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
   if missing, then ensure and verify Azure Contributor for the deployment
   service principal at that group only before deploying workloads. Reuse
   sufficient grants; leave AKS administrator permissions cluster-scoped.
+- Keep Event Hubs enabled for full setup. Discover the workspace identity
+  or defer a missing identity to the selected Azure Monitor Workspace Identity
+  stage. Reject conflicting explicit object IDs. Recheck the selected
+  workspace before assigning Data Receiver on the hub.
 - When any Azure Monitor stage is selected, ask for `ServicePrincipal`
   (backwards-compatible default) or `WorkspaceIdentity`. For the latter use
   the signed-in user for Fabric management and the target workspace identity
@@ -108,6 +112,9 @@ subscription. Check live limits, available IPs and permissions before applying.
   and [workspace identity provisioning](https://learn.microsoft.com/rest/api/fabric/core/workspaces/provision-identity)
   distinguish the source credential from the caller. Check the tenant's supported
   credential types before attempting a new workspace-identity connection.
+- [Get Workspace](https://learn.microsoft.com/rest/api/fabric/core/workspaces/get-workspace)
+  returns `workspaceIdentity.servicePrincipalId` for Azure RBAC, separately
+  from the workspace UUID and identity application ID.
 
 ## 7. Execution checklist
 

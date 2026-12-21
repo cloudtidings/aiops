@@ -64,7 +64,7 @@ class ExistingClient:
     def request(self, method, path, body=None):
         if path == "/workspaces/workspace":
             return 200, {}, {"id": "workspace", "displayName": "demo", "capacityId": self.capacity_id,
-                             "workspaceIdentity": {"applicationId": "client", "servicePrincipalId": "principal"}}
+                             "workspaceIdentity": {"applicationId": APP, "servicePrincipalId": SERVICE_PRINCIPAL}}
         if path == "/workspaces/workspace/kqlDatabases/database":
             return 200, {}, {
                 "id": "database", "displayName": self.database_name,
@@ -496,14 +496,29 @@ class BootstrapTests(unittest.TestCase):
     def test_explicit_workspace_name_and_broker_identity_are_checked_before_writes(self):
         client = ExistingClient()
         schema = ".create-merge table Example (Value:string)"
-        for options in ({"workspace_name": "wrong"}, {"workspace_identity_principal_id": "client"}):
+        for options in ({"workspace_name": "wrong"}, {"workspace_identity_principal_id": APP}):
             with self.subTest(options=options), self.assertRaisesRegex(bootstrap.FabricError, "workspace"):
                 bootstrap.bootstrap(client, arguments(workspace_id="workspace", update_schema=True, **options), schema)
         self.assertEqual(client.mutations, [])
         self.assertEqual(client.management_commands, [])
         result = bootstrap.bootstrap(client, arguments(workspace_id="workspace", workspace_name=None,
-                                                      workspace_identity_principal_id="principal"), schema)
+                                                      workspace_identity_principal_id=SERVICE_PRINCIPAL), schema)
         self.assertEqual(result["workspaceId"], "workspace")
+
+    def test_event_hubs_receiver_only_reads_the_verified_workspace_and_outputs_its_object_id(self):
+        workspace = {"id": WORKSPACE, "capacityId": CAPACITY, "displayName": "demo",
+                     "workspaceIdentity": {"applicationId": APP, "servicePrincipalId": SERVICE_PRINCIPAL}}
+        argv = ["bootstrap-fabric.py", "--event-hubs-receiver", "--workspace-id", WORKSPACE,
+                "--workspace-name", "demo", "--capacity-id", CAPACITY]
+        for result in (workspace, dict(workspace, id=ADMIN), dict(workspace, workspaceIdentity=None),
+                       dict(workspace, workspaceIdentity={"applicationId": APP})):
+            client, opener = self.client([Response(200, result)])
+            with self.subTest(result=result), patch("sys.argv", argv), patch("sys.stdout", io.StringIO()) as output, \
+                    patch("sys.stderr", io.StringIO()), patch.object(bootstrap, "FabricClient", return_value=client):
+                self.assertEqual(bootstrap.main(), 0 if result == workspace else 1)
+            self.assertEqual(output.getvalue().strip(), SERVICE_PRINCIPAL if result == workspace else "")
+            self.assertEqual([(req.method, req.full_url) for req in opener.requests],
+                             [("GET", f"{bootstrap.API_ROOT}/workspaces/{WORKSPACE}")])
 
     def test_broader_existing_grafana_grant_requires_review(self):
         client = ExistingClient(role="Contributor")
