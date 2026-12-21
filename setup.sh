@@ -23,7 +23,6 @@ RUNTIME_DEPLOYMENT="${RUNTIME_DEPLOYMENT:-observability-runtime}"
 DEMO_DEPLOYMENT="${DEMO_DEPLOYMENT:-observability-demo}"
 AKS_DEPLOYMENT="${AKS_DEPLOYMENT:-observability-aks}"
 OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/output}"
-PYTHON="${PYTHON:-python3}"
 
 DEPLOY_GRAFANA="${DEPLOY_GRAFANA:-true}"
 DEPLOY_FABRIC_DASHBOARDS="${DEPLOY_FABRIC_DASHBOARDS:-true}"
@@ -74,7 +73,7 @@ case "${1:---plan}" in
     printf 'Target: %s / %s / %s\n' "$AZURE_SUBSCRIPTION_ID" "$RESOURCE_GROUP" "$LOCATION"
     printf 'Demo job and AKS resource group: %s\n' "$DEMO_RESOURCE_GROUP"
     printf 'Baseline: register providers -> Azure foundation -> Fabric bootstrap -> verified ingestor grant -> collector -> separate demo job\n'
-    for flag in DEPLOY_GRAFANA DEPLOY_FABRIC_DASHBOARDS RUN_DEMO ENABLE_AZMON_IDENTITY \
+    for flag in DEPLOY_GRAFANA DEPLOY_FABRIC_DASHBOARDS RUN_DEMO UPDATE_SCHEMA ENABLE_AZMON_IDENTITY \
       ENABLE_AZMON_CONNECTION ENABLE_AZMON_CATALOG ENABLE_AKS ENABLE_RUM ENABLE_EVENT_HUBS \
       ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_AGENT ENABLE_DATA_AGENT ENABLE_OPS_AGENT ENABLE_SRE_GRANTS; do
       printf '%s=%s\n' "$flag" "${!flag}"
@@ -89,9 +88,14 @@ esac
 for name in AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID FABRIC_CAPACITY_ID; do require "$name"; done
 [[ "${RESOURCE_GROUP,,}" != "${DEMO_RESOURCE_GROUP,,}" ]] || fail "Monitoring and demo resource groups must be different."
 tool az
+if [[ -z "${PYTHON:-}" ]]; then
+  PYTHON=python3
+  if command -v python3.15 >/dev/null; then PYTHON=python3.15; fi
+fi
 tool "$PYTHON"
 "$PYTHON" -c 'import sys
-if sys.version_info < (3,10): sys.exit("Python 3.10+ is required")'
+if sys.version_info < (3,10): sys.exit("Python 3.10+ is required")
+print("Deployment Python:", sys.version.split()[0])'
 if [[ "$DEPLOY_GRAFANA" == true ]]; then require GRAFANA_ADMIN_PRINCIPAL_ID; fi
 if [[ "$ENABLE_AKS" == true ]]; then
   if [[ "$PROVISION_AKS" == true ]]; then
@@ -109,10 +113,17 @@ if [[ "$ENABLE_AZMON_IDENTITY" == true || "$ENABLE_AZMON_CONNECTION" == true || 
 fi
 if [[ "$ENABLE_AZMON_CONNECTION" == true || "$ENABLE_AZMON_CATALOG" == true ]]; then require FABRIC_SP_PROFILE; fi
 if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
-  for name in KEY_VAULT_READER_PROFILE AZURE_KEY_VAULT_NAME AZURE_KEY_VAULT_SECRET_NAME AZMON_CONNECTION_NAME; do require "$name"; done
+  require KEY_VAULT_READER_PROFILE
+  if [[ -z "${AZMON_CONNECTION_ID:-}" ]]; then
+    for name in AZURE_KEY_VAULT_NAME AZURE_KEY_VAULT_SECRET_NAME AZMON_CONNECTION_NAME; do require "$name"; done
+  fi
 fi
 if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
-  for name in AZMON_CONNECTION_ID LOG_ANALYTICS_WORKSPACE_ID AZMON_CATALOG_NAME; do require "$name"; done
+  require AZMON_CATALOG_NAME
+  if [[ "$ENABLE_AZMON_CONNECTION" == false ]]; then
+    require AZMON_CONNECTION_ID
+    require LOG_ANALYTICS_WORKSPACE_ID
+  fi
 fi
 if [[ "$ENABLE_APPS" == true || "$ENABLE_MONITORING" == true || "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
   tool node
@@ -168,8 +179,11 @@ COLLECTOR_PRINCIPAL_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityPrinc
 COLLECTOR_IDENTITY_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityResourceId)"
 export COLLECTOR_CLIENT_ID COLLECTOR_TENANT_ID COLLECTOR_PRINCIPAL_ID COLLECTOR_IDENTITY_ID
 
-bootstrap_args=(--capacity-id "$FABRIC_CAPACITY_ID" --workspace-name "$WORKSPACE_NAME" \
-  --eventhouse-name "$EVENTHOUSE_NAME" --database-name "$KUSTO_DATABASE")
+workspace_args=(--capacity-id "$FABRIC_CAPACITY_ID" --workspace-name "$WORKSPACE_NAME" --eventhouse-name "$EVENTHOUSE_NAME")
+if [[ "$ENABLE_EVENT_HUBS" == true ]]; then
+  workspace_args+=(--workspace-identity-principal-id "$FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID")
+fi
+bootstrap_args=("${workspace_args[@]}" --database-name "$KUSTO_DATABASE")
 if [[ -n "${WORKSPACE_ID:-}" ]]; then bootstrap_args+=(--workspace-id "$WORKSPACE_ID"); fi
 if [[ "$UPDATE_SCHEMA" == true ]]; then bootstrap_args+=(--update-schema); fi
 if [[ "$DEPLOY_GRAFANA" == true ]]; then
@@ -206,14 +220,20 @@ if [[ "$DEPLOY_GRAFANA" == true ]]; then
 import json, os, sys
 from pathlib import Path
 folder = Path(sys.argv[1])
+database = os.environ["KUSTO_DATABASE"]
 source = json.loads(Path("grafana/datasource.json").read_text())
 source["jsonData"]["clusterUrl"] = os.environ["KUSTO_CLUSTER_URI"]
-source["jsonData"]["defaultDatabase"] = os.environ["KUSTO_DATABASE"]
+source["jsonData"]["defaultDatabase"] = database
 (folder / "datasource.local.json").write_text(json.dumps(source))
 for name in ("metrics", "logs", "traces"):
     text = Path(f"grafana/{name}.json").read_text().replace("${DS_FABRIC}", source["uid"])
     dashboard = json.loads(text)
     dashboard.pop("__inputs", None)
+    selectors = [v for v in dashboard["templating"]["list"] if v["name"] == "database"]
+    if len(selectors) != 1:
+        sys.exit(f"Expected one database selector in grafana/{name}.json")
+    selectors[0]["query"] = database
+    selectors[0]["current"].update(text=database, value=database)
     (folder / f"grafana-{name}.local.json").write_text(json.dumps(dashboard))
 PY
   existing="$(az grafana data-source list --name "$GRAFANA_NAME" --resource-group "$RESOURCE_GROUP" \
@@ -241,7 +261,12 @@ if [[ "$ENABLE_AZMON_IDENTITY" == true ]]; then
     --fabric-workspace-id "$FABRIC_WORKSPACE_ID" --app-id "$AZURE_DEPLOYMENT_APP_ID" --apply
 fi
 if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
-  "$PYTHON" scripts/create-azmon-connection.py
+  connection_output="$OUTPUT_DIR/azmon-connection.pending.local.json"
+  "$PYTHON" scripts/create-azmon-connection.py --json > "$connection_output"
+  AZMON_CONNECTION_ID="$(value "$connection_output" connectionId)"
+  LOG_ANALYTICS_WORKSPACE_ID="$(value "$connection_output" sourceWorkspaceId)"
+  mv -- "$connection_output" "$OUTPUT_DIR/azmon-connection.local.json"
+  export AZMON_CONNECTION_ID LOG_ANALYTICS_WORKSPACE_ID
 fi
 if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
   "$PYTHON" scripts/create-azmon-mirrored-catalog.py --aiops --all-tables \
@@ -261,7 +286,7 @@ if [[ "$ENABLE_AKS" == true ]]; then
       "authorizedIpRanges=${AKS_AUTHORIZED_IP_RANGES:-[]}")
     az deployment group what-if --resource-group "$DEMO_RESOURCE_GROUP" \
       --template-file infra/optional/aks-demo.bicep --parameters "${aks_parameters[@]}" \
-      --result-format FullResourcePayloads --output json > "$OUTPUT_DIR/aks/plan.local.json"
+      --result-format FullResourcePayloads --no-pretty-print --output json > "$OUTPUT_DIR/aks/plan.local.json"
     "$PYTHON" -c 'import json,sys
 p=json.load(open(sys.argv[1]))
 if p.get("status") != "Succeeded" or not isinstance(p.get("changes"),list): sys.exit("AKS what-if did not return a successful changes list")
@@ -291,8 +316,8 @@ if [[ "$ENABLE_RUM" == true ]]; then
   law="$(output "$RUNTIME_DEPLOYMENT" platformLogAnalyticsWorkspaceId)"
   az deployment group create --name aiops-rum --resource-group "$RESOURCE_GROUP" \
     --template-file infra/optional/rum.bicep --parameters "logAnalyticsWorkspaceId=$law" --output none
-  "$PYTHON" scripts/bootstrap-fabric.py --capacity-id "$FABRIC_CAPACITY_ID" --workspace-id "$FABRIC_WORKSPACE_ID" \
-    --eventhouse-name "$EVENTHOUSE_NAME" --database-name "$KUSTO_DATABASE" \
+  "$PYTHON" scripts/bootstrap-fabric.py "${workspace_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
+    --database-name "$KUSTO_DATABASE" \
     --schema-file fabric/rum.kql --update-schema > "$OUTPUT_DIR/rum.local.json"
   hub_namespace="$(output aiops-rum eventHubNamespaceName)"
   hub_name="$(output aiops-rum eventHubName)"
