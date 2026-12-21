@@ -23,7 +23,7 @@ FABRIC_ADMIN = "00000000-0000-0000-0000-000000000009"
 RECEIVER = "00000000-0000-0000-0000-00000000000a"
 SRE_IDENTITY = "00000000-0000-0000-0000-00000000000b"
 LEDGER_APP = "00000000-0000-0000-0000-00000000000c"
-TARGET = {"databaseName": "DB-Observability", "queryServiceUri": "https://example.kusto.fabric.microsoft.com"}
+TARGET = {"databaseName": "Observability", "queryServiceUri": "https://example.kusto.fabric.microsoft.com"}
 
 
 class GrantTests(unittest.TestCase):
@@ -63,7 +63,7 @@ class GrantTests(unittest.TestCase):
         query = after["csl"]
         self.assertIn('Role =~ strcat("Database ", current_database(), " Ingestor")', query)
         self.assertIn('Role == "Database Ingestor"', query)
-        self.assertIn('Role == "Database DB-Observability Ingestor"', query)
+        self.assertIn('Role == "Database Observability Ingestor"', query)
         self.assertIn(f'PrincipalFQN =~ "aadapp={CLIENT};{TENANT}"', query)
 
     def test_unconfirmed_grant_stops_runtime(self):
@@ -266,7 +266,7 @@ class SetupTests(unittest.TestCase):
             log = folder / "commands.jsonl"
             env = {key: val for key, val in os.environ.items()
                    if not key.startswith(("ENABLE_", "DEPLOY_", "AZURE_", "FABRIC_", "RUN_DEMO", "UPDATE_SCHEMA",
-                                          "AZMON_", "KEY_VAULT_", "LOG_ANALYTICS_", "WORKSPACE_", "KUSTO_", "ONCALL_",
+                                          "AZMON_", "KEY_VAULT_", "LOG_ANALYTICS_", "WORKSPACE_", "EVENTHOUSE_", "KUSTO_", "ONCALL_",
                                           "OPS_AGENT_", "SRE_"))}
             env.update(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=CLIENT,
                        AZURE_DEPLOYMENT_APP_ID=DEPLOYMENT_APP, FABRIC_ADMIN_PRINCIPAL_ID=FABRIC_ADMIN,
@@ -303,6 +303,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Azure Contributor", result.stdout)
         self.assertIn("rg-observability-demo-apps", result.stdout)
+        self.assertIn("Eventhouse / database: Observability / Observability", result.stdout)
         self.assertEqual(commands, [])
 
     def test_sre_plan_never_offers_a_placeholder_subscription_digest(self):
@@ -548,7 +549,7 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(any("rg-demo" in cmd and "location=westus2" in cmd for cmd in commands))
 
     def test_interactive_custom_skips_aks_dependents_and_keeps_recipients_private(self):
-        targets = ("",) * 7
+        targets = ("",) * 5 + ("Telemetry", "")
         stages = ("n", "y", "y", "n",  # Grafana, dashboards, demo, schema
                   "n", "n", "n", "n",  # Azure Monitor stages and AKS
                   "n", "n", "y", "n", "n", "n", "n")  # broker, apps, monitoring, agents and grants
@@ -558,6 +559,7 @@ class SetupTests(unittest.TestCase):
             ENABLE_AKS="true", ENABLE_RUM="true", AIOPS_EMAIL="", AIOPS_TEAMS="",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Eventhouse / database: Telemetry / Telemetry", result.stdout)
         self.assertEqual(commands, [])
         self.assertIn("ENABLE_RUM=false", result.stdout)
         self.assertIn("RUN_DEMO=true", result.stdout)
@@ -596,6 +598,8 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(access[access.index("--admin-principal-id") + 1], FABRIC_ADMIN)
         self.assertEqual(access[access.index("--admin-principal-type") + 1], "User")
         self.assertEqual(items[items.index("--workspace-id") + 1], "00000000-0000-0000-0000-000000000005")
+        self.assertEqual(items[items.index("--eventhouse-name") + 1], "Observability")
+        self.assertEqual(items[items.index("--database-name") + 1], "Observability")
         registered = [cmd[cmd.index("--namespace") + 1] for cmd in commands
                       if cmd[:3] == ["az", "provider", "register"]]
         self.assertEqual(registered, ["Microsoft.ManagedIdentity", "Microsoft.Dashboard", "Microsoft.App",
@@ -605,6 +609,7 @@ class SetupTests(unittest.TestCase):
         runtime_index, runtime = next((i, cmd) for i, cmd in deployments if "aiops-runtime" in cmd)
         self.assertLess(grant_index, runtime_index)
         self.assertIn("deployDemoJob=false", runtime)
+        self.assertIn("kustoDatabase=Observability", runtime)
         demo = next(cmd for _, cmd in deployments if "aiops-demo" in cmd)
         self.assertEqual(demo[demo.index("--resource-group") + 1], "rg-observability-demo-apps")
         self.assertIn("environmentId=/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.App/managedEnvironments/env", demo)
@@ -742,7 +747,7 @@ class SetupTests(unittest.TestCase):
     def test_aks_provisions_only_demo_group_and_reuses_monitoring_identity(self):
         result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT, ENABLE_RUM="true",
                                           ENABLE_EVENT_HUBS="true", FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID=RECEIVER,
-                                          WORKSPACE_NAME="Custom Workspace")
+                                          WORKSPACE_NAME="Custom Workspace", EVENTHOUSE_NAME="CustomTelemetry")
         self.assertEqual(result.returncode, 0, result.stderr)
         plan = next(cmd for cmd in commands if cmd[:4] == ["az", "deployment", "group", "what-if"])
         self.assertIn("--no-pretty-print", plan)
@@ -764,7 +769,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(credentials[credentials.index("--resource-group") + 1], "rg-observability-demo-apps")
         helm = next(cmd for cmd in commands if cmd[:2] == ["helm", "upgrade"])
         self.assertIn(f"workloadIdentity.clientId={CLIENT}", helm)
-        self.assertIn("kusto.database=DB-Observability", helm)
+        self.assertIn("kusto.database=CustomTelemetry", helm)
 
     def test_event_hubs_reads_the_receiver_after_identity_setup_and_never_uses_a_missing_id(self):
         options = dict(ENABLE_EVENT_HUBS="true", ENABLE_AZMON_IDENTITY="true", ALREADY_REGISTERED="1",
@@ -925,7 +930,7 @@ class SetupTests(unittest.TestCase):
                 access = next(cmd for cmd in commands if "--setup-oncall" in cmd)
                 self.assertIn("--apply", access)
                 for option, expected in (("--setup-oncall", CLIENT), ("--oncall-principal-type", "Group"),
-                                         ("--tenant-id", TENANT), ("--database", "DB-Observability"),
+                                         ("--tenant-id", TENANT), ("--database", "Observability"),
                                          ("--workspace-id", "00000000-0000-0000-0000-000000000005")):
                     self.assertEqual(access[access.index(option) + 1], expected)
                 publish = next(i for i, cmd in enumerate(commands) if cmd[0] == "npx" and "up" in cmd)
@@ -980,7 +985,7 @@ class SetupTests(unittest.TestCase):
                          ["kql", "grants", "data-agent", "ops-agent"])
         self.assertEqual(commands[-1][:4], ["az", "containerapp", "job", "start"])
         for cmd in sre:
-            self.assertEqual(cmd[cmd.index("--database") + 1], "DB-Observability")
+            self.assertEqual(cmd[cmd.index("--database") + 1], "Observability")
             self.assertEqual(cmd[cmd.index("--workspace-id") + 1], "00000000-0000-0000-0000-000000000005")
 
 

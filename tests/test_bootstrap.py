@@ -379,7 +379,7 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual("Member or Admin" in str(caught.exception), status == 403)
             self.assertEqual([request.method for request in opener.requests], ["GET"])
 
-    def test_first_run_creates_schema_and_read_only_grafana_access(self):
+    def test_explicit_separate_database_creates_schema_and_read_only_grafana_access(self):
         class NewClient(ExistingClient):
             def list_all(self, path):
                 return []
@@ -396,21 +396,27 @@ class BootstrapTests(unittest.TestCase):
 
         client = NewClient()
         schema = ".create-merge table Example (Value:string)"
-        bootstrap.bootstrap(client, arguments(), schema)
+        bootstrap.bootstrap(client, arguments(eventhouse_name="DemoHouse"), schema)
         self.assertEqual(client.mutations[0][2]["capacityId"], "capacity")
         self.assertEqual(client.mutations[1][2]["creationPayload"]["minimumConsumptionUnits"], 0)
+        self.assertEqual(client.mutations[2][2]["displayName"], "Observability")
         parts = client.mutations[2][2]["definition"]["parts"]
         self.assertEqual(base64.b64decode(parts[1]["payload"]).decode(), schema)
         self.assertEqual(client.mutations[3][2]["role"], "Viewer")
 
     def test_new_eventhouse_schema_is_applied_to_its_autocreated_database(self):
         class AutoDatabaseClient(ExistingClient):
+            visible = False
+
+            def sleep(self, seconds):
+                self.visible = True
+
             def request(self, method, path, body=None):
                 if path == "/workspaces/workspace":
-                    return 200, {}, {"id": "workspace", "displayName": "demo", "capacityId": "capacity"}
+                    return 200, {}, {"id": "workspace", "displayName": "demo", "capacityId": CAPACITY}
                 if path == "/workspaces/workspace/kqlDatabases/database":
                     return 200, {}, {
-                        "id": "database", "displayName": "observability",
+                        "id": "database", "displayName": "Telemetry",
                         "properties": {
                             "parentEventhouseItemId": "eventhouse",
                             "queryServiceUri": "https://example.kusto.fabric.microsoft.com",
@@ -419,8 +425,8 @@ class BootstrapTests(unittest.TestCase):
                 raise AssertionError("Unexpected request: " + path)
 
             def list_all(self, path):
-                if path == "/workspaces/workspace/kqlDatabases":
-                    return [{"id": "database", "displayName": "observability"}]
+                if path == "/workspaces/workspace/kqlDatabases" and self.visible:
+                    return [{"id": "database", "displayName": "Telemetry"}]
                 return []
 
             def mutate(self, method, path, body, result=False):
@@ -433,10 +439,26 @@ class BootstrapTests(unittest.TestCase):
 
         client = AutoDatabaseClient()
         schema = ".create-merge table Example (Value:string)"
-        result = bootstrap.bootstrap(client, arguments(), schema)
-        self.assertEqual(client.management_commands[0][2], [schema])
+        with patch("sys.argv", ["bootstrap-fabric.py", "--capacity-id", CAPACITY, "--workspace-name", "demo",
+                                "--eventhouse-name", "Telemetry"]):
+            result = bootstrap.bootstrap(client, bootstrap.parse_args(), schema)
+        self.assertEqual(client.management_commands[0][1:], ("Telemetry", [schema]))
+        self.assertEqual(result["databaseName"], "Telemetry")
         self.assertFalse(any(path.endswith("/kqlDatabases") for _, path, _ in client.mutations))
         self.assertFalse(result["existingDatabaseSchemaUpdated"])
+
+    def test_missing_default_database_does_not_create_a_replacement(self):
+        class RenamedDatabaseClient(ExistingClient):
+            def list_all(self, path):
+                if path.endswith("/kqlDatabases"):
+                    return [{"id": "database", "displayName": "Renamed"}]
+                return super().list_all(path)
+
+        client = RenamedDatabaseClient()
+        with self.assertRaisesRegex(bootstrap.FabricError, "default KQL database"):
+            bootstrap.bootstrap(client, arguments(), ".create-merge table Example (Value:string)")
+        self.assertEqual(client.mutations, [])
+        self.assertEqual(client.management_commands, [])
 
     def test_schema_update_is_explicit(self):
         client = ExistingClient()
