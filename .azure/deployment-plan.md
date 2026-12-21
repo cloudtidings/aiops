@@ -1,6 +1,6 @@
 # Azure deployment plan: access, private Key Vault and mirror authentication
 
-> **Status:** Approved for offline demo access and Event Hubs receiver changes; not deployed
+> **Status:** Ready for Validation (offline checks passed; no live validation or deployment authorized)
 
 Prepared: 2026-12-21
 
@@ -133,9 +133,21 @@ subscription. Check live limits, available IPs and permissions before applying.
 - [x] Check private networking, secret handling and least-privilege access.
 - [x] Check tenant-scoped Entra calls and verify demo group access.
 - [x] Discover the Event Hubs receiver and distinguish workspace role conflicts.
+- [x] Check provider state through the subscription-scoped Azure CLI.
 - [x] Run offline checks.
+- [ ] All validation checks pass (requires an authorized Azure target).
+  - [ ] Core validation: CLI, authentication, Bicep build, validation and what-if.
+  - [x] Docker build: not applicable; setup uses existing container images.
+  - [ ] Azure Policy validation.
 
 ## 8. Validation proof
+
+For the deployment access and receiver changes, 130 offline tests passed
+with `python -m unittest discover -s tests -p 'test_*.py' -k 'test_deployment_permissions.' -k 'test_key_vault.' -k 'test_bootstrap.' -k 'test_azmon_'`.
+All 40 installer tests passed with `python -m unittest discover -s tests -p test_setup.py`.
+Git Bash `bash -n setup.sh` and `bash setup.sh --plan` with the receiver
+unset passed, as did `python scripts/validate_repository.py` and `git diff --check`.
+The tests use simulated Azure and Fabric responses, not live role assignments.
 
 Offline only: 78 bootstrap, identity and catalog tests, 9 permission-reader
 tests and 5 focused fake-CLI orchestration tests passed. The Azure CLI
