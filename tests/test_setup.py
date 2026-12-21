@@ -30,7 +30,8 @@ class GrantTests(unittest.TestCase):
 
     def test_grant_is_verified_by_role_and_exact_application_principal(self):
         client = Mock()
-        payload = {"Tables": [{"Columns": [{"ColumnName": "Count", "ColumnType": "long"}], "Rows": [[1]]}]}
+        column = {"ColumnName": "Count", "ColumnType": "long", "DataType": "Int64"}
+        payload = {"Tables": [{"Columns": [column], "Rows": [[1]]}]}
         client.opener.open.return_value.__enter__ = Mock(return_value=io.StringIO(json.dumps(payload)))
         client.opener.open.return_value.__exit__ = Mock(return_value=False)
         client.kusto_token_provider.return_value = "test-token"
@@ -41,11 +42,16 @@ class GrantTests(unittest.TestCase):
         request = client.opener.open.call_args.args[0]
         query = json.loads(request.data)["csl"]
         self.assertIn('Role == "Database Ingestor"', query)
+        self.assertIn('Role == "Database DB-Observability Ingestor"', query)
         self.assertIn(f'PrincipalFQN =~ "aadapp={CLIENT};{TENANT}"', query)
 
     def test_missing_or_malformed_verification_is_not_success(self):
+        column = {"ColumnName": "Count", "ColumnType": "long"}
         for payload in ({}, {"Tables": [{"Columns": [], "Rows": [[1]]}]},
-                        {"Tables": [{"Columns": [{"ColumnName": "Count", "ColumnType": "long"}], "Rows": [[0]]}]}):
+                        {"Tables": [{"Columns": [dict(column, ColumnType="string")], "Rows": [[1]]}]},
+                        {"Tables": [{"Columns": [column, column], "Rows": [[1]]}]},
+                        {"Tables": [{"Columns": [column], "Rows": [[True]]}]},
+                        {"Tables": [{"Columns": [column], "Rows": [[0]]}]}):
             with self.subTest(payload=payload):
                 client = Mock()
                 client.opener.open.return_value.__enter__ = Mock(return_value=io.StringIO(json.dumps(payload)))

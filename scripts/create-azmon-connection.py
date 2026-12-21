@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Create or reuse an Azure Monitor connection and grant the signed-in user Owner."""
 
+import argparse
+import contextlib
 import json
 import os
 import shutil
 import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 
 
-def main():
+def setup_connection():
     defaults = {
         "AZURE_TENANT_ID": "0e3a70ba-c59d-43d2-b4d0-91f9cb142532",
         "AZURE_SUBSCRIPTION_ID": "c291f59f-68e3-4b6c-9081-84af376d50d1",
@@ -56,8 +59,13 @@ def main():
         "--workspace-name", os.environ["LOG_ANALYTICS_WORKSPACE"],
         "--query", "customerId", "-o", "tsv",
     )
-    if not workspace_id:
-        raise SystemExit("The Log Analytics workspace ID was not returned.")
+    try:
+        workspace_id = str(uuid.UUID(workspace_id))
+    except ValueError:
+        raise SystemExit("The Log Analytics workspace ID is not a valid UUID.")
+    expected_source = os.environ.get("LOG_ANALYTICS_WORKSPACE_ID")
+    if expected_source and expected_source.lower() != workspace_id:
+        raise SystemExit("LOG_ANALYTICS_WORKSPACE_ID does not match the selected Log Analytics workspace.")
 
     reader_profile = os.environ["KEY_VAULT_READER_PROFILE"]
     reader = json.loads(az(reader_profile, "account", "show", "-o", "json"))
@@ -195,6 +203,17 @@ def main():
             f"After resolving the error, set AZMON_CONNECTION_ID={connection_id} before retrying."
         )
     print(f"Connection setup succeeded: {connection['displayName']} ({connection_id})")
+    return {"connectionId": connection_id, "sourceWorkspaceId": workspace_id}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="Print only verified IDs as JSON; send progress to stderr.")
+    args = parser.parse_args()
+    with contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext():
+        result = setup_connection()
+    if args.json:
+        print(json.dumps(result))
 
 
 if __name__ == "__main__":

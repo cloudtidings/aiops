@@ -57,7 +57,8 @@ class ExistingClient:
 
     def request(self, method, path, body=None):
         if path == "/workspaces/workspace":
-            return 200, {}, {"id": "workspace", "capacityId": self.capacity_id}
+            return 200, {}, {"id": "workspace", "displayName": "demo", "capacityId": self.capacity_id,
+                             "workspaceIdentity": {"applicationId": "client", "servicePrincipalId": "principal"}}
         if path == "/workspaces/workspace/kqlDatabases/database":
             return 200, {}, {
                 "id": "database", "displayName": self.database_name,
@@ -371,6 +372,18 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(bootstrap.FabricError, "never migrates"):
             bootstrap.bootstrap(client, arguments(), ".create-merge table Example (Value:string)")
         self.assertEqual(client.mutations, [])
+
+    def test_explicit_workspace_name_and_broker_identity_are_checked_before_writes(self):
+        client = ExistingClient()
+        schema = ".create-merge table Example (Value:string)"
+        for options in ({"workspace_name": "wrong"}, {"workspace_identity_principal_id": "client"}):
+            with self.subTest(options=options), self.assertRaisesRegex(bootstrap.FabricError, "workspace"):
+                bootstrap.bootstrap(client, arguments(workspace_id="workspace", update_schema=True, **options), schema)
+        self.assertEqual(client.mutations, [])
+        self.assertEqual(client.management_commands, [])
+        result = bootstrap.bootstrap(client, arguments(workspace_id="workspace", workspace_name=None,
+                                                      workspace_identity_principal_id="principal"), schema)
+        self.assertEqual(result["workspaceId"], "workspace")
 
     def test_broader_existing_grafana_grant_requires_review(self):
         client = ExistingClient(role="Contributor")

@@ -6,7 +6,6 @@ import importlib.util
 import json
 from pathlib import Path
 import re
-import sys
 import urllib.error
 import urllib.request
 
@@ -29,7 +28,8 @@ def grant(client, target, client_id, tenant_id, apply=False):
         return
     client.execute_schema_commands(target["queryServiceUri"], database, [command])
     query = (f".show database ['{database}'] principals\n"
-             f'| where Role == "Database Ingestor" and PrincipalFQN =~ "{principal}"\n'
+             f'| where Role == "Database Ingestor" or Role == "Database {database} Ingestor"\n'
+             f'| where PrincipalFQN =~ "{principal}"\n'
              "| count")
     request = urllib.request.Request(
         url, data=json.dumps({"db": database, "csl": query}).encode(), method="POST",
@@ -45,15 +45,13 @@ def grant(client, target, client_id, tenant_id, apply=False):
     except urllib.error.URLError as exc:
         raise bootstrap.FabricError("Cannot reach Fabric to verify the collector grant.") from exc
     tables = payload.get("Tables") if isinstance(payload, dict) else None
-    if (not isinstance(tables, list) or not tables
-            or not isinstance(tables[0], dict)
-            or tables[0].get("Columns") != [{"ColumnName": "Count", "ColumnType": "long"}]
-            or not isinstance(tables[0].get("Rows"), list)
-            or len(tables[0]["Rows"]) != 1
-            or not isinstance(tables[0]["Rows"][0], list)
-            or len(tables[0]["Rows"][0]) != 1
-            or type(tables[0]["Rows"][0][0]) is not int
-            or tables[0]["Rows"][0][0] < 1):
+    table = tables[0] if isinstance(tables, list) and tables and isinstance(tables[0], dict) else {}
+    columns, rows = table.get("Columns"), table.get("Rows")
+    if (not isinstance(columns, list) or len(columns) != 1 or not isinstance(columns[0], dict)
+            or columns[0].get("ColumnName") != "Count" or columns[0].get("ColumnType") != "long"
+            or not isinstance(rows, list) or len(rows) != 1
+            or not isinstance(rows[0], list) or len(rows[0]) != 1
+            or type(rows[0][0]) is not int or rows[0][0] < 1):
         raise bootstrap.FabricError("Fabric did not confirm Database Ingestor access; runtime deployment must not proceed.")
     print("Collector Database Ingestor access verified.")
 

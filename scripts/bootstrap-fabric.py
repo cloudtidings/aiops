@@ -270,8 +270,12 @@ def bootstrap(client, args, schema):
     if not initial_table:
         raise FabricError("Schema must define at least one table before it can be applied.")
 
+    identity_id = getattr(args, "workspace_identity_principal_id", None)
     if args.workspace_id:
         _, _, workspace = client.request("GET", "/workspaces/" + args.workspace_id)
+        if (workspace.get("id", "").lower() != args.workspace_id.lower()
+                or (args.workspace_name is not None and workspace.get("displayName") != args.workspace_name)):
+            raise FabricError("The selected workspace does not match the requested ID and name.")
         existing_workspace = True
     else:
         workspace = unique_named(client.list_all("/workspaces"), args.workspace_name)
@@ -279,13 +283,19 @@ def bootstrap(client, args, schema):
         if workspace:
             _, _, workspace = client.request("GET", "/workspaces/" + workspace["id"])
         else:
+            if identity_id:
+                raise FabricError("Event Hubs requires an existing Fabric workspace identity. Bootstrap with ENABLE_EVENT_HUBS=false first.")
             workspace = client.mutate("POST", "/workspaces", {
                 "displayName": args.workspace_name,
                 "capacityId": args.capacity_id,
                 "description": "Dedicated OpenTelemetry and Fabric observability demonstration.",
             }, result=True)
-    if existing_workspace and workspace.get("capacityId", "").lower() != args.capacity_id.lower():
+    if existing_workspace and (workspace.get("capacityId") or "").lower() != args.capacity_id.lower():
         raise FabricError("Existing workspace is not on the requested capacity. Assign it deliberately in Fabric or choose a new workspace; this script never migrates a workspace.")
+    if identity_id:
+        identity = workspace.get("workspaceIdentity") or {}
+        if (identity.get("servicePrincipalId") or "").lower() != identity_id.lower():
+            raise FabricError("The Fabric workspace identity is missing or does not match the Event Hubs receiver principal ID.")
     workspace_id = workspace["id"]
     base = "/workspaces/" + workspace_id
 
@@ -360,13 +370,17 @@ def parse_args():
     parser.add_argument("--list-capacities", action="store_true", help="List accessible Fabric capacities and exit; makes no changes.")
     parser.add_argument("--capacity-id", type=uuid_argument, help="Fabric capacity UUID, not the Azure ARM ID.")
     parser.add_argument("--workspace-id", type=uuid_argument, help="Use this existing dedicated demo workspace instead of finding one by name.")
-    parser.add_argument("--workspace-name", default="fabric-rti-observability")
+    parser.add_argument("--workspace-name", help="Workspace display name; checked against --workspace-id if both are supplied.")
+    parser.add_argument("--workspace-identity-principal-id", type=uuid_argument,
+                        help="Require this existing workspace identity object ID for Event Hubs.")
     parser.add_argument("--eventhouse-name", default="observability")
     parser.add_argument("--database-name", default="Observability")
     parser.add_argument("--schema-file", type=Path, default=REPO_ROOT / "fabric/schema.kql")
     parser.add_argument("--update-schema", action="store_true", help="Apply the versioned schema definition to an existing database. Review schema and retention commands first.")
     parser.add_argument("--grafana-principal-id", type=uuid_argument, help="Optional Grafana managed identity OBJECT ID. Grants Viewer on the dedicated workspace.")
     args = parser.parse_args()
+    if args.workspace_name is None and not args.workspace_id:
+        args.workspace_name = "fabric-rti-observability"
     if not args.list_capacities and not args.capacity_id:
         parser.error("--capacity-id is required unless --list-capacities is specified")
     for name in (args.eventhouse_name, args.database_name):

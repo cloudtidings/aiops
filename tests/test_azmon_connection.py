@@ -22,7 +22,8 @@ WORKSPACE = "55555555-5555-4555-8555-555555555555"
 
 class ConnectionTests(unittest.TestCase):
     def run_script(self, *, reuse=False, mismatch=False, grant_failure=False,
-                   existing_role="Owner", caller_role="Owner", grant_role="Owner"):
+                   existing_role="Owner", caller_role="Owner", grant_role="Owner", as_json=False,
+                   expected_source=WORKSPACE):
         requests = []
         commands = []
         env = {
@@ -30,6 +31,7 @@ class ConnectionTests(unittest.TestCase):
             "KEY_VAULT_READER_PROFILE": "reader-profile",
             "AZURE_DEPLOYMENT_APP_ID": APP,
             "AZURE_TENANT_ID": TENANT,
+            "LOG_ANALYTICS_WORKSPACE_ID": expected_source,
         }
         if reuse or mismatch or grant_failure:
             env["AZMON_CONNECTION_ID"] = CONNECTION
@@ -95,9 +97,11 @@ class ConnectionTests(unittest.TestCase):
                 raise AssertionError((request.method, path))
             return io.BytesIO(json.dumps(response).encode())
 
-        with patch.dict(os.environ, env, clear=True), patch("shutil.which", return_value="az"), \
+        with patch("sys.argv", [str(SCRIPT)] + (["--json"] if as_json else [])), \
+                patch.dict(os.environ, env, clear=True), patch("shutil.which", return_value="az"), \
                 patch("subprocess.run", side_effect=fake_az), \
                 patch("urllib.request.urlopen", side_effect=fake_fabric), \
+                contextlib.redirect_stderr(io.StringIO()) as messages, \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             try:
                 runpy.run_path(str(SCRIPT), run_name="__main__")
@@ -105,7 +109,7 @@ class ConnectionTests(unittest.TestCase):
                 failure = str(error)
             else:
                 failure = None
-        self.assertNotIn("test-secret", output.getvalue())
+        self.assertNotIn("test-secret", output.getvalue() + messages.getvalue())
         self.assertFalse(any("test-secret" in argument for args, _ in commands for argument in args))
         return requests, commands, failure, output.getvalue()
 
@@ -125,6 +129,22 @@ class ConnectionTests(unittest.TestCase):
         self.assertIn(f"Connection setup succeeded: example ({CONNECTION})", output)
         self.assertFalse(any(method == "POST" for method, _ in requests))
         self.assertFalse(any(args[1:4] == ["keyvault", "secret", "show"] for args, _ in commands))
+
+    def test_json_returns_only_verified_ids_and_never_reports_partial_success(self):
+        for reuse in (False, True):
+            with self.subTest(reuse=reuse):
+                _, _, failure, output = self.run_script(as_json=True, reuse=reuse)
+                self.assertIsNone(failure)
+                self.assertEqual(json.loads(output), {"connectionId": CONNECTION, "sourceWorkspaceId": WORKSPACE})
+        _, _, failure, output = self.run_script(as_json=True, grant_failure=True)
+        self.assertIn("Denied", failure)
+        self.assertEqual(output, "")
+
+    def test_wrong_source_id_stops_before_reading_secret_or_creating_connection(self):
+        requests, commands, failure, _ = self.run_script(expected_source=TENANT)
+        self.assertIn("LOG_ANALYTICS_WORKSPACE_ID", failure)
+        self.assertEqual(requests, [])
+        self.assertFalse(any("keyvault" in args for args, _ in commands))
 
     def test_upgrades_existing_lower_role_to_owner(self):
         for role in ("User", "UserWithReshare"):
