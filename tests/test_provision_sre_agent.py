@@ -67,7 +67,8 @@ class FakeAz:
         if head == ['resource', 'show']:
             return 0, json.dumps(s['agent']), ''
         if head == ['identity', 'show']:
-            return 0, json.dumps({'principalId': PRINCIPAL, 'clientId': CLIENT, 'tags': s['identity_tags']}), ''
+            return 0, json.dumps({'principalId': PRINCIPAL, 'clientId': s.get('identity_client_id', CLIENT),
+                                  'tags': s['identity_tags']}), ''
         if head == ['role', 'assignment'] and argv[2] == 'list':
             return 0, json.dumps(s['roles'] if '[].roleDefinitionName' in argv else [f'/ra/{i}' for i, _ in enumerate(s['roles'])]), ''
         if argv[:3] == ['deployment', 'group', 'what-if']:
@@ -282,6 +283,26 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(fake.writes(), [])
         self.assertIn('Review mode', out)
+
+    def test_setup_receives_the_verified_identity_client_id_not_the_principal_id(self):
+        fake = FakeAz()
+        code, out, _ = run(*BASE, '--stage', 'verify', '--live', '--setup-values', runner=fake)
+        self.assertEqual(code, 0)
+        self.assertIn(f'SRE_AGENT_IDENTITY_CLIENT_ID={CLIENT}', out.splitlines())
+        self.assertEqual(fake.writes(), [])
+
+    def test_verification_rejects_missing_client_id_and_same_named_identity_in_another_group(self):
+        other_group = FakeAz()
+        other_group.state['agent']['identity']['userAssignedIdentities'] = {
+            f'/subscriptions/{SUB}/resourceGroups/other/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sre-aiops-reader': {}
+        }
+        for fake, reason in ((FakeAz(identity_client_id=None), 'client ID'),
+                             (FakeAz(identity_client_id='invalid'), 'client ID'),
+                             (other_group, 'expected user-assigned identity')):
+            with self.subTest(reason=reason):
+                code, out, _ = run(*BASE, '--stage', 'verify', '--live', '--setup-values', runner=fake)
+                self.assertIn(reason, str(code))
+                self.assertNotIn('SRE_AGENT_IDENTITY_CLIENT_ID=', out)
 
     def test_drift_is_reported(self):
         agent = {'tags': dict(p.MANAGED_TAG), 'properties': {'provisioningState': 'Succeeded', 'actionConfiguration': {'mode': 'Autonomous', 'accessLevel': 'High'}},

@@ -21,6 +21,7 @@ TENANT = "00000000-0000-0000-0000-000000000002"
 DEPLOYMENT_APP = "00000000-0000-0000-0000-000000000008"
 FABRIC_ADMIN = "00000000-0000-0000-0000-000000000009"
 RECEIVER = "00000000-0000-0000-0000-00000000000a"
+SRE_IDENTITY = "00000000-0000-0000-0000-00000000000b"
 TARGET = {"databaseName": "DB-Observability", "queryServiceUri": "https://example.kusto.fabric.microsoft.com"}
 
 
@@ -158,6 +159,14 @@ elif kind in ("python", "python3.15", "python3"):
     if args and args[0].endswith("check-deployment-permissions.py"):
         if os.environ.get("FAIL_PERMISSIONS"):
             sys.exit("BLOCKED: missing roleAssignments/write")
+    elif args and args[0].endswith("provision-sre-agent.py"):
+        stage = args[args.index("--stage") + 1]
+        if stage == "plan":
+            assert "--apply" not in args and "--live" not in args
+            sys.exit(subprocess.run([sys.executable, *args]).returncode)
+        if stage == "verify" and "--setup-values" in args:
+            assert "--live" in args
+            print("SRE_AGENT_IDENTITY_CLIENT_ID=" + os.environ["FAKE_SRE_CLIENT_ID"])
     elif args and args[0].endswith("setup-demo-access.py"):
         if os.environ.get("FAIL_DEMO_ACCESS"):
             sys.exit("Demo group Contributor not confirmed")
@@ -230,7 +239,7 @@ class SetupTests(unittest.TestCase):
             env = {key: val for key, val in os.environ.items()
                    if not key.startswith(("ENABLE_", "DEPLOY_", "AZURE_", "FABRIC_", "RUN_DEMO", "UPDATE_SCHEMA",
                                           "AZMON_", "KEY_VAULT_", "LOG_ANALYTICS_", "WORKSPACE_", "KUSTO_", "ONCALL_",
-                                          "OPS_AGENT_"))}
+                                          "OPS_AGENT_", "SRE_"))}
             env.update(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=CLIENT,
                        AZURE_DEPLOYMENT_APP_ID=DEPLOYMENT_APP, FABRIC_ADMIN_PRINCIPAL_ID=FABRIC_ADMIN,
                        FABRIC_CAPACITY_ID=CLIENT, RESOURCE_GROUP="monitoring",
@@ -238,7 +247,7 @@ class SetupTests(unittest.TestCase):
                        FOUNDATION_DEPLOYMENT="aiops-foundation", RUNTIME_DEPLOYMENT="aiops-runtime",
                        DEMO_DEPLOYMENT="aiops-demo",
                        OUTPUT_DIR=bash_path(folder / "output"), PYTHON="fake-python",
-                       DEPLOY_GRAFANA="false", COMMAND_LOG=str(log),
+                       DEPLOY_GRAFANA="false", COMMAND_LOG=str(log), FAKE_SRE_CLIENT_ID=SRE_IDENTITY,
                        FAKE_BIN=bash_path(folder), SETUP_SCRIPT=bash_path(ROOT / "setup.sh"))
             for flag in ("ENABLE_AZMON_IDENTITY", "ENABLE_AZMON_CONNECTION", "ENABLE_AZMON_CATALOG",
                          "ENABLE_AKS", "ENABLE_RUM", "ENABLE_EVENT_HUBS", "ENABLE_APPS",
@@ -268,10 +277,92 @@ class SetupTests(unittest.TestCase):
         self.assertIn("rg-observability-demo-apps", result.stdout)
         self.assertEqual(commands, [])
 
+    def test_sre_plan_never_offers_a_placeholder_subscription_digest(self):
+        result, commands = self.run_setup("--plan", ENABLE_SRE_AGENT="true", AZURE_SUBSCRIPTION_ID="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("AZURE_SUBSCRIPTION_ID", result.stdout)
+        self.assertNotIn("SRE_REVIEWED_SHA256=", result.stdout)
+        self.assertEqual(commands, [])
+
+    def test_interactive_sre_uses_the_reviewed_plan_for_the_selected_targets(self):
+        result, commands = self.run_setup(
+            "--interactive", ENABLE_SRE_AGENT="true", SRE_AGENT_NAME="sre-custom",
+            ENABLE_SRE_GRANTS="true", SRE_LEDGER_CLIENT_ID=CLIENT,
+            answers=("", "rg-custom", "", "EastUS2", "", "", "", "current", "yes", "yes"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Approve", result.stderr)
+        self.assertNotIn("SRE_REVIEWED_SHA256 (", result.stderr)
+        self.assertNotIn("SRE_APPROVED_REGION (", result.stderr)
+        self.assertIn("SRE Agent sre-custom in rg-custom (eastus2)", result.stdout)
+        self.assertIn("Cost:", result.stdout)
+        self.assertRegex(result.stdout, r"SRE_REVIEWED_SHA256=[0-9a-f]{64}\b")
+        digest = result.stdout.split("SRE_REVIEWED_SHA256=")[1].split()[0]
+        plan, apply, verify = [cmd for cmd in commands if "scripts/provision-sre-agent.py" in cmd]
+        self.assertEqual([cmd[cmd.index("--stage") + 1] for cmd in (plan, apply, verify)], ["plan", "apply", "verify"])
+        for cmd in (plan, apply, verify):
+            for key, value in (("--subscription-id", CLIENT), ("--tenant-id", TENANT),
+                               ("--resource-group", "rg-custom"), ("--location", "EastUS2"), ("--sre-agent", "sre-custom")):
+                self.assertEqual(cmd[cmd.index(key) + 1], value)
+        self.assertEqual(apply[apply.index("--reviewed-sha256") + 1], digest)
+        self.assertEqual(apply[apply.index("--approve-region") + 1], "eastus2")
+        self.assertNotIn("SRE_AGENT_IDENTITY_CLIENT_ID", result.stderr)
+        self.assertIn(f"SRE_AGENT_IDENTITY_CLIENT_ID={SRE_IDENTITY}", result.stdout)
+        grants = next(cmd for cmd in commands if "--agent-identity-client-id" in cmd)
+        self.assertLess(commands.index(verify), commands.index(grants))
+        self.assertEqual(grants[grants.index("--agent-identity-client-id") + 1], SRE_IDENTITY)
+        self.assertEqual(grants[grants.index("--ledger-client-id") + 1], CLIENT)
+
+    def test_declining_sre_review_or_final_confirmation_only_runs_the_offline_plan(self):
+        for choices in (("",), ("yes", "no")):
+            with self.subTest(choices=choices):
+                result, commands = self.run_setup(
+                    "--interactive", ENABLE_SRE_AGENT="true", answers=("",) * 7 + ("current",) + choices,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("cancelled", result.stderr)
+                self.assertEqual([cmd[1] for cmd in commands], ["scripts/provision-sre-agent.py"])
+                self.assertIn("plan", commands[0])
+
+    def test_sre_apply_requires_approval_for_the_exact_offline_plan_before_any_cloud_calls(self):
+        result, commands = self.run_setup("--plan", ENABLE_SRE_AGENT="true", LOCATION="swedencentral")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([cmd[1] for cmd in commands], ["scripts/provision-sre-agent.py"])
+        self.assertIn("SRE_APPROVED_REGION=swedencentral", result.stdout)
+        digest = result.stdout.split("SRE_REVIEWED_SHA256=")[1].split()[0]
+        for changes, key in (({"SRE_REVIEWED_SHA256": ""}, "SRE_REVIEWED_SHA256"),
+                             ({"RESOURCE_GROUP": "changed"}, "SRE_REVIEWED_SHA256"),
+                             ({"SRE_APPROVED_REGION": "eastus2"}, "SRE_APPROVED_REGION")):
+            with self.subTest(changes=changes):
+                options = dict(ENABLE_SRE_AGENT="true", LOCATION="swedencentral",
+                               SRE_REVIEWED_SHA256=digest, SRE_APPROVED_REGION="swedencentral")
+                result, commands = self.run_setup(**{**options, **changes})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(key, result.stderr)
+                self.assertFalse(any(cmd[0] == "az" or "scripts/check-deployment-permissions.py" in cmd
+                                     for cmd in commands))
+
+    def test_sre_identity_mismatch_stops_before_grants(self):
+        result, commands = self.run_setup(
+            "--interactive", ENABLE_SRE_AGENT="true", ENABLE_SRE_GRANTS="true",
+            SRE_LEDGER_CLIENT_ID=CLIENT, SRE_AGENT_IDENTITY_CLIENT_ID=DEPLOYMENT_APP,
+            answers=("",) * 7 + ("current", "yes", "yes"),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SRE_AGENT_IDENTITY_CLIENT_ID", result.stderr)
+        self.assertTrue(any("verify" in cmd for cmd in commands))
+        self.assertFalse(any("--agent-identity-client-id" in cmd for cmd in commands))
+
+    def test_grants_without_sre_provisioning_still_need_an_existing_identity(self):
+        result, commands = self.run_setup(ENABLE_SRE_GRANTS="true", SRE_LEDGER_CLIENT_ID=CLIENT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SRE_AGENT_IDENTITY_CLIENT_ID", result.stderr)
+        self.assertFalse(any(cmd[0] == "az" for cmd in commands))
+
     def test_standalone_permission_check_runs_only_the_reader_without_deployment_inputs(self):
         result, commands = self.run_setup("--check-permissions", ENABLE_APPS="true", ENABLE_MONITORING="true",
                                           ENABLE_AKS="true", ENABLE_RUM="true", ENABLE_EVENT_HUBS="true",
-                                          DEPLOY_GRAFANA="true")
+                                          DEPLOY_GRAFANA="true", ENABLE_SRE_AGENT="true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([cmd[1] for cmd in commands], ["-c", "scripts/check-deployment-permissions.py"])
         self.assertIn("Microsoft.ContainerService", commands[-1])
@@ -752,6 +843,9 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(any(cmd[0] == "az" for cmd in commands))
 
     def test_optional_python_integrations_receive_selected_targets(self):
+        plan, _ = self.run_setup("--plan", ENABLE_SRE_AGENT="true", LOCATION="australiaeast")
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        digest = plan.stdout.split("SRE_REVIEWED_SHA256=")[1].split()[0]
         result, commands = self.run_setup(
             ENABLE_AZMON_CATALOG="true", ENABLE_DATA_AGENT="true", ENABLE_OPS_AGENT="true",
             AZMON_AUTH_MODE="ServicePrincipal",
@@ -761,8 +855,8 @@ class SetupTests(unittest.TestCase):
             LOG_ANALYTICS_RESOURCE_GROUP="source-logs", LOG_ANALYTICS_WORKSPACE="logs",
             AZURE_DEPLOYMENT_APP_ID=CLIENT, FABRIC_SP_PROFILE="isolated-profile",
             AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
-            SRE_REVIEWED_SHA256="reviewed-plan", SRE_APPROVED_REGION="australiaeast",
-            SRE_LEDGER_CLIENT_ID=CLIENT, SRE_AGENT_IDENTITY_CLIENT_ID=CLIENT,
+            LOCATION="australiaeast", SRE_REVIEWED_SHA256=digest, SRE_APPROVED_REGION="australiaeast",
+            SRE_LEDGER_CLIENT_ID=CLIENT,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         catalog = next(cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("create-azmon-mirrored-catalog.py"))

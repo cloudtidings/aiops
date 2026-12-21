@@ -255,7 +255,11 @@ def stage_plan(settings, args):
         print(f'  2. {role} for that identity on {settings.scope}')
     print(f'  3. Microsoft.App/agents {settings.agent} ({API_AGENT}): actionConfiguration.mode {MODE}, accessLevel {ACCESS_LEVEL}, upgrade channel {settings.channel}'
           + (f', model {settings.model[0]}/{settings.model[1]}' if settings.model else ', service default model'))
-    print(f'Template and parameters digest (pass to apply): {digest(settings)}')
+    if args.setup_values:
+        print(f'SRE_REVIEWED_SHA256={digest(settings)}')
+        print(f'SRE_APPROVED_REGION={settings.location}')
+    else:
+        print(f'Template and parameters digest (pass to apply): {digest(settings)}')
     if not settings.has_subscription:
         print(f'The digest is final only with --subscription-id; it currently uses {PLACEHOLDER_SUBSCRIPTION}.')
     if args.out:
@@ -399,6 +403,8 @@ def build_parser():
     parser.add_argument('--approve-region', help='type the region to confirm the region, residency, model and cost approval')
     parser.add_argument('--confirm-delete', help='type the agent name to confirm rollback --apply')
     parser.add_argument('--out', help='plan only: write the template and parameters to this folder')
+    parser.add_argument('--setup-values', action='store_true',
+                        help='Print the digest and region as named setup.sh inputs in a subscription-specific plan.')
     return parser
 
 
@@ -414,6 +420,8 @@ def main(argv=None, runner=None):
     if args.stage in ('what-if', 'verify') and not args.live:
         parser.error(f'--stage {args.stage} calls Azure read-only and needs --live')
     settings = Settings(args)
+    if args.setup_values and (args.stage != 'plan' or not settings.has_subscription):
+        parser.error('--setup-values requires --stage plan and a subscription ID')
     if args.stage == 'plan':
         return stage_plan(settings, args)
     if args.stage == 'rollback' and not args.apply:

@@ -237,6 +237,35 @@ if [[ "$aiops_sources" == combined || "$ENABLE_MONITORING" == true || "$ENABLE_D
   install_monitoring_kql=true
 fi
 
+if [[ -z "${PYTHON:-}" ]]; then
+  PYTHON=python3
+  if command -v python3.15 >/dev/null; then PYTHON=python3.15; fi
+fi
+
+if [[ "$ENABLE_SRE_AGENT" == true && "$mode" != --check-permissions && -n "$AZURE_SUBSCRIPTION_ID" ]]; then
+  tool "$PYTHON"
+  sre_args=(--subscription-id "$AZURE_SUBSCRIPTION_ID" --tenant-id "$AZURE_TENANT_ID" \
+    --resource-group "$RESOURCE_GROUP" --location "$LOCATION" --sre-agent "$SRE_AGENT_NAME")
+  sre_plan="$("$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage plan --setup-values </dev/null)" \
+    || fail "Cannot prepare the SRE Agent plan. No changes made."
+  sre_digest=
+  sre_region=
+  while IFS='=' read -r key field; do
+    case "$key" in
+      SRE_REVIEWED_SHA256) sre_digest="${field%$'\r'}" ;;
+      SRE_APPROVED_REGION) sre_region="${field%$'\r'}" ;;
+    esac
+  done <<< "$sre_plan"
+  [[ "$sre_digest" =~ ^[0-9a-f]{64}$ && "$sre_region" == "${LOCATION,,}" ]] \
+    || fail "The SRE Agent plan did not return a valid digest and matching region. No changes made."
+  if [[ "$mode" == --apply ]]; then
+    [[ "${SRE_REVIEWED_SHA256:-}" == "$sre_digest" ]] \
+      || fail "Missing or mismatched SRE_REVIEWED_SHA256. Review bash setup.sh --plan before applying."
+    [[ -n "${SRE_APPROVED_REGION:-}" && "${SRE_APPROVED_REGION,,}" == "$sre_region" ]] \
+      || fail "Missing or mismatched SRE_APPROVED_REGION. Review bash setup.sh --plan before applying."
+  fi
+fi
+
 show_plan() {
   local flag
   printf 'Target: %s / %s / %s\n' "$AZURE_SUBSCRIPTION_ID" "$RESOURCE_GROUP" "$LOCATION"
@@ -297,6 +326,13 @@ show_plan() {
   elif [[ "$ENABLE_APPS" == true ]]; then
     printf 'Publish RTI AIOps with OTel inputs only.\n'
   fi
+  if [[ "$ENABLE_SRE_AGENT" == true ]]; then
+    if [[ -n "$AZURE_SUBSCRIPTION_ID" ]]; then
+      printf '\n%s\n' "$sre_plan"
+    else
+      printf 'SRE Agent: set AZURE_SUBSCRIPTION_ID and rerun --plan to get the digest and region for review.\n'
+    fi
+  fi
 }
 if [[ "$mode" == --plan ]]; then
   show_plan
@@ -309,10 +345,6 @@ if [[ "$mode" == --apply && "$DEPLOY_KEY_VAULT" == true ]]; then exec {vault_inp
 
 check_runtime() {
   tool az
-  if [[ -z "${PYTHON:-}" ]]; then
-    PYTHON=python3
-    if command -v python3.15 >/dev/null; then PYTHON=python3.15; fi
-  fi
   tool "$PYTHON"
   "$PYTHON" -c 'import sys
 if sys.version_info < (3,10): sys.exit("Python 3.10+ is required")
@@ -386,17 +418,13 @@ if [[ "$ENABLE_APPS" == true && "$mode" != --check-permissions ]]; then
   [[ "$ONCALL_PRINCIPAL_ID" =~ $uuid_pattern ]] || fail "ONCALL_PRINCIPAL_ID must be a UUID."
   [[ "$OUTPUT_DIR" == "$ROOT/output" ]] || fail "ENABLE_APPS requires the default OUTPUT_DIR (configure-mock-live.py reads output/fabric.local.json)."
 fi
-if [[ "$ENABLE_SRE_AGENT" == true && "$mode" != --check-permissions ]]; then
-  require SRE_REVIEWED_SHA256 'digest of the reviewed SRE Agent plan'
-  require SRE_APPROVED_REGION 'type the region only after approving residency, model and cost'
-fi
 if [[ "$ENABLE_OPS_AGENT" == true && "$mode" == --interactive && -z "${OPS_AGENT_PROFILE:-}" ]]; then
   ask 'OPS_AGENT_PROFILE (Azure CLI user directory for Operations Agent only; required for a service principal deployment, Enter for the current user)'
   export OPS_AGENT_PROFILE="$REPLY"
 fi
 if [[ "$ENABLE_SRE_GRANTS" == true && "$mode" != --check-permissions ]]; then
-  require SRE_LEDGER_CLIENT_ID
-  require SRE_AGENT_IDENTITY_CLIENT_ID
+  require SRE_LEDGER_CLIENT_ID 'Application (client) ID of the Entra ledger writer app'
+  require SRE_AGENT_IDENTITY_CLIENT_ID "Client ID of the SRE Agent managed identity id-$SRE_AGENT_NAME-reader"
 fi
 if [[ "$ENABLE_MONITORING" == true && "$mode" != --check-permissions ]]; then
   require AIOPS_EMAIL
@@ -416,6 +444,11 @@ if [[ "$mode" == --interactive ]]; then
   if [[ -n "${WORKSPACE_ID:-}" ]]; then printf 'Pinned workspace: %s\n' "$WORKSPACE_ID"; fi
   printf 'Workspace Contributor app: %s; Admin (%s): %s\n' "$AZURE_DEPLOYMENT_APP_ID" "$FABRIC_ADMIN_PRINCIPAL_TYPE" "$FABRIC_ADMIN_PRINCIPAL_ID"
   show_plan
+  if [[ "$ENABLE_SRE_AGENT" == true ]]; then
+    confirm "Approve this SRE Agent plan for $sre_region, including data residency, model processing and separate charges?"
+    SRE_REVIEWED_SHA256="$sre_digest"
+    SRE_APPROVED_REGION="$sre_region"
+  fi
   if [[ "$ENABLE_AZMON_IDENTITY" == true && "$AZMON_AUTH_MODE" == WorkspaceIdentity ]]; then
     confirm "Provision a workspace identity for $WORKSPACE_NAME if missing?"
     confirm "Grant that identity the connection role including roleAssignments/write on $LOG_ANALYTICS_WORKSPACE if missing?"
@@ -723,8 +756,6 @@ if [[ "$ENABLE_MONITORING" == true ]]; then
   printf 'Monitoring rules deployed STOPPED. Delivery canary and enablement are separate approvals.\n'
 fi
 if [[ "$ENABLE_SRE_AGENT" == true ]]; then
-  sre_args=(--subscription-id "$AZURE_SUBSCRIPTION_ID" --tenant-id "$AZURE_TENANT_ID" \
-    --resource-group "$RESOURCE_GROUP" --location "$LOCATION" --sre-agent "$SRE_AGENT_NAME")
   "$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage apply --apply \
     --reviewed-sha256 "$SRE_REVIEWED_SHA256" --approve-region "$SRE_APPROVED_REGION"
   "$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage verify --live
