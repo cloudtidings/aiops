@@ -195,7 +195,7 @@ if [[ "$mode" != --plan ]]; then
   require AZURE_TENANT_ID 'tenant UUID'
   require AZURE_SUBSCRIPTION_ID 'subscription UUID'
   require FABRIC_CAPACITY_ID 'existing Fabric capacity UUID, not an ARM resource ID'
-  require AZURE_DEPLOYMENT_APP_ID 'application client UUID for workspace Contributor'
+  require AZURE_DEPLOYMENT_APP_ID 'application client UUID for workspace and demo resource group Contributor'
   require FABRIC_ADMIN_PRINCIPAL_ID 'Entra user or group object UUID for workspace Admin'
   for name in AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID FABRIC_CAPACITY_ID AZURE_DEPLOYMENT_APP_ID FABRIC_ADMIN_PRINCIPAL_ID; do
     [[ "${!name}" =~ $uuid_pattern ]] || fail "$name must be a UUID."
@@ -241,8 +241,9 @@ show_plan() {
   local flag
   printf 'Target: %s / %s / %s\n' "$AZURE_SUBSCRIPTION_ID" "$RESOURCE_GROUP" "$LOCATION"
   printf 'Demo job and AKS resource group: %s\n' "$DEMO_RESOURCE_GROUP"
+  printf 'Demo access: grant Azure Contributor to %s on that group only if missing.\n' "${AZURE_DEPLOYMENT_APP_ID:-<AZURE_DEPLOYMENT_APP_ID>}"
   printf 'Fabric: create or reuse %s; verify Contributor for AZURE_DEPLOYMENT_APP_ID and Admin for FABRIC_ADMIN_PRINCIPAL_ID (%s) before integration checks.\n' "$WORKSPACE_NAME" "$FABRIC_ADMIN_PRINCIPAL_TYPE"
-  printf 'Baseline: read-only permission check -> workspace access -> register providers -> create missing resource groups -> Azure foundation -> Eventhouse and database -> verified ingestor grant -> collector -> separate demo job\n'
+  printf 'Baseline: read-only permission check -> workspace access -> register providers -> create missing resource groups -> verify demo access -> Azure foundation -> Eventhouse and database -> verified ingestor grant -> collector -> separate demo job\n'
   for flag in "${flags[@]}"; do
     printf '%s=%s\n' "$flag" "${!flag}"
   done
@@ -488,6 +489,7 @@ for group in "$RESOURCE_GROUP" "$DEMO_RESOURCE_GROUP"; do
     *) fail "Unexpected response checking resource group $group. Expected true or false." ;;
   esac
 done
+"$PYTHON" scripts/setup-demo-access.py --apply </dev/null
 
 if [[ "$DEPLOY_KEY_VAULT" == true ]]; then
   if [[ "$mode" == --interactive ]]; then

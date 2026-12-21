@@ -73,19 +73,26 @@ def find_service_principal_id(azure, app_id):
         raise FabricError("The deployment service principal has no valid object ID.") from exc
 
 
-def has_assignment(lookup, principal_id, scope, role_id):
+def role_assignments(lookup, principal_id, scope, *options):
     assignments = lookup(
         "role", "assignment", "list", "--assignee-object-id", principal_id,
-        "--scope", scope, "--role", role_id, "--fill-principal-name", "false",
+        "--scope", scope, *options, "--fill-principal-name", "false",
     )
-    if not isinstance(assignments, list):
-        raise FabricError("Azure CLI returned an invalid role assignment list.")
-    return any(
-        item.get("principalId", "").lower() == principal_id.lower()
-        and item.get("scope", "").lower() == scope.lower()
-        and item.get("roleDefinitionId", "").lower().endswith("/" + role_id.rsplit("/", 1)[-1].lower())
-        and not item.get("condition")
+    fields = ("principalId", "scope", "roleDefinitionId")
+    if not isinstance(assignments, list) or not all(
+        isinstance(item, dict) and all(isinstance(item.get(key), str) and item[key] for key in fields)
         for item in assignments
+    ):
+        raise FabricError("Azure CLI returned an invalid role assignment list.")
+    return [item for item in assignments if item["principalId"].lower() == principal_id.lower()]
+
+
+def has_assignment(lookup, principal_id, scope, role_id):
+    return any(
+        item["scope"].lower() == scope.lower()
+        and item["roleDefinitionId"].lower().endswith("/" + role_id.rsplit("/", 1)[-1].lower())
+        and not item.get("condition")
+        for item in role_assignments(lookup, principal_id, scope, "--role", role_id)
     )
 
 

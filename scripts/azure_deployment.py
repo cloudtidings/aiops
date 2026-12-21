@@ -83,6 +83,10 @@ class ArmReader:
             return bootstrap.azure_json(*args, profile=self.profile)
         return bootstrap.azure_json(*args, "--subscription", self.subscription, profile=self.profile)
 
+    def deployment_principal(self):
+        return bootstrap.deployment_principal(self.cli, str(uuid.UUID(os.environ["AZURE_DEPLOYMENT_APP_ID"])),
+                                              str(uuid.UUID(os.environ["FABRIC_ADMIN_PRINCIPAL_ID"])))
+
     def _read(self, url, path, optional=False):
         parsed = urllib.parse.urlsplit(url)
         if (parsed.scheme != "https" or parsed.netloc != "management.azure.com"

@@ -12,6 +12,7 @@ from azure_deployment import ArmReader, Error, account, bootstrap, fabric_client
 
 
 identity = load_script("setup-azmon-deployment-identity")
+demo_access = load_script("setup-demo-access")
 ASSIGN = "Microsoft.Authorization/roleAssignments/write"
 DEPLOY = {"Microsoft.Resources/deployments/read", "Microsoft.Resources/deployments/write"}
 
@@ -42,7 +43,7 @@ class Checks:
         self.unverified += 1
         print("UNVERIFIED: " + message)
 
-    def actions(self, arm, scope, actions, *, existing_group=False):
+    def actions(self, arm, scope, actions, *, resource_scoped=()):
         if not actions:
             return
         label = ("FABRIC_SP_PROFILE: " if arm.profile else "") + scope
@@ -61,18 +62,19 @@ class Checks:
         conditional = {a for a in actions - missing if not allowed(unconditional, a)}
         if conditional:
             self.unknown(f"Conditional grant at {label}: {', '.join(sorted(conditional))}.")
-        if existing_group and missing - DEPLOY:
+        candidates = missing.intersection(resource_scoped)
+        if candidates:
             # A role can be scoped to an existing child rather than its resource group.
             try:
                 types = {item["type"].lower() for item in arm.list(scope + "/resources", "2021-04-01")}
-                narrower = {a for a in missing - DEPLOY if
+                narrower = {a for a in candidates if
                             (a == ASSIGN and not enabled("ENABLE_SRE_AGENT") and
                              types.intersection({"microsoft.dashboard/grafana", "microsoft.eventhub/namespaces",
                                                  "microsoft.containerservice/managedclusters"}))
                             or any(a.lower().startswith(t + "/") for t in types)}
             except Error as exc:
                 self.unknown(str(exc))
-                narrower = missing - DEPLOY
+                narrower = candidates
             if narrower:
                 self.unknown(f"Not granted at {label}; check resource-scoped grants: {', '.join(sorted(narrower))}.")
                 missing = missing - narrower
@@ -113,7 +115,7 @@ def group_actions(checks):
     return {"RESOURCE_GROUP": monitoring, "DEMO_RESOURCE_GROUP": demo}
 
 
-def check_azure(checks, arm, providers):
+def check_azure(checks, arm, providers, caller, principal):
     subscription = set()
     groups = {}
     for provider in providers:
@@ -127,11 +129,24 @@ def check_azure(checks, arm, providers):
         groups[key] = arm.get(group, "2022-09-01", optional=True) is not None
         if not groups[key]:
             subscription.add("Microsoft.Resources/subscriptions/resourceGroups/write")
+            print(f"PLAN: Create resource group {group} on apply. Checking inherited subscription actions.")
+        resource_scoped = actions - DEPLOY
+        if key == "DEMO_RESOURCE_GROUP":
+            if demo_access.has_access(arm, principal, group if groups[key] else arm.root):
+                print(f"PASS: Deployment service principal already has Azure Contributor or Owner on {group}.")
+            else:
+                print(f"PLAN: Grant Azure Contributor on {group} to the deployment service principal.")
+                # Only that SP can rely on the planned grant for job and AKS writes.
+                if (caller["type"] == "servicePrincipal"
+                        and caller.get("name", "").lower() == os.environ["AZURE_DEPLOYMENT_APP_ID"].lower()):
+                    actions = {ASSIGN}
+                else:
+                    actions.add(ASSIGN)
+                resource_scoped.discard(ASSIGN)
+        if not groups[key]:
             subscription.update(actions)
-            checks.unknown(f"{group} does not exist; checking inherited subscription actions only. "
-                           "An administrator can pre-create the group and grant narrower access.")
         else:
-            checks.actions(arm, group, actions, existing_group=True)
+            checks.actions(arm, group, actions, resource_scoped=resource_scoped)
     checks.actions(arm, arm.root, subscription)
     return groups["RESOURCE_GROUP"], "Microsoft.KeyVault/register/action" not in subscription
 
@@ -314,10 +329,9 @@ def main(providers):
         if enabled("ENABLE_APPS"):
             checks.unknown("Rayfin requires its own user login. Graph permission to configure the SPA is not tested.")
         checks.unknown("Tenant-level Fabric policies, Azure Policy, deny assignments and actual writes are not tested.")
-        group_exists, vault_registered = check_azure(checks, arm, providers)
-        principal = bootstrap.deployment_principal(arm.cli, os.environ["AZURE_DEPLOYMENT_APP_ID"].lower(),
-                                                   os.environ["FABRIC_ADMIN_PRINCIPAL_ID"].lower())
+        principal = arm.deployment_principal()
         print("PASS: Deployment service principal resolved in Entra.")
+        group_exists, vault_registered = check_azure(checks, arm, providers, caller, principal)
         workspace_principal = check_workspace(checks, fabric_client(azmon=mode == azmon.WORKSPACE), principal, mode)
         reader = None
         if mode:
