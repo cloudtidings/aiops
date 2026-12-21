@@ -57,6 +57,12 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
   before `--apply` writes and after interactive confirmation. Report
   unverified permissions separately and stop on blockers. Do not elevate
   the deployment account or read any secret value in preflight.
+- Demo group access (proposed): keep the configured subscription and region
+  as inputs. Check the active tenant before Entra lookups; use subscription
+  arguments only on Azure resource commands. Create `DEMO_RESOURCE_GROUP`
+  if missing, then ensure and verify Azure Contributor for the deployment
+  service principal at that group only before deploying workloads. Reuse
+  sufficient grants; leave AKS administrator permissions cluster-scoped.
 - When any Azure Monitor stage is selected, ask for `ServicePrincipal`
   (backwards-compatible default) or `WorkspaceIdentity`. For the latter use
   the signed-in user for Fabric management and the target workspace identity
@@ -75,6 +81,7 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
 | Microsoft.Network/privateDnsZones and virtualNetworkLinks | 1 each | No conflicting VNet link; 0 new if reusing a linked zone |
 | Microsoft.Network/privateEndpoints/privateDnsZoneGroups | 1 | Permission to join the zone |
 | Microsoft.Authorization/roleAssignments | 1 | Only for new connection, secret-scoped |
+| Demo resource group and role assignment | 1 each | Only when missing, no subscription-wide grant |
 | Fabric workspace identity | 1 | Only for workspace identity mode, when absent and approved |
 | Log Analytics role assignment | 1 | Only on the selected workspace, for the chosen identity |
 
