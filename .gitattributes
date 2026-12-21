@@ -1,0 +1,2 @@
+/setup.sh text eol=lf
+/k8s/otel-demo/files/web-vitals.js text eol=lf
