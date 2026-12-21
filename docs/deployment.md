@@ -92,7 +92,7 @@ be disabled. There is no silent fallback when prerequisites are missing.
 | `ENABLE_APPS` | Requires Node.js 24+, npm, npx and a Rayfin user login. Deploys both apps, calls the live configuration script, then redeploys the configured bundles. Secrets and viewer grants remain separate; see [the app guide](mock-apps.md). |
 | `ENABLE_AZMON_IDENTITY` | Sets up grants for an existing `AZURE_DEPLOYMENT_APP_ID`. Requires `LOG_ANALYTICS_RESOURCE_GROUP` and `LOG_ANALYTICS_WORKSPACE`. No secret is created. |
 | `ENABLE_AZMON_CONNECTION` | Calls the connection tool using preauthenticated `FABRIC_SP_PROFILE` and `KEY_VAULT_READER_PROFILE`, plus `AZURE_KEY_VAULT_NAME`, `AZURE_KEY_VAULT_SECRET_NAME`, and `AZMON_CONNECTION_NAME`. Set `AZMON_CONNECTION_ID` to reuse a connection. |
-| `ENABLE_AZMON_CATALOG` | Mirrors only the three AIOps tables. Requires the preauthenticated service-principal profile, `AZURE_DEPLOYMENT_APP_ID`, source workspace name/group, `AZMON_CONNECTION_ID`, `LOG_ANALYTICS_WORKSPACE_ID`, and `AZMON_CATALOG_NAME`. Obtain the connection ID first when creating a new connection. |
+| `ENABLE_AZMON_CATALOG` | Mirrors all current and future source tables at the root scope. Validates the target against `WORKSPACE_NAME`, the workspace ID, and `FABRIC_CAPACITY_ID`. Requires the preauthenticated service-principal profile, `AZURE_DEPLOYMENT_APP_ID`, source workspace name/group, `AZMON_CONNECTION_ID`, `LOG_ANALYTICS_WORKSPACE_ID`, and `AZMON_CATALOG_NAME`. Obtain the connection ID first when creating a new connection. |
 | `ENABLE_MONITORING` | Installs monitoring KQL and reconciles **stopped** rules. Requires Node.js 24+ and approved `AIOPS_EMAIL` and `AIOPS_TEAMS` recipients. Delivery canary and enabling notifications remain separate approvals. |
 | `ENABLE_SRE_AGENT` | Provisions and verifies the Azure SRE Agent in the monitoring group. Requires `SRE_REVIEWED_SHA256` from the existing provisioner's plan and `SRE_APPROVED_REGION`; the SRE portal gates remain separate. |
 | `ENABLE_DATA_AGENT`, `ENABLE_OPS_AGENT` | Install prerequisite monitoring/SRE KQL and deploy the requested Fabric agents. Operations Agent stays stopped pending portal review. |
@@ -465,6 +465,15 @@ mechanism, then use `--apply` after approving the scope:
 python3 scripts/create-azmon-mirrored-catalog.py
 python3 scripts/create-azmon-mirrored-catalog.py --apply
 ```
+
+The main setup script passes `--aiops --all-tables --workspace-name "$WORKSPACE_NAME"`
+with explicit target IDs. This retains workspace ID, capacity, connection, and
+source validation while mirroring the root scope without a `mountedTables`
+restriction. Existing restricted catalogs are rejected rather than silently
+expanded. For direct calls, `--aiops` without `--all-tables` still selects only
+`AppRequests`, `AppTraces`, and `ContainerLogV2`; its expected workspace name
+defaults to `AIops Workspace` unless overridden with `--workspace-name`.
+`--all-tables` cannot be combined with `--scope`.
 
 For another Log Analytics workspace, supply its name, resource group, and
 subscription. The signed-in service principal must be able to read that

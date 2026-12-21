@@ -272,21 +272,26 @@ def verify_aiops_catalog(client, path, catalog_id, args, mounted):
         raise bootstrap.FabricError("Invalid catalog definition source.")
     details = source["typeProperties"]
     actual = properties.get("mountedTables")
+    tables_match = ("mountedTables" not in properties if mounted is None else
+                    isinstance(actual, list) and len(actual) == len(mounted)
+                    and all(table in actual for table in mounted))
     if (source.get("type") != SOURCE_TYPE or str(details.get("connectionId")).lower() != args.connection_id
-            or details.get("scope") != args.scope or not isinstance(actual, list)
-            or len(actual) != len(mounted) or not all(table in actual for table in mounted)):
+            or details.get("scope") != args.scope or not tables_match):
         raise bootstrap.FabricError("Catalog definition does not match the exact AIOps binding. No automatic repair.")
 
 
 def deploy(args, client):
     production = getattr(args, "aiops", False)
+    restricted = production and not getattr(args, "all_tables", False)
+    expected_workspace = getattr(args, "workspace_name", None) or ("AIops Workspace" if production else None)
     workspace_path = f"/workspaces/{args.workspace_id}"
     print("Checking Fabric workspace...", flush=True)
     _, _, workspace = client.request("GET", workspace_path)
     if not workspace.get("capacityId"):
         raise bootstrap.FabricError("The Fabric workspace is not assigned to a capacity.")
+    if expected_workspace and workspace.get("displayName") != expected_workspace:
+        raise bootstrap.FabricError("Unexpected Fabric workspace name.")
     if production and (workspace.get("id", "").lower() != args.workspace_id
-                       or workspace.get("displayName") != "AIops Workspace"
                        or workspace["capacityId"].lower() != args.capacity_id):
         raise bootstrap.FabricError("Unexpected AIOps workspace or capacity.")
     print("Checking Azure Monitor connection...", flush=True)
@@ -300,7 +305,7 @@ def deploy(args, client):
         raise bootstrap.FabricError("The connection does not match the source, credential, or required access.")
 
     mounted = None
-    if production:
+    if restricted:
         mounted = discover_aiops(client, workspace_path, args.connection_id, args.scope)
         print(json.dumps({"workspace": workspace["displayName"], "connection": connection["displayName"],
                           "catalog": args.name, "scope": args.scope, "mountedTables": mounted,
@@ -337,7 +342,7 @@ def deploy(args, client):
               flush=True)
         return
 
-    if not production:
+    if not restricted:
         print("Discovering source tables...", flush=True)
         connection_query = urllib.parse.urlencode({"connectionId": args.connection_id, "recursive": "true"})
         scopes = list_pages(client, workspace_path + "/catalogmirroring/scopes?" + connection_query)
@@ -386,8 +391,13 @@ def deploy(args, client):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--aiops", action="store_true",
-                        help="Only AppRequests, AppTraces and ContainerLogV2, with explicit IDs and name.")
+                        help="Validate explicit IDs and name; select only AppRequests, AppTraces and ContainerLogV2 "
+                             "unless --all-tables is supplied.")
+    parser.add_argument("--all-tables", action="store_true",
+                        help="With --aiops, mirror the root scope: all current and future tables.")
     parser.add_argument("--capacity-id", type=bootstrap.uuid_argument, help="Approved AIOps capacity UUID.")
+    parser.add_argument("--workspace-name",
+                        help="Expected Fabric workspace display name. Defaults to AIops Workspace with --aiops.")
     parser.add_argument("--scope", action="append", default=[],
                         help="AIOps selectable scope segment; repeat in root-first order. Omit for root.")
     parser.add_argument("--workspace-id", type=bootstrap.uuid_argument,
@@ -407,13 +417,18 @@ def main():
                         default=os.environ.get("AZURE_TENANT_ID", "0e3a70ba-c59d-43d2-b4d0-91f9cb142532"))
     parser.add_argument("--name", help="Mirrored catalog name.")
     parser.add_argument("--apply", action="store_true",
-                        help="Create the catalog if absent. Without --aiops this mirrors all current and future tables.")
+                        help="Create the catalog if absent. Without --aiops, or with --all-tables, "
+                             "this mirrors all current and future tables.")
     parser.add_argument("--output-to-stderr", action="store_true",
                         help="Write progress and results to standard error instead of standard output.")
     # Disable all demo defaults before argparse converts them, even if stale environment IDs are invalid.
     if "--aiops" in sys.argv[1:]:
         parser.set_defaults(workspace_id=None, app_id=None, tenant_id=None, resource_group=None, subscription=None)
     args = parser.parse_args()
+    if args.workspace_name is not None and not args.workspace_name.strip():
+        parser.error("--workspace-name must not be blank.")
+    if args.all_tables and (not args.aiops or args.scope):
+        parser.error("--all-tables requires --aiops and cannot be combined with --scope.")
     if args.aiops:
         if not (args.workspace_id and args.capacity_id and args.app_id and args.tenant_id
                 and args.connection_id and args.source_workspace_id and args.name and args.name.strip()):

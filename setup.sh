@@ -241,7 +241,8 @@ if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
   "$PYTHON" scripts/create-azmon-connection.py
 fi
 if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
-  "$PYTHON" scripts/create-azmon-mirrored-catalog.py --aiops --workspace-id "$FABRIC_WORKSPACE_ID" \
+  "$PYTHON" scripts/create-azmon-mirrored-catalog.py --aiops --all-tables \
+    --workspace-id "$FABRIC_WORKSPACE_ID" --workspace-name "$WORKSPACE_NAME" \
     --capacity-id "$FABRIC_CAPACITY_ID" --app-id "$AZURE_DEPLOYMENT_APP_ID" --tenant-id "$AZURE_TENANT_ID" \
     --connection-id "$AZMON_CONNECTION_ID" --source-workspace-id "$LOG_ANALYTICS_WORKSPACE_ID" \
     --name "$AZMON_CATALOG_NAME" --apply
