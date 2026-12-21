@@ -46,9 +46,81 @@ ENABLE_OPS_AGENT="${ENABLE_OPS_AGENT:-true}"
 ENABLE_SRE_GRANTS="${ENABLE_SRE_GRANTS:-true}"
 SRE_AGENT_NAME="${SRE_AGENT_NAME:-sre-aiops}"
 MONITORING_APP_NAME="${MONITORING_APP_NAME:-app-observability}"
+GRAFANA_ADMIN_PRINCIPAL_TYPE="${GRAFANA_ADMIN_PRINCIPAL_TYPE:-User}"
+AKS_ADMIN_PRINCIPAL_TYPE="${AKS_ADMIN_PRINCIPAL_TYPE:-User}"
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-require() { [[ -n "${!1:-}" ]] || fail "Set $1 before deployment."; }
+usage="Usage: bash setup.sh [--plan|--apply|--interactive]"
+mode="${1:---plan}"
+(( $# <= 1 )) || fail "$usage"
+case "$mode" in
+  --plan|--apply|--interactive) ;;
+  *) fail "$usage" ;;
+esac
+
+uuid_pattern='^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$'
+ask() {
+  printf '%s: ' "$1" >&2
+  shift
+  IFS=$' \t\r' read -r "$@" REPLY || fail "Input ended. Deployment cancelled; no changes made."
+}
+require() {
+  local key=$1 hint=${2:-}
+  if [[ "$mode" == --interactive ]]; then
+    while [[ -z "${!key:-}" || ( "$key" == *_ID && ! "${!key:-}" =~ $uuid_pattern ) ]]; do
+      if [[ -n "${!key:-}" ]]; then printf '%s must be a UUID.\n' "$key" >&2; fi
+      case "$key" in
+        AIOPS_EMAIL|AIOPS_TEAMS)
+          ask "$key (approved comma-separated addresses, hidden)" -s
+          printf '\n' >&2 ;;
+        *) ask "$key${hint:+ ($hint)}" ;;
+      esac
+      if [[ -z "$REPLY" ]]; then printf '%s is required.\n' "$key" >&2; fi
+      export "$key=$REPLY"
+    done
+  fi
+  [[ -n "${!key:-}" ]] || fail "Set $key before deployment."
+}
+prompt_default() {
+  local key=$1 hint=${2:-}
+  while true; do
+    ask "$key${hint:+ ($hint)} [${!key}]"
+    REPLY="${REPLY:-${!key}}"
+    case "$key" in
+      *_PRINCIPAL_TYPE)
+        if [[ "$REPLY" != User && "$REPLY" != Group && ( "$key" == FABRIC_ADMIN_PRINCIPAL_TYPE || "$REPLY" != ServicePrincipal ) ]]; then
+          printf 'Enter %s.\n' "$hint" >&2
+          continue
+        fi ;;
+      EVENTHOUSE_NAME|KUSTO_DATABASE)
+        if [[ ! "$REPLY" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+          printf 'Use only letters, digits, underscores, periods and hyphens.\n' >&2
+          continue
+        fi ;;
+      DEMO_RESOURCE_GROUP)
+        if [[ "${REPLY,,}" == "${RESOURCE_GROUP,,}" ]]; then
+          printf 'Monitoring and demo resource groups must be different.\n' >&2
+          continue
+        fi ;;
+    esac
+    printf -v "$key" '%s' "$REPLY"
+    return
+  done
+}
+prompt_switch() {
+  local key=$1 label=${2:-$1} choices=y/N
+  if [[ "${!key}" == true ]]; then choices=Y/n; fi
+  while true; do
+    ask "$label [$choices]"
+    case "${REPLY,,}" in
+      '') return ;;
+      y|yes|true) printf -v "$key" '%s' true; return ;;
+      n|no|false) printf -v "$key" '%s' false; return ;;
+      *) printf 'Enter yes or no.\n' >&2 ;;
+    esac
+  done
+}
+
 tool() { command -v "$1" >/dev/null || fail "Required command not found: $1"; }
 value() {
   "$PYTHON" -c 'import json,sys
@@ -64,12 +136,63 @@ output() {
   printf '%s\n' "$result"
 }
 
-for flag in DEPLOY_GRAFANA DEPLOY_FABRIC_DASHBOARDS RUN_DEMO UPDATE_SCHEMA \
-  ENABLE_AZMON_IDENTITY ENABLE_AZMON_CONNECTION ENABLE_AZMON_CATALOG ENABLE_AKS PROVISION_AKS \
-  ENABLE_RUM ENABLE_EVENT_HUBS ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_AGENT \
-  ENABLE_DATA_AGENT ENABLE_OPS_AGENT ENABLE_SRE_GRANTS; do
+flags=(DEPLOY_GRAFANA DEPLOY_FABRIC_DASHBOARDS RUN_DEMO UPDATE_SCHEMA
+  ENABLE_AZMON_IDENTITY ENABLE_AZMON_CONNECTION ENABLE_AZMON_CATALOG ENABLE_AKS PROVISION_AKS
+  ENABLE_RUM ENABLE_EVENT_HUBS ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_AGENT
+  ENABLE_DATA_AGENT ENABLE_OPS_AGENT ENABLE_SRE_GRANTS)
+for flag in "${flags[@]}"; do
   [[ "${!flag}" == true || "${!flag}" == false ]] || fail "$flag must be true or false."
 done
+
+choose_components() {
+  local selection flag
+  printf '\nComponents:\n' >&2
+  printf '  baseline - new workspace: choose dashboards, skip optional integrations, job execution and schema updates\n' >&2
+  printf '  custom   - choose each stage (Enter keeps its configured value)\n' >&2
+  printf '  current  - use environment switches as-is (unset switches default to true)\n' >&2
+  while true; do
+    ask 'Components [baseline]'
+    case "${REPLY,,}" in
+      ''|baseline) selection=baseline; break ;;
+      custom) selection=custom; break ;;
+      current) return ;;
+      *) printf 'Enter baseline, custom or current.\n' >&2 ;;
+    esac
+  done
+  for flag in "${flags[@]}"; do
+    if [[ "$selection" == baseline && "$flag" != DEPLOY_* ]] ||
+       [[ "$ENABLE_AKS" == false && ( "$flag" == PROVISION_AKS || "$flag" == ENABLE_RUM ) ]]; then
+      printf -v "$flag" '%s' false
+    else
+      prompt_switch "$flag"
+    fi
+  done
+}
+
+if [[ "$mode" != --plan ]]; then
+  if [[ "$mode" == --interactive ]]; then
+    printf 'Interactive setup. Enter accepts [defaults]. No changes until you confirm. Do not enter secrets.\n' >&2
+  fi
+  require AZURE_TENANT_ID 'tenant UUID'
+  require AZURE_SUBSCRIPTION_ID 'subscription UUID'
+  require FABRIC_CAPACITY_ID 'existing Fabric capacity UUID, not an ARM resource ID'
+  require AZURE_DEPLOYMENT_APP_ID 'application client UUID for workspace Contributor'
+  require FABRIC_ADMIN_PRINCIPAL_ID 'Entra user or group object UUID for workspace Admin'
+  for name in AZURE_DEPLOYMENT_APP_ID FABRIC_ADMIN_PRINCIPAL_ID; do
+    [[ "${!name}" =~ $uuid_pattern ]] || fail "$name must be a UUID."
+  done
+  if [[ "$mode" == --interactive ]]; then
+    if [[ -n "${WORKSPACE_ID:-}" ]]; then require WORKSPACE_ID; fi
+    prompt_default FABRIC_ADMIN_PRINCIPAL_TYPE 'User or Group'
+    for name in RESOURCE_GROUP DEMO_RESOURCE_GROUP LOCATION WORKSPACE_NAME EVENTHOUSE_NAME KUSTO_DATABASE; do
+      prompt_default "$name"
+    done
+    choose_components
+  fi
+  [[ "$FABRIC_ADMIN_PRINCIPAL_TYPE" == User || "$FABRIC_ADMIN_PRINCIPAL_TYPE" == Group ]] \
+    || fail "FABRIC_ADMIN_PRINCIPAL_TYPE must be User or Group."
+  [[ "${RESOURCE_GROUP,,}" != "${DEMO_RESOURCE_GROUP,,}" ]] || fail "Monitoring and demo resource groups must be different."
+fi
 
 prerequisites=()
 if [[ "$ENABLE_APPS" == true ]]; then prerequisites+=(apps); fi
@@ -81,65 +204,61 @@ if [[ "$aiops_sources" == combined || "$ENABLE_MONITORING" == true || "$ENABLE_D
   if [[ "$ENABLE_AZMON_CATALOG" == false ]]; then prerequisites+=(monitoring); fi
 fi
 
-case "${1:---plan}" in
-  --plan)
-    printf 'Target: %s / %s / %s\n' "$AZURE_SUBSCRIPTION_ID" "$RESOURCE_GROUP" "$LOCATION"
-    printf 'Demo job and AKS resource group: %s\n' "$DEMO_RESOURCE_GROUP"
-    printf 'Fabric: create or reuse %s; verify Contributor for AZURE_DEPLOYMENT_APP_ID and Admin for FABRIC_ADMIN_PRINCIPAL_ID (%s) before integration checks.\n' "$WORKSPACE_NAME" "$FABRIC_ADMIN_PRINCIPAL_TYPE"
-    printf 'Baseline: workspace access -> register providers -> create missing resource groups -> Azure foundation -> Eventhouse and database -> verified ingestor grant -> collector -> separate demo job\n'
-    for flag in DEPLOY_GRAFANA DEPLOY_FABRIC_DASHBOARDS RUN_DEMO UPDATE_SCHEMA ENABLE_AZMON_IDENTITY \
-      ENABLE_AZMON_CONNECTION ENABLE_AZMON_CATALOG ENABLE_AKS ENABLE_RUM ENABLE_EVENT_HUBS \
-      ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_AGENT ENABLE_DATA_AGENT ENABLE_OPS_AGENT ENABLE_SRE_GRANTS; do
-      printf '%s=%s\n' "$flag" "${!flag}"
-    done
-    printf 'Offline plan only. Existing Fabric capacity required. Run with --apply to create billable resources.\n'
-    printf 'PROVISION_AKS=%s (used only with ENABLE_AKS=true). Event Hubs creates only the broker foundation.\n' "$PROVISION_AKS"
-    if [[ "$ENABLE_APPS" == true ]]; then
-      printf 'Apps require the existing on-call schema and ONCALL_ACCESS_CONFIRMED=true after reviewing user grants.\n'
-    fi
-    if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
-      printf 'Mirror all current and future tables. Register all materialized tables with query acceleration in %s / %s / %s on each run.\n' "$WORKSPACE_NAME" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
-    fi
-    if [[ "$install_monitoring_kql" == true ]]; then
-      printf 'Monitoring KQL requires queryable external tables: AppRequests, AppTraces, ContainerLogV2.\n'
-    fi
-    if [[ "$aiops_sources" == combined ]]; then
-      printf 'Install monitoring KQL before publishing RTI AIOps with combined Azure Monitor and OTel inputs.\n'
-    elif [[ "$ENABLE_APPS" == true ]]; then
-      printf 'Publish RTI AIOps with OTel inputs only.\n'
-    fi
-    exit 0 ;;
-  --apply) [[ $# == 1 ]] || fail "Usage: bash setup.sh [--plan|--apply]" ;;
-  *) fail "Usage: bash setup.sh [--plan|--apply]" ;;
-esac
-
-for name in AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID FABRIC_CAPACITY_ID; do require "$name"; done
-uuid_pattern='^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$'
-for name in AZURE_DEPLOYMENT_APP_ID FABRIC_ADMIN_PRINCIPAL_ID; do
-  require "$name"
-  [[ "${!name}" =~ $uuid_pattern ]] || fail "$name must be a UUID."
-done
-[[ "$FABRIC_ADMIN_PRINCIPAL_TYPE" == User || "$FABRIC_ADMIN_PRINCIPAL_TYPE" == Group ]] \
-  || fail "FABRIC_ADMIN_PRINCIPAL_TYPE must be User or Group."
-[[ "${RESOURCE_GROUP,,}" != "${DEMO_RESOURCE_GROUP,,}" ]] || fail "Monitoring and demo resource groups must be different."
-tool az
-if [[ -z "${PYTHON:-}" ]]; then
-  PYTHON=python3
-  if command -v python3.15 >/dev/null; then PYTHON=python3.15; fi
+show_plan() {
+  local flag
+  printf 'Target: %s / %s / %s\n' "$AZURE_SUBSCRIPTION_ID" "$RESOURCE_GROUP" "$LOCATION"
+  printf 'Demo job and AKS resource group: %s\n' "$DEMO_RESOURCE_GROUP"
+  printf 'Fabric: create or reuse %s; verify Contributor for AZURE_DEPLOYMENT_APP_ID and Admin for FABRIC_ADMIN_PRINCIPAL_ID (%s) before integration checks.\n' "$WORKSPACE_NAME" "$FABRIC_ADMIN_PRINCIPAL_TYPE"
+  printf 'Baseline: workspace access -> register providers -> create missing resource groups -> Azure foundation -> Eventhouse and database -> verified ingestor grant -> collector -> separate demo job\n'
+  for flag in "${flags[@]}"; do
+    printf '%s=%s\n' "$flag" "${!flag}"
+  done
+  printf 'PROVISION_AKS is used only with ENABLE_AKS=true. Event Hubs creates only the broker foundation.\n'
+  if [[ "$ENABLE_APPS" == true ]]; then
+    printf 'Apps require the existing on-call schema and ONCALL_ACCESS_CONFIRMED=true after reviewing user grants.\n'
+  fi
+  if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
+    printf 'Mirror all current and future tables. Register all materialized tables with query acceleration in %s / %s / %s on each run.\n' "$WORKSPACE_NAME" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
+  fi
+  if [[ "$install_monitoring_kql" == true ]]; then
+    printf 'Monitoring KQL requires queryable external tables: AppRequests, AppTraces, ContainerLogV2.\n'
+  fi
+  if [[ "$aiops_sources" == combined ]]; then
+    printf 'Install monitoring KQL before publishing RTI AIOps with combined Azure Monitor and OTel inputs.\n'
+  elif [[ "$ENABLE_APPS" == true ]]; then
+    printf 'Publish RTI AIOps with OTel inputs only.\n'
+  fi
+}
+if [[ "$mode" == --plan ]]; then
+  show_plan
+  printf 'Offline plan only. Existing Fabric capacity required. Run with --apply to create billable resources.\n'
+  exit 0
 fi
-tool "$PYTHON"
-"$PYTHON" -c 'import sys
+
+check_runtime() {
+  tool az
+  if [[ -z "${PYTHON:-}" ]]; then
+    PYTHON=python3
+    if command -v python3.15 >/dev/null; then PYTHON=python3.15; fi
+  fi
+  tool "$PYTHON"
+  "$PYTHON" -c 'import sys
 if sys.version_info < (3,10): sys.exit("Python 3.10+ is required")
 print("Deployment Python:", sys.version.split()[0])'
-if [[ "$DEPLOY_GRAFANA" == true ]]; then require GRAFANA_ADMIN_PRINCIPAL_ID; fi
+}
+if [[ "$mode" == --apply ]]; then check_runtime; fi
+if [[ "$DEPLOY_GRAFANA" == true ]]; then
+  require GRAFANA_ADMIN_PRINCIPAL_ID 'Grafana administrator object UUID'
+  if [[ "$mode" == --interactive ]]; then prompt_default GRAFANA_ADMIN_PRINCIPAL_TYPE 'User, Group or ServicePrincipal'; fi
+fi
 if [[ "$ENABLE_AKS" == true ]]; then
   if [[ "$PROVISION_AKS" == true ]]; then
-    require AKS_ADMIN_PRINCIPAL_ID
+    require AKS_ADMIN_PRINCIPAL_ID 'AKS administrator object UUID'
+    if [[ "$mode" == --interactive ]]; then prompt_default AKS_ADMIN_PRINCIPAL_TYPE 'User, Group or ServicePrincipal'; fi
   else
     for name in AKS_CLUSTER AKS_HELM_VALUES; do require "$name"; done
     [[ -f "$AKS_HELM_VALUES" ]] || fail "AKS_HELM_VALUES must be an existing reviewed Helm values file."
   fi
-  for command in kubectl kubelogin helm; do tool "$command"; done
 fi
 [[ "$ENABLE_RUM" == false || "$ENABLE_AKS" == true ]] || fail "ENABLE_RUM requires ENABLE_AKS and its workload identity."
 if [[ "$ENABLE_EVENT_HUBS" == true ]]; then require FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID; fi
@@ -149,8 +268,16 @@ fi
 if [[ "$ENABLE_AZMON_CONNECTION" == true || "$ENABLE_AZMON_CATALOG" == true ]]; then require FABRIC_SP_PROFILE; fi
 if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
   require KEY_VAULT_READER_PROFILE
+  if [[ "$mode" == --interactive && -z "${AZMON_CONNECTION_ID:-}" ]]; then
+    ask 'AZMON_CONNECTION_ID (existing UUID, or Enter to create a connection using Key Vault)'
+    export AZMON_CONNECTION_ID="$REPLY"
+  fi
   if [[ -z "${AZMON_CONNECTION_ID:-}" ]]; then
-    for name in AZURE_KEY_VAULT_NAME AZURE_KEY_VAULT_SECRET_NAME AZMON_CONNECTION_NAME; do require "$name"; done
+    require AZURE_KEY_VAULT_NAME
+    require AZURE_KEY_VAULT_SECRET_NAME 'secret name only, never the value'
+    require AZMON_CONNECTION_NAME
+  else
+    require AZMON_CONNECTION_ID
   fi
 fi
 if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
@@ -160,19 +287,17 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
     require LOG_ANALYTICS_WORKSPACE_ID
   fi
 fi
-if [[ "$ENABLE_APPS" == true || "$install_monitoring_kql" == true ]]; then
-  tool node
-  node -e 'if (Number(process.versions.node.split(".")[0]) < 24) throw Error("Node.js 24+ is required")'
-fi
 if [[ "$ENABLE_APPS" == true ]]; then
+  if [[ "$mode" == --interactive && "${ONCALL_ACCESS_CONFIRMED:-}" != true ]]; then
+    ONCALL_ACCESS_CONFIRMED=false
+    prompt_switch ONCALL_ACCESS_CONFIRMED 'Have you verified database read and OnCallRoster Table Ingestor access for app users?'
+  fi
   [[ "${ONCALL_ACCESS_CONFIRMED:-}" == true ]] || fail "Verify app users have database read and OnCallRoster Table Ingestor access before setting ONCALL_ACCESS_CONFIRMED=true. See docs/mock-apps.md."
-  tool npm
-  tool npx
   [[ "$OUTPUT_DIR" == "$ROOT/output" ]] || fail "ENABLE_APPS requires the default OUTPUT_DIR (configure-mock-live.py reads output/fabric.local.json)."
 fi
 if [[ "$ENABLE_SRE_AGENT" == true ]]; then
-  require SRE_REVIEWED_SHA256
-  require SRE_APPROVED_REGION
+  require SRE_REVIEWED_SHA256 'digest of the reviewed SRE Agent plan'
+  require SRE_APPROVED_REGION 'type the region only after approving residency, model and cost'
 fi
 if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
   require SRE_LEDGER_CLIENT_ID
@@ -181,6 +306,31 @@ fi
 if [[ "$ENABLE_MONITORING" == true ]]; then
   require AIOPS_EMAIL
   require AIOPS_TEAMS
+fi
+
+if [[ "$mode" == --interactive ]]; then
+  printf '\nDeployment summary\nTenant: %s\n' "$AZURE_TENANT_ID"
+  printf 'Fabric capacity: %s; Eventhouse / database: %s / %s\n' "$FABRIC_CAPACITY_ID" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
+  if [[ -n "${WORKSPACE_ID:-}" ]]; then printf 'Pinned workspace: %s\n' "$WORKSPACE_ID"; fi
+  printf 'Workspace Contributor app: %s; Admin (%s): %s\n' "$AZURE_DEPLOYMENT_APP_ID" "$FABRIC_ADMIN_PRINCIPAL_TYPE" "$FABRIC_ADMIN_PRINCIPAL_ID"
+  show_plan
+  ask 'Apply this deployment? Resources may incur charges [y/N]'
+  case "${REPLY,,}" in
+    y|yes) ;;
+    *) printf 'Deployment cancelled; no changes made.\n' >&2; exit 0 ;;
+  esac
+  check_runtime
+fi
+if [[ "$ENABLE_AKS" == true ]]; then
+  for command in kubectl kubelogin helm; do tool "$command"; done
+fi
+if [[ "$ENABLE_APPS" == true || "$install_monitoring_kql" == true ]]; then
+  tool node
+  node -e 'if (Number(process.versions.node.split(".")[0]) < 24) throw Error("Node.js 24+ is required")'
+fi
+if [[ "$ENABLE_APPS" == true ]]; then
+  tool npm
+  tool npx
 fi
 
 # Reuse the selected CLI profile; never initiate or replace a shared login.
@@ -237,7 +387,7 @@ done
 parameters=("location=$LOCATION" "deployFabricCapacity=false" "deployManagedGrafana=$DEPLOY_GRAFANA" \
   "deployDemoJob=false" \
   "grafanaAdminPrincipalId=${GRAFANA_ADMIN_PRINCIPAL_ID:-}" \
-  "grafanaAdminPrincipalType=${GRAFANA_ADMIN_PRINCIPAL_TYPE:-User}")
+  "grafanaAdminPrincipalType=$GRAFANA_ADMIN_PRINCIPAL_TYPE")
 az deployment group create --name "$FOUNDATION_DEPLOYMENT" --resource-group "$RESOURCE_GROUP" \
   --template-file infra/main.bicep --parameters "${parameters[@]}" deployCollector=false --output none
 COLLECTOR_CLIENT_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityClientId)"
@@ -350,7 +500,7 @@ if [[ "$ENABLE_AKS" == true ]]; then
     aks_parameters=("location=$LOCATION" \
       "clusterName=${AKS_ENVIRONMENT:-demo}-aks-${AKS_PROJECT:-observability}" \
       "collectorIdentityId=$COLLECTOR_IDENTITY_ID" "adminPrincipalId=$AKS_ADMIN_PRINCIPAL_ID" \
-      "adminPrincipalType=${AKS_ADMIN_PRINCIPAL_TYPE:-User}" \
+      "adminPrincipalType=$AKS_ADMIN_PRINCIPAL_TYPE" \
       "authorizedIpRanges=${AKS_AUTHORIZED_IP_RANGES:-[]}")
     az deployment group what-if --resource-group "$DEMO_RESOURCE_GROUP" \
       --template-file infra/optional/aks-demo.bicep --parameters "${aks_parameters[@]}" \

@@ -166,6 +166,8 @@ elif kind in ("python", "python3.15", "python3"):
         print("[]")
     elif args and args[0].endswith("create-azmon-connection.py"):
         assert "--json" in args
+        for key in ("LOG_ANALYTICS_RESOURCE_GROUP", "LOG_ANALYTICS_WORKSPACE", "FABRIC_SP_PROFILE", "KEY_VAULT_READER_PROFILE"):
+            assert os.environ[key], key
         print(json.dumps({"connectionId": "00000000-0000-0000-0000-000000000006",
                           "sourceWorkspaceId": "00000000-0000-0000-0000-000000000007"}))
     elif args and args[0].endswith("deploy-aiops-monitoring.py") and "--preflight" in args:
@@ -180,7 +182,7 @@ elif kind in ("python", "python3.15", "python3"):
 
 @unittest.skipUnless(BASH and Path(BASH).is_file(), "Bash is required for offline setup tests")
 class SetupTests(unittest.TestCase):
-    def run_setup(self, mode="--apply", **overrides):
+    def run_setup(self, mode="--apply", *, answers=(), **overrides):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             runner = folder / "runner.py"
@@ -221,7 +223,7 @@ class SetupTests(unittest.TestCase):
                 env.pop("OUTPUT_DIR")
             result = subprocess.run(
                 [BASH, "-c", 'export PATH="$FAKE_BIN:$PATH"; exec bash "$SETUP_SCRIPT" "$1"', "test", mode],
-                env=env, capture_output=True, text=True, timeout=120,
+                env=env, input="".join(f"{answer}\n" for answer in answers), capture_output=True, text=True, timeout=120,
             )
             commands = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
             return result, commands
@@ -230,6 +232,63 @@ class SetupTests(unittest.TestCase):
         result, commands = self.run_setup("--plan", AZURE_DEPLOYMENT_APP_ID="", FABRIC_ADMIN_PRINCIPAL_ID="")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(commands, [])
+
+    def test_interactive_baseline_needs_explicit_confirmation_before_running_tools(self):
+        targets = ("",) * 7
+        for confirmation in (("",), ("no",), ()):
+            with self.subTest(confirmation=confirmation):
+                result, commands = self.run_setup(
+                    "--interactive", answers=targets + ("", "n", "y") + confirmation,
+                    LOCATION="", DEPLOY_GRAFANA="true", ENABLE_AKS="true", ENABLE_AZMON_CATALOG="true",
+                )
+                self.assertEqual(commands, [])
+                self.assertIn("LOCATION [australiaeast]", result.stderr)
+                self.assertIn("WORKSPACE_NAME [WKS-Observability]", result.stderr)
+                self.assertIn("DEPLOY_GRAFANA=false", result.stdout)
+                self.assertIn("ENABLE_AKS=false", result.stdout)
+                self.assertNotIn("LOG_ANALYTICS_WORKSPACE", result.stderr)
+                self.assertIn("cancelled", result.stderr)
+                self.assertEqual(result.returncode, 0 if confirmation else 1)
+
+    def test_interactive_validates_ids_and_passes_confirmed_settings_to_deployment(self):
+        result, commands = self.run_setup(
+            "--interactive", AZURE_TENANT_ID="", AZURE_SUBSCRIPTION_ID="", FABRIC_CAPACITY_ID="",
+            AZURE_DEPLOYMENT_APP_ID="", FABRIC_ADMIN_PRINCIPAL_ID="", ENABLE_AZMON_CONNECTION="true",
+            answers=("not-a-uuid", TENANT, CLIENT, CLIENT, DEPLOYMENT_APP, FABRIC_ADMIN,
+                     "Group", "rg-platform", "rg-demo", "westus2", "Chosen Workspace", "", "MyDB",
+                     "current", "source-logs", "logs", "sp profile", "reader", CLIENT, "yes"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("AZURE_TENANT_ID must be a UUID", result.stderr)
+        self.assertNotIn("AZURE_KEY_VAULT_SECRET_NAME", result.stderr)
+        self.assertIn("Chosen Workspace", result.stdout)
+        self.assertIn("MyDB", result.stdout)
+        access = next(cmd for cmd in commands if "--workspace-only" in cmd)
+        for option, value in (("--workspace-name", "Chosen Workspace"), ("--database-name", "MyDB"),
+                              ("--deployment-app-id", DEPLOYMENT_APP), ("--admin-principal-id", FABRIC_ADMIN),
+                              ("--admin-principal-type", "Group")):
+            self.assertEqual(access[access.index(option) + 1], value)
+        self.assertTrue(any("scripts/create-azmon-connection.py" in cmd for cmd in commands))
+        self.assertTrue(any("rg-demo" in cmd and "location=westus2" in cmd for cmd in commands))
+
+    def test_interactive_custom_skips_aks_dependents_and_keeps_recipients_private(self):
+        targets = ("",) * 7
+        stages = ("n", "y", "y", "n",  # Grafana, dashboards, demo, schema
+                  "n", "n", "n", "n",  # Azure Monitor stages and AKS
+                  "n", "n", "y", "n", "n", "n", "n")  # broker, apps, monitoring, agents and grants
+        recipients = ("email@example.org", "teams@example.org")
+        result, commands = self.run_setup(
+            "--interactive", answers=targets + ("custom",) + stages + recipients + ("no",),
+            ENABLE_AKS="true", ENABLE_RUM="true", AIOPS_EMAIL="", AIOPS_TEAMS="",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(commands, [])
+        self.assertIn("ENABLE_RUM=false", result.stdout)
+        self.assertIn("RUN_DEMO=true", result.stdout)
+        self.assertIn("ENABLE_MONITORING=true", result.stdout)
+        self.assertIn("AIOPS_EMAIL", result.stderr)
+        for address in recipients:
+            self.assertNotIn(address, result.stdout + result.stderr)
 
     def test_workspace_identities_required_without_azure_monitor_before_cloud_calls(self):
         for name, value in (("AZURE_DEPLOYMENT_APP_ID", ""), ("FABRIC_ADMIN_PRINCIPAL_ID", ""),
