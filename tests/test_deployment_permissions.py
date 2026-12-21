@@ -7,9 +7,11 @@ import io
 import json
 import os
 from pathlib import Path
+import ssl
 import sys
 import unittest
 from unittest.mock import Mock, patch
+import urllib.error
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
@@ -49,7 +51,7 @@ class PermissionTests(unittest.TestCase):
                      "ENABLE_AZMON_CONNECTION", "ENABLE_AZMON_CATALOG"):
             self.env[flag] = "false"
         self.permissions = [{"actions": ["*"], "notActions": ["Microsoft.Authorization/*/Write"]}]
-        self.registrations = "Registered"
+        self.registrations = {"Microsoft.ManagedIdentity": "Registered", "Microsoft.App": "Registered"}
         self.new_group = False
         self.new_demo = False
         self.demo_grants = [DEMO_GRANT]
@@ -77,7 +79,7 @@ class PermissionTests(unittest.TestCase):
         self.cli_calls.append((args, profile))
         if args[0] == "ad":
             self.assertNotIn("--subscription", args)
-        elif args[0] == "role":
+        elif args[0] in ("provider", "role"):
             self.assertEqual(args[args.index("--subscription") + 1], SUB)
         if args[:2] == ("account", "show"):
             user = {"type": "user"} if profile in ("reader", "ops", "other-tenant") else {"type": self.caller_type, "name": APP}
@@ -91,6 +93,9 @@ class PermissionTests(unittest.TestCase):
             return {"appId": APP, "signInAudience": "AzureADMyOrg"}
         if args[:3] == ("ad", "signed-in-user", "show"):
             return ADMIN
+        if args[:2] == ("provider", "show"):
+            self.assertEqual(args[args.index("--query") + 1], "registrationState")
+            return self.registrations[args[args.index("--namespace") + 1]]
         if args[:3] == ("role", "definition", "list"):
             return [{"roleType": "CustomRole", "id": ROOT + "/providers/Microsoft.Authorization/roleDefinitions/" + APP,
                      "permissions": [{"actions": list(check.identity.ACTIONS)}], "assignableScopes": [SOURCE_GROUP]}]
@@ -109,8 +114,6 @@ class PermissionTests(unittest.TestCase):
 
     def arm_get(self, url, path, optional=False):
         self.assertTrue(url.startswith(azure.ARM + "/"))
-        if path == ROOT + "/providers/Microsoft.App":
-            return {"registrationState": self.registrations}
         if path.endswith("/providers/Microsoft.Authorization/permissions"):
             return {"value": self.permissions}
         if path.endswith("/resources"):
@@ -140,7 +143,7 @@ class PermissionTests(unittest.TestCase):
                 patch.object(azure.ArmReader, "_read", self.arm_get), \
                 patch.object(check, "fabric_client", return_value=self.client), \
                 redirect_stdout(output), redirect_stderr(output):
-            code = check.main(["Microsoft.App"])
+            code = check.main(list(self.registrations))
         self.client.mutate.assert_not_called()
         self.client.execute_schema_commands.assert_not_called()
         return code, output.getvalue()
@@ -182,14 +185,27 @@ class PermissionTests(unittest.TestCase):
         self.caller_type = "user"
         self.new_group = True
         self.demo_grants = []
-        self.registrations = "NotRegistered"
+        self.registrations["Microsoft.App"] = "NotRegistered"
         self.permissions = [{"actions": ["*/read"]}]
         code, text = self.run_check()
         self.assertEqual(code, 1)
         self.assertIn("Microsoft.App/register/action", text)
+        self.assertNotIn("Microsoft.ManagedIdentity/register/action", text)
         self.assertIn("resourceGroups/write", text)
         self.assertIn("Microsoft.App/jobs/write", text)
         self.assertIn("Microsoft.Authorization/roleAssignments/write", text)
+
+    def test_provider_check_uses_the_selected_cli_subscription_and_requires_a_state(self):
+        code, text = self.run_check()
+        self.assertEqual(code, 0, text)
+        self.assertIn("Required Azure providers are registered", text)
+        reads = [args for args, _ in self.cli_calls if args[:2] == ("provider", "show")]
+        self.assertCountEqual([args[args.index("--namespace") + 1] for args in reads], self.registrations)
+        self.registrations["Microsoft.ManagedIdentity"] = None
+        code, text = self.run_check()
+        self.assertEqual(code, 1, text)
+        self.assertIn("Microsoft.ManagedIdentity", text)
+        self.assertNotIn("Required Azure providers are registered", text)
 
     def test_missing_demo_group_checks_inheritance_before_planning_a_grant(self):
         self.new_demo = True
@@ -470,6 +486,20 @@ class PermissionTests(unittest.TestCase):
         code, text = self.run_check(**options)
         self.assertEqual(code, 1)
         self.assertIn("does not match", text)
+
+    def test_arm_read_errors_distinguish_tls_timeouts_and_non_json_without_echoing_private_details(self):
+        with patch.dict(os.environ, self.env), patch.object(azure.bootstrap, "azure_cli_token", return_value="test"):
+            arm = azure.ArmReader()
+            arm.opener = Mock()
+            arm.opener.open.side_effect = [
+                urllib.error.URLError(ssl.SSLCertVerificationError("private detail")),
+                TimeoutError("private detail"),
+                io.StringIO("<html>private detail</html>"),
+            ]
+            for message in ("certificate", "timed out", "JSON"):
+                with self.subTest(message=message), self.assertRaisesRegex(azure.Error, message) as caught:
+                    arm.get(DEMO, "2022-09-01", optional=True)
+                self.assertNotIn("private detail", str(caught.exception))
 
     def test_arm_pagination_uses_only_get_and_rejects_a_different_host(self):
         path = ROOT + "/providers/Microsoft.Authorization/permissions"
