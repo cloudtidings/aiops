@@ -18,6 +18,8 @@ grant = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(grant)
 CLIENT = "00000000-0000-0000-0000-000000000001"
 TENANT = "00000000-0000-0000-0000-000000000002"
+DEPLOYMENT_APP = "00000000-0000-0000-0000-000000000008"
+FABRIC_ADMIN = "00000000-0000-0000-0000-000000000009"
 TARGET = {"databaseName": "DB-Observability", "queryServiceUri": "https://example.kusto.fabric.microsoft.com"}
 
 
@@ -147,6 +149,13 @@ elif kind in ("python", "python3.15", "python3"):
         target = {"workspaceId": "00000000-0000-0000-0000-000000000005",
                   "queryServiceUri": "https://example.kusto.fabric.microsoft.com",
                   "databaseName": os.environ["KUSTO_DATABASE"]}
+        if "--workspace-id" in args:
+            target["workspaceId"] = args[args.index("--workspace-id") + 1]
+        if "--workspace-only" in args:
+            if os.environ.get("FAIL_WORKSPACE_ACCESS"):
+                sys.exit("Fabric did not confirm workspace Admin")
+            print(target["workspaceId"])
+            sys.exit(0)
         if os.environ.get("MISSING_BOOTSTRAP_OUTPUT"):
             del target[os.environ["MISSING_BOOTSTRAP_OUTPUT"]]
         print(json.dumps(target))
@@ -188,6 +197,7 @@ class SetupTests(unittest.TestCase):
                    if not key.startswith(("ENABLE_", "DEPLOY_", "AZURE_", "FABRIC_", "RUN_DEMO", "UPDATE_SCHEMA",
                                           "AZMON_", "LOG_ANALYTICS_", "WORKSPACE_", "KUSTO_", "ONCALL_"))}
             env.update(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=CLIENT,
+                       AZURE_DEPLOYMENT_APP_ID=DEPLOYMENT_APP, FABRIC_ADMIN_PRINCIPAL_ID=FABRIC_ADMIN,
                        FABRIC_CAPACITY_ID=CLIENT, RESOURCE_GROUP="monitoring",
                        DEMO_RESOURCE_GROUP="rg-observability-demo-apps",
                        FOUNDATION_DEPLOYMENT="aiops-foundation", RUNTIME_DEPLOYMENT="aiops-runtime",
@@ -217,9 +227,24 @@ class SetupTests(unittest.TestCase):
             return result, commands
 
     def test_plan_is_offline(self):
-        result, commands = self.run_setup("--plan")
+        result, commands = self.run_setup("--plan", AZURE_DEPLOYMENT_APP_ID="", FABRIC_ADMIN_PRINCIPAL_ID="")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(commands, [])
+
+    def test_workspace_identities_required_without_azure_monitor_before_cloud_calls(self):
+        for name, value in (("AZURE_DEPLOYMENT_APP_ID", ""), ("FABRIC_ADMIN_PRINCIPAL_ID", ""),
+                            ("FABRIC_ADMIN_PRINCIPAL_ID", "not-a-uuid"), ("FABRIC_ADMIN_PRINCIPAL_TYPE", "ServicePrincipal")):
+            with self.subTest(name=name, value=value):
+                result, commands = self.run_setup(**{name: value})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(name, result.stderr)
+                self.assertEqual(commands, [])
+
+    def test_unverified_workspace_access_stops_before_preflight_or_provider_registration(self):
+        result, commands = self.run_setup(ENABLE_DATA_AGENT="true", FAIL_WORKSPACE_ACCESS="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not confirm workspace Admin", result.stderr)
+        self.assertFalse(any("--preflight" in cmd or cmd[:3] == ["az", "provider", "register"] for cmd in commands))
 
     def test_default_python_prefers_315_over_unversioned_python3(self):
         result, commands = self.run_setup(PYTHON="", ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID="")
@@ -229,6 +254,13 @@ class SetupTests(unittest.TestCase):
     def test_baseline_registers_providers_and_separates_job_after_grant(self):
         result, commands = self.run_setup(RUN_DEMO="true")
         self.assertEqual(result.returncode, 0, result.stderr)
+        access, items = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("bootstrap-fabric.py")]
+        self.assertIn("--workspace-only", access)
+        self.assertNotIn("--workspace-id", access)
+        self.assertEqual(access[access.index("--deployment-app-id") + 1], DEPLOYMENT_APP)
+        self.assertEqual(access[access.index("--admin-principal-id") + 1], FABRIC_ADMIN)
+        self.assertEqual(access[access.index("--admin-principal-type") + 1], "User")
+        self.assertEqual(items[items.index("--workspace-id") + 1], "00000000-0000-0000-0000-000000000005")
         registered = [cmd[cmd.index("--namespace") + 1] for cmd in commands
                       if cmd[:3] == ["az", "provider", "register"]]
         self.assertEqual(registered, ["Microsoft.ManagedIdentity", "Microsoft.Dashboard", "Microsoft.App",
@@ -283,13 +315,14 @@ class SetupTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any("aiops-runtime" in cmd for cmd in commands))
 
-    def test_failed_or_missing_foundation_outputs_stop_before_fabric_bootstrap(self):
+    def test_failed_or_missing_foundation_outputs_stop_before_eventhouse_bootstrap(self):
         for mode in ("error", "empty", "null"):
             with self.subTest(mode=mode):
                 result, commands = self.run_setup(FAIL_OUTPUT="collectorIdentityClientId", FAIL_OUTPUT_MODE=mode)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("collectorIdentityClientId", result.stderr)
-                self.assertFalse(any(len(cmd) > 1 and cmd[1].endswith("bootstrap-fabric.py") for cmd in commands))
+                self.assertFalse(any(len(cmd) > 1 and cmd[1].endswith("bootstrap-fabric.py")
+                                     and "--workspace-only" not in cmd for cmd in commands))
 
     def test_missing_fabric_output_stops_before_ingestion_grant_and_runtime(self):
         result, commands = self.run_setup(MISSING_BOOTSTRAP_OUTPUT="queryServiceUri")
@@ -313,10 +346,14 @@ class SetupTests(unittest.TestCase):
     def test_missing_monitoring_source_blocks_agent_before_provider_registration(self):
         result, commands = self.run_setup(ENABLE_DATA_AGENT="true", FAIL_PREFLIGHT="true",
                                           WORKSPACE_NAME="Custom Workspace", WORKSPACE_ID=CLIENT,
-                                          KUSTO_DATABASE="CustomDB")
+                                          FABRIC_ADMIN_PRINCIPAL_TYPE="Group", KUSTO_DATABASE="CustomDB")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Cannot read AppRequests", result.stderr)
+        access = next(cmd for cmd in commands if "--workspace-only" in cmd)
         check = next(cmd for cmd in commands if "--preflight" in cmd)
+        self.assertLess(commands.index(access), commands.index(check))
+        self.assertEqual(access[access.index("--workspace-id") + 1], CLIENT)
+        self.assertEqual(access[access.index("--admin-principal-type") + 1], "Group")
         self.assertIn("monitoring", check)
         self.assertNotIn("apps", check)
         self.assertNotIn("--apply", check)
@@ -340,9 +377,11 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         plan = next(cmd for cmd in commands if cmd[:4] == ["az", "deployment", "group", "what-if"])
         self.assertIn("--no-pretty-print", plan)
-        bootstrap, rum = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("bootstrap-fabric.py")]
+        bootstrap, rum = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("bootstrap-fabric.py")
+                          and "--workspace-only" not in cmd]
         for cmd in (bootstrap, rum):
             self.assertEqual(cmd[cmd.index("--workspace-name") + 1], "Custom Workspace")
+            self.assertEqual(cmd[cmd.index("--workspace-id") + 1], "00000000-0000-0000-0000-000000000005")
             self.assertEqual(cmd[cmd.index("--workspace-identity-principal-id") + 1], TENANT)
         broker = next(cmd for cmd in commands if "infra/optional/event-hubs.bicep" in cmd)
         self.assertIn(f"fabricWorkspaceIdentityPrincipalId={TENANT}", broker)

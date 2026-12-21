@@ -68,7 +68,7 @@ class Azure:
         if args[:3] in (("ad", "app", "show"), ("ad", "app", "create")):
             return {"appId": APP, "signInAudience": "AzureADMyOrg"}
         if args[:3] == ("ad", "sp", "list"):
-            return [{"id": PRINCIPAL}] if self.existing_app else []
+            return [{"id": PRINCIPAL, "appId": APP}] if self.existing_app else []
         if args[:3] == ("ad", "sp", "create"):
             return {"id": PRINCIPAL}
         if args[:3] == ("role", "assignment", "list"):

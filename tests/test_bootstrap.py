@@ -16,6 +16,12 @@ SPEC = importlib.util.spec_from_file_location("bootstrap_fabric", MODULE_PATH)
 bootstrap = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bootstrap)
 
+CAPACITY = "00000000-0000-0000-0000-000000000001"
+WORKSPACE = "00000000-0000-0000-0000-000000000002"
+APP = "00000000-0000-0000-0000-000000000003"
+SERVICE_PRINCIPAL = "00000000-0000-0000-0000-00000000000a"
+ADMIN = "00000000-0000-0000-0000-00000000000b"
+
 
 class Response:
     def __init__(self, status, payload, headers=None):
@@ -270,6 +276,99 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(result["databaseName"], "Observability")
         self.assertEqual(client.mutations, [])
 
+    def test_workspace_only_creates_on_capacity_and_verifies_both_object_ids(self):
+        admin = {"principal": {"id": ADMIN, "type": "Group"}, "role": "Admin"}
+        contributor = {"principal": {"id": SERVICE_PRINCIPAL, "type": "ServicePrincipal"}, "role": "Contributor"}
+        client, opener = self.client([
+            Response(200, {"value": []}), Response(201, {"id": WORKSPACE}),
+            Response(200, {"id": WORKSPACE, "displayName": "demo", "capacityId": CAPACITY}),
+            Response(200, {"value": []}), Response(201, admin), Response(201, contributor),
+            Response(200, {"value": [contributor, admin]}),
+        ])
+        argv = ["bootstrap-fabric.py", "--workspace-only", "--workspace-name", "demo", "--capacity-id", CAPACITY,
+                "--deployment-app-id", APP, "--admin-principal-id", ADMIN, "--admin-principal-type", "Group"]
+        with patch("sys.argv", argv), patch("sys.stdout", new=io.StringIO()) as output, \
+                patch.object(bootstrap, "FabricClient", return_value=client), \
+                patch.object(bootstrap, "azure_json", return_value=[{"appId": APP, "id": SERVICE_PRINCIPAL}]) as lookup:
+            self.assertEqual(bootstrap.main(), 0)
+        lookup.assert_called_once_with("ad", "sp", "list", "--filter", f"appId eq '{APP}'")
+        self.assertEqual(output.getvalue().strip(), WORKSPACE)
+        create, *grants = [request for request in opener.requests if request.method == "POST"]
+        self.assertEqual(create.full_url, bootstrap.API_ROOT + "/workspaces")
+        self.assertEqual(json.loads(create.data)["capacityId"], CAPACITY)
+        self.assertEqual(json.loads(create.data)["displayName"], "demo")
+        self.assertCountEqual([json.loads(request.data) for request in grants], [admin, contributor])
+        role_url = f"{bootstrap.API_ROOT}/workspaces/{WORKSPACE}/roleAssignments"
+        self.assertTrue(all(request.full_url == role_url for request in grants))
+        self.assertEqual((opener.requests[-1].method, opener.requests[-1].full_url), ("GET", role_url))
+
+    def test_invalid_identity_lookup_stops_before_workspace_creation(self):
+        principal = {"id": SERVICE_PRINCIPAL, "appId": APP}
+        for result in ([], None, [principal, principal], [dict(principal, appId=ADMIN)],
+                       [dict(principal, id="invalid")], [dict(principal, id=ADMIN)]):
+            client, opener = self.client([])
+            with self.subTest(result=result), patch.object(bootstrap, "azure_json", return_value=result), \
+                    self.assertRaises(bootstrap.FabricError):
+                bootstrap.ensure_workspace(client, arguments(deployment_app_id=APP, admin_principal_id=ADMIN))
+            self.assertEqual(opener.requests, [])
+
+    def test_invalid_workspace_listing_is_not_permission_to_create(self):
+        for page in ({}, {"value": None}, {"value": [{}]}, {"value": [{"id": WORKSPACE}]}):
+            client, opener = self.client([Response(200, page)])
+            with self.subTest(page=page), self.assertRaises(bootstrap.FabricError):
+                bootstrap.ensure_workspace(client, arguments())
+            self.assertEqual([request.method for request in opener.requests], ["GET"])
+
+    def test_workspace_reuse_retains_equal_or_stronger_roles_across_pages(self):
+        admin = {"principal": {"id": ADMIN, "type": "User"}, "role": "Admin"}
+        for role in ("Contributor", "Member", "Admin"):
+            sp = {"principal": {"id": SERVICE_PRINCIPAL.upper(), "type": "ServicePrincipal"}, "role": role}
+            client, opener = self.client([
+                Response(200, {"id": WORKSPACE, "displayName": "demo", "capacityId": CAPACITY}),
+                Response(200, {"value": [admin], "continuationToken": "page+2"}),
+                Response(200, {"value": [sp]}),
+            ])
+            args = arguments(workspace_id=WORKSPACE, capacity_id=CAPACITY, deployment_app_id=APP,
+                             admin_principal_id=ADMIN, admin_principal_type="User")
+            with self.subTest(role=role), patch.object(
+                bootstrap, "azure_json", return_value=[{"appId": APP, "id": SERVICE_PRINCIPAL}],
+            ):
+                self.assertEqual(bootstrap.ensure_workspace(client, args), WORKSPACE)
+                self.assertTrue(all(request.method == "GET" for request in opener.requests))
+                self.assertTrue(opener.requests[-1].full_url.endswith("/roleAssignments?continuationToken=page%2B2"))
+
+    def test_upgrades_lower_roles_by_assignment_id_without_touching_other_members(self):
+        admin = {"id": "00000000-0000-0000-0000-000000000011",
+                 "principal": {"id": ADMIN, "type": "User"}, "role": "Member"}
+        sp = {"id": "00000000-0000-0000-0000-000000000012",
+              "principal": {"id": SERVICE_PRINCIPAL, "type": "ServicePrincipal"}, "role": "Viewer"}
+        other = {"principal": {"id": "other", "type": "User"}, "role": "Viewer"}
+        client, opener = self.client([
+            Response(200, {"value": [other, sp, admin]}), Response(200, {}), Response(200, {}),
+            Response(200, {"value": [other, dict(admin, role="Admin"), dict(sp, role="Contributor")]}),
+        ])
+        bootstrap.ensure_workspace_roles(client, WORKSPACE, SERVICE_PRINCIPAL, ADMIN, "User")
+        path = f"{bootstrap.API_ROOT}/workspaces/{WORKSPACE}/roleAssignments/"
+        self.assertCountEqual([(r.full_url, json.loads(r.data)) for r in opener.requests if r.method == "PATCH"], [
+            (path + admin["id"], {"role": "Admin"}), (path + sp["id"], {"role": "Contributor"}),
+        ])
+        self.assertEqual(opener.requests[-1].method, "GET")
+
+    def test_ambiguous_or_unverifiable_workspace_roles_stop_setup(self):
+        sp = {"principal": {"id": SERVICE_PRINCIPAL, "type": "ServicePrincipal"}, "role": "Contributor"}
+        for roles in ([sp, sp], [dict(sp, role="Unknown")], [dict(sp, role="Viewer")],
+                      [dict(sp, principal={"id": SERVICE_PRINCIPAL, "type": "User"})]):
+            client, opener = self.client([Response(200, {"value": roles})])
+            with self.subTest(roles=roles), self.assertRaises(bootstrap.FabricError):
+                bootstrap.ensure_workspace_roles(client, WORKSPACE, SERVICE_PRINCIPAL, ADMIN, "User")
+            self.assertEqual([request.method for request in opener.requests], ["GET"])
+
+        admin = {"principal": {"id": ADMIN, "type": "User"}, "role": "Admin"}
+        client, _ = self.client([Response(200, {"value": [sp]}), Response(201, admin),
+                                 Response(200, {"value": [admin]})])
+        with self.assertRaisesRegex(bootstrap.FabricError, "did not confirm workspace Contributor"):
+            bootstrap.ensure_workspace_roles(client, WORKSPACE, SERVICE_PRINCIPAL, ADMIN, "User")
+
     def test_first_run_creates_schema_and_read_only_grafana_access(self):
         class NewClient(ExistingClient):
             def list_all(self, path):
@@ -298,7 +397,7 @@ class BootstrapTests(unittest.TestCase):
         class AutoDatabaseClient(ExistingClient):
             def request(self, method, path, body=None):
                 if path == "/workspaces/workspace":
-                    return 200, {}, {"id": "workspace", "capacityId": "capacity"}
+                    return 200, {}, {"id": "workspace", "displayName": "demo", "capacityId": "capacity"}
                 if path == "/workspaces/workspace/kqlDatabases/database":
                     return 200, {}, {
                         "id": "database", "displayName": "observability",
