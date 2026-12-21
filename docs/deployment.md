@@ -11,10 +11,38 @@ Azure resource.
 ## Main deployment script
 
 [`setup.sh`](../setup.sh) orchestrates the baseline and optional integrations.
-Run it with Bash (Git Bash on Windows), not `source`. It uses environment
-variables, the existing Azure CLI login, and the individual Python deployment
-tools. It does not prompt for parameters, create credentials or start an
-interactive Azure login. Missing inputs stop `--apply`.
+Run it with Bash (Git Bash on Windows), not `source`. It uses the existing
+Azure CLI login and individual Python deployment tools. It does not create
+credentials or sign you in.
+
+For a guided deployment, sign in to the target tenant first, then run:
+
+```bash
+bash setup.sh --interactive
+```
+
+Setup asks for missing IDs and shows editable defaults for the administrator
+type, resource groups, region, workspace, Eventhouse and database. Press Enter
+to keep a value in brackets. Choose a component set:
+
+- **baseline** (default, recommended for a new workspace): choose whether to
+  deploy Grafana and Fabric dashboards. Create the collector and demo job
+  without starting the job, updating an existing schema or enabling integrations.
+- **custom**: choose each stage. Disabling AKS also disables provisioning and RUM.
+- **current**: use the same stage switches as `--apply`, including their defaults.
+
+Setup asks only for inputs needed by the selected stages. For Azure Monitor,
+enter an existing connection UUID or leave it blank to create a connection
+using Key Vault. Supply only the secret **name**, never its value. Monitoring
+recipient input is hidden. Answers apply to this run only.
+
+Review the targets, workspace grants and switches. Only `y` or `yes` at the
+final prompt starts a **billable deployment**. Enter or `no` cancels before
+any Azure or Fabric calls. After confirmation, the same deployment steps and
+permissions as `--apply` apply.
+
+For non-interactive use, set environment variables instead. Missing required
+inputs stop `--apply`. This example selects the baseline:
 
 ```bash
 export AZURE_TENANT_ID='<tenant UUID>'
@@ -53,7 +81,7 @@ environment. The scripts support Python 3.10+; CI tests 3.10 and 3.15.3.
 The job and AKS Python containers default to `python:3.15.3-slim`. Set
 `GRAFANA_ADMIN_PRINCIPAL_TYPE=Group` or `ServicePrincipal` when appropriate.
 
-After validating inputs and the Azure CLI tenant, **every `--apply`** creates
+After validating inputs and the Azure CLI tenant, **every deployment** creates
 `WORKSPACE_NAME` on `FABRIC_CAPACITY_ID` if missing, or reuses the matching
 workspace. Set `WORKSPACE_ID` only to pin an existing workspace. An ID, name
 or capacity mismatch stops setup; it never replaces or moves that workspace.
@@ -80,7 +108,7 @@ The script then registers and waits for **all six** providers:
 It verifies registration before creating Azure resources. Additional providers
 are registered for enabled AKS/Event Hubs stages.
 
-Before deploying Bicep, `--apply` checks `RESOURCE_GROUP` and
+Before deploying Bicep, setup checks `RESOURCE_GROUP` and
 `DEMO_RESOURCE_GROUP` in the selected subscription. It creates only missing
 groups in `LOCATION` and reuses existing groups without updating them. A failed
 or inconclusive lookup stops the deployment. `--plan` makes no Azure calls.
@@ -108,7 +136,8 @@ or a Terraform backend, including for AKS provisioning.
 
 ### Integration stages
 
-All stage switches default to `true`, **including AKS provisioning, demo job
+For `--plan`, `--apply` and the interactive **current** and **custom** choices,
+unset stage switches default to `true`, **including AKS provisioning, demo job
 execution and schema updates**. Configure the required inputs or explicitly
 disable unwanted stages before `--apply`. Disable RUM if you disable AKS.
 
