@@ -15,7 +15,8 @@ Run it with Bash (Git Bash on Windows), not `source`. It uses the existing
 Azure CLI login and individual Python deployment tools. It does not create
 credentials or sign you in.
 
-For a guided deployment, sign in to the target tenant first, then run:
+For a guided deployment, [run setup from a service principal profile](#run-setup-from-a-service-principal-profile)
+or sign in to the target tenant with your user account and run:
 
 ```bash
 bash setup.sh --interactive
@@ -87,36 +88,76 @@ The job and AKS Python containers default to `python:3.15.3-slim`. Set
 
 ### Sign in and check permissions
 
-To use a **service principal for the current Bash session**, set the tenant,
-subscription and application **client ID** variables above. Keep the user login
-available for stages that require it. Use an isolated Azure CLI profile, not
-the shared user profile:
+#### Run setup from a service principal profile
+
+Use this option **instead of** the user `az login` above. In Bash (Git Bash
+on Windows), replace the three placeholders and sign in to an isolated Azure
+CLI profile. `AZURE_CONFIG_DIR` selects the identity that runs `setup.sh`;
+setting `FABRIC_SP_PROFILE` alone only selects the SP for Azure Monitor mirroring.
+The SP needs the [deployment permissions](#prerequisites) for your selected stages.
 
 ```bash
+export AZURE_TENANT_ID='<tenant UUID>'
+export AZURE_SUBSCRIPTION_ID='<subscription UUID>'
+export AZURE_DEPLOYMENT_APP_ID='<application client UUID>'
+
 export KEY_VAULT_READER_PROFILE="${KEY_VAULT_READER_PROFILE:-${AZURE_CONFIG_DIR:-$HOME/.azure}}"
 export FABRIC_SP_PROFILE="$HOME/.azure-aiops-sp"
 export AZURE_CONFIG_DIR="$FABRIC_SP_PROFILE"
 
-az login --service-principal --username "$AZURE_DEPLOYMENT_APP_ID" \
-  --tenant "$AZURE_TENANT_ID" --output none &&
+(
+  set +x
+  if ! IFS= read -rsp 'Client secret value: ' sp_secret || [[ -z "$sp_secret" ]]; then
+    printf '\nNo secret entered. Sign-in cancelled.\n' >&2
+    exit 1
+  fi
+  printf '\n' >&2
+  printf '%s' "$sp_secret" | az login --service-principal \
+    --username "$AZURE_DEPLOYMENT_APP_ID" --tenant "$AZURE_TENANT_ID" \
+    --password=@- --output none
+) &&
 az account set --subscription "$AZURE_SUBSCRIPTION_ID" &&
 az account show --query '{type:user.type,clientId:user.name,tenant:tenantId,subscription:id}' -o table
 ```
 
-Run this in an interactive terminal. Omitting `--password` makes Azure CLI
-prompt for `Password:`. Enter the client secret **value**, not its ID or
-your user password. This keeps it out of shell history and process arguments.
-Verify `servicePrincipal`, the client ID, tenant and subscription before
-continuing. Keep the CLI profile private. For [certificate sign-in](https://learn.microsoft.com/cli/azure/authenticate-azure-cli-service-principal)
-instead, add `--certificate "$SP_PEM"` to the login command, using a protected
-PEM containing the private key and certificate.
+At `Client secret value:`, paste the **value** from the app registration,
+not the secret ID or your user password, then press Enter. Bash hides the
+input. `--password=@-` reads it from standard input, keeping it out of shell
+history and process arguments. The subshell discards the variable on exit.
 
-`AZURE_CONFIG_DIR` selects the main deployer. To use the SP **only for mirroring**,
-restore `export AZURE_CONFIG_DIR="$KEY_VAULT_READER_PROFILE"` after the SP login
-and check `az account show` for the intended user. Keep `FABRIC_SP_PROFILE`
-pointing to the SP login. Workspace Identity mode uses the main **user** login
-instead of either auxiliary profile. The Operations Agent also needs a user;
-disable `ENABLE_OPS_AGENT` for a main SP login. Rayfin needs separate user sign-in.
+`AADSTS7000216` means Entra received no client credential. Retry the whole
+parenthesized block in an interactive terminal. In Git Bash, use **Shift+Insert**
+if Ctrl+V does not paste. Verify `servicePrincipal`, the client ID, tenant and
+subscription before continuing. Keep the CLI profile private.
+
+For [certificate sign-in](https://learn.microsoft.com/cli/azure/authenticate-azure-cli-service-principal),
+replace the parenthesized block with `az login --service-principal --username "$AZURE_DEPLOYMENT_APP_ID" --tenant "$AZURE_TENANT_ID" --certificate "$SP_PEM" --output none`
+using a protected PEM containing the private key and certificate.
+
+After verifying the login, run this from the repository root in **the same
+Bash session**:
+
+```bash
+export ENABLE_OPS_AGENT=false
+bash setup.sh --interactive
+```
+
+Choose **baseline** or **custom**. Leave Operations Agent disabled because
+it requires a user. If enabling Azure Monitor mirroring, select **Service
+Principal**. The connection stage still needs a signed-in user in
+`KEY_VAULT_READER_PROFILE`, and Rayfin apps require a separate user sign-in.
+
+For **non-interactive setup**, first set all the baseline variables above,
+skip the user login and use the SP profile instead. Run `bash setup.sh --plan`
+and `bash setup.sh --check-permissions` in that session. After reviewing the
+results, run `bash setup.sh --apply` to deploy without a confirmation prompt.
+
+To switch back to the saved user profile, run
+`export AZURE_CONFIG_DIR="$KEY_VAULT_READER_PROFILE"` and verify `az account show`.
+Keep `FABRIC_SP_PROFILE` set to use the SP **only for mirroring**. Workspace
+Identity mirroring requires the main login to be a user.
+
+#### Permission checks
 
 `bash setup.sh --plan` is offline. `bash setup.sh --check-permissions` reads
 the selected profiles, provider and resource state, effective Azure actions,
