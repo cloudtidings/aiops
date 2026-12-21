@@ -217,6 +217,12 @@ a hosting URL between the apps' configurations.
    for appending profile revisions; do not grant database administrator just
    for registration. Role grants are an administrator decision and are not
    automatically expanded by the app.
+   When deploying both apps through [setup.sh](../setup.sh), set
+   `ONCALL_ACCESS_CONFIRMED=true` only after verifying those grants. Setup
+   checks all four table schemas with the deployment identity, not the
+   delegated permissions of each app user. Grant Table Ingestor on the other
+   tables only to users who edit those records.
+
    To configure just this deployment, run
    `python scripts/configure-mock-live.py --apps rti-aiops` from the repository
    root. This reuses or creates the shared secretless SPA registration (one

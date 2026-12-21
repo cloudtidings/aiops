@@ -49,13 +49,15 @@ Prepare only the tools and access needed for your chosen path.
 | --- | --- |
 | Azure demonstration | Current Azure CLI, Python 3.10+, and either Bicep through `az bicep` or Terraform |
 | Local collector debug | Python 3.10+, Docker, and Docker Compose |
-| Optional AKS workload | Terraform, Azure CLI, `kubectl`, `kubelogin`, and Helm |
+| Optional AKS workload | Bicep or Terraform, Azure CLI, `kubectl`, `kubelogin`, and Helm |
 | Optional Fabric apps | Node.js 24+, npm, Azure CLI, and Rayfin CLI through `npx` |
 
-The Python bootstrap and finite producer use the standard library. The Azure
-demonstration does **not** require Docker, Node.js, Kubernetes, or an image build.
-CI pins its infrastructure tool versions in
-[the validation workflow](.github/workflows/validate.yml).
+Deployment scripts and the finite producer use the Python standard library.
+The [validation workflow](.github/workflows/validate.yml) tests the scripts on
+Python 3.10 and 3.15.3. Demo containers default to `python:3.15.3-slim`; only
+the [AKS shop](docs/aks-demo.md) needs the locked OpenTelemetry packages.
+The baseline Azure demonstration does **not** require Docker, Node.js,
+Kubernetes, or an image build.
 
 ### Azure and Fabric Access
 
@@ -104,10 +106,11 @@ output, or customer telemetry.
 
 Use the variable-driven [`setup.sh`](setup.sh) entry point or follow the staged
 guides below. The script defaults to an offline plan; `--apply` deploys the
-collector and Grafana plus configured integration stages. Most integration
-switches are enabled in the checked-in script; disable those you do not need.
-Its synthetic
-job and optional AKS cluster use a separate demo resource group. See the
+collector and Grafana plus configured integration stages. For a new workspace,
+start with the [baseline-only settings](docs/deployment.md#main-deployment-script):
+the default stages include AKS, demo execution, and integrations that require
+existing Fabric tables and permissions. The synthetic job and optional AKS
+cluster use a separate demo resource group. See the
 [script configuration](docs/deployment.md#main-deployment-script) for variables,
 permissions, and costs. The individual IaC templates still keep billable
 switches off by default. Use one IaC owner per Azure resource.
@@ -128,7 +131,9 @@ Choose the [Bicep deployment guide](docs/deployment.md) or
 
 ### 2. Run the synthetic job
 
-After the guide sets `RESOURCE_GROUP` and `DEMO_JOB_NAME`:
+For a manual deployment, use the resource group containing `DEMO_JOB_NAME`.
+The main script uses `DEMO_RESOURCE_GROUP` and already starts one execution
+unless you set `RUN_DEMO=false`.
 
 ```shell
 az containerapp job start \
@@ -157,7 +162,7 @@ a simulated error, the rollups, and a correlated trace.
 
 ### 4. Add continuous traffic or apps (optional)
 
-The [AKS workload demo](docs/aks-demo.md) is Terraform-only and opt-in. It adds
+The [AKS workload demo](docs/aks-demo.md) supports Bicep and Terraform. It adds
 six services, a load generator, and an in-cluster collector to keep dashboards
 live. AKS records use environment `aks`; the finite job uses `demo`.
 

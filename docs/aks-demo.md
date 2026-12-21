@@ -52,7 +52,7 @@ prevents shipping and notification calls for that request.
   keys, and metric types that the materialized views and functions expect. AKS
   records use `deployment.environment.name = "aks"`. The Container Apps job uses
   `demo`, so filter or group by `Environment` to separate them.
-* **No image build.** Pods use the public `python:3.13-slim` image. An init
+* **No image build.** Python containers use the public `python:3.15.3-slim` image. An init
   container installs hash-locked wheels from PyPI
   ([`requirements.txt`](../k8s/otel-demo/files/requirements.txt)), and the code
   is mounted from a ConfigMap.
@@ -80,6 +80,19 @@ Entra ID, and Fabric.
   2 vCPUs of `standardDDSv5Family` quota in the region.
 * Azure CLI, `kubectl`, [kubelogin](https://azure.github.io/kubelogin/), and
   Helm. CI validates the chart with Helm v4.2.0.
+
+For local shop development only, use an isolated Python 3.15.3 environment.
+From the checkout root in PowerShell:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --require-hashes --only-binary=:all: -r k8s\otel-demo\files\requirements.txt
+.\.venv\Scripts\python.exe -m pip check
+```
+
+The deployment scripts do not need these packages. CI installs the locked
+wheels and checks that the shop can initialize and shut down all three
+OpenTelemetry providers.
 
 ## 1. Provision the cluster
 

@@ -13,7 +13,8 @@ Azure resource.
 [`setup.sh`](../setup.sh) orchestrates the baseline and optional integrations.
 Run it with Bash (Git Bash on Windows), not `source`. It uses environment
 variables, the existing Azure CLI login, and the individual Python deployment
-tools. It does not create credentials or start an interactive Azure login.
+tools. It does not prompt for parameters, create credentials or start an
+interactive Azure login. Missing inputs stop `--apply`.
 
 ```bash
 export AZURE_TENANT_ID='<tenant UUID>'
@@ -27,7 +28,8 @@ export EVENTHOUSE_NAME='EH-Observability'
 export KUSTO_DATABASE='DB-Observability'
 export GRAFANA_ADMIN_PRINCIPAL_ID='<Entra administrator object UUID>'
 
-# Baseline-only run: the checked-in setup enables most integrations.
+# Baseline only, without starting the synthetic job. Set RUN_DEMO=true to start it.
+export RUN_DEMO=false
 export ENABLE_AZMON_IDENTITY=false ENABLE_AZMON_CONNECTION=false ENABLE_AZMON_CATALOG=false
 export ENABLE_AKS=false ENABLE_RUM=false ENABLE_EVENT_HUBS=false ENABLE_APPS=false
 export ENABLE_MONITORING=false ENABLE_SRE_AGENT=false ENABLE_DATA_AGENT=false
@@ -42,7 +44,10 @@ The default invocation is an **offline plan**, not an Azure what-if. `--apply`
 explicitly authorizes billable deployment. The operator needs database
 administrator access for the collector grant and Grafana administration for
 data-source/dashboard configuration, as well as the permissions below.
-Set `PYTHON=python` if `python3` is unavailable. Set
+Setup prefers `python3.15`, then `python3`. Set `PYTHON` to override the
+executable, for example `export PYTHON=python` in an activated virtual
+environment. The scripts support Python 3.10+; CI tests 3.10 and 3.15.3.
+The job and AKS Python containers default to `python:3.15.3-slim`. Set
 `GRAFANA_ADMIN_PRINCIPAL_TYPE=Group` or `ServicePrincipal` when appropriate.
 
 The script registers and waits for **all six** providers:
@@ -71,13 +76,30 @@ directory; `OUTPUT_DIR` can override it except when deploying the apps.
 Protect and retain that directory. The setup script no longer needs Terraform
 or a Terraform backend, including for AKS provisioning.
 
-### Opt-in stages
+### Integration stages
 
-The checked-in script defaults most integration flags and `UPDATE_SCHEMA` to
-`true`, as requested. **AKS and demo execution still default to false.** Configure
-all required inputs or explicitly disable unwanted stages before `--apply`.
-In particular, the default `ENABLE_RUM=true` needs `ENABLE_AKS=true`, or RUM must
-be disabled. There is no silent fallback when prerequisites are missing.
+All stage switches default to `true`, **including AKS provisioning, demo job
+execution and schema updates**. Configure the required inputs or explicitly
+disable unwanted stages before `--apply`. Disable RUM if you disable AKS.
+
+For a new workspace, use the baseline settings above first. Before registering
+providers on subsequent runs, `--apply` performs read-only checks against the
+named workspace, Eventhouse and database for the enabled stages. If you set
+`WORKSPACE_ID`, it must match `WORKSPACE_NAME`. The checks do not grant access:
+
+- **Apps:** have a database administrator apply [oncall.kql](../fabric/oncall.kql)
+  and review [user permissions](mock-apps.md#rti-aiops-real-user-roster).
+  Set `ONCALL_ACCESS_CONFIRMED=true` only after confirming database read and
+  `OnCallRoster` Table Ingestor access for app users. Setup checks all four
+  table schemas without retrieving roster rows. It cannot test another user's
+  permissions.
+- **Monitoring, Data Agent, Operations Agent or SRE grants:** prepare the
+  queryable external Delta tables `AppRequests`, `AppTraces` and `ContainerLogV2`
+  in the selected database. Catalog creation alone does not register them.
+  See the [registration and access checks](aiops-monitoring.md#2-prepare-the-database-and-mirror-azure-monitor-shortcuts).
+  Setup checks required columns and read access as the deploying identity;
+  empty tables pass. This does **not** narrow the catalog scope or verify
+  ingestion, freshness or access for other identities.
 
 | Variable | Behavior and additional requirements |
 | --- | --- |
@@ -88,15 +110,22 @@ be disabled. There is no silent fallback when prerequisites are missing.
 | `ENABLE_AKS` | Provisions the demo cluster through the [Bicep template](../infra/optional/aks-demo.bicep), then installs the chart. Requires Helm, kubectl, kubelogin, and `AKS_ADMIN_PRINCIPAL_ID`; Terraform is not required. |
 | `PROVISION_AKS` | Defaults to `true` when AKS is enabled. Set `false` to reuse `AKS_CLUSTER` in the demo group with an existing `AKS_HELM_VALUES` file and an already configured collector federated credential. |
 | `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
-| `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. Requires `FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID`. It does **not** implement Eventstream/Kafka ingestion or projections. |
-| `ENABLE_APPS` | Requires Node.js 24+, npm, npx and a Rayfin user login. Deploys both apps, calls the live configuration script, then redeploys the configured bundles. Secrets and viewer grants remain separate; see [the app guide](mock-apps.md). |
+| `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. `FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID` must be the object ID of the existing workspace identity, verified at bootstrap. It does **not** implement Eventstream/Kafka ingestion or projections. |
+| `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Deploys both apps, configures live access, then redeploys. See [the app guide](mock-apps.md). |
 | `ENABLE_AZMON_IDENTITY` | Sets up grants for an existing `AZURE_DEPLOYMENT_APP_ID`. Requires `LOG_ANALYTICS_RESOURCE_GROUP` and `LOG_ANALYTICS_WORKSPACE`. No secret is created. |
-| `ENABLE_AZMON_CONNECTION` | Calls the connection tool using preauthenticated `FABRIC_SP_PROFILE` and `KEY_VAULT_READER_PROFILE`, plus `AZURE_KEY_VAULT_NAME`, `AZURE_KEY_VAULT_SECRET_NAME`, and `AZMON_CONNECTION_NAME`. Set `AZMON_CONNECTION_ID` to reuse a connection. |
-| `ENABLE_AZMON_CATALOG` | Mirrors all current and future source tables at the root scope. Validates the target against `WORKSPACE_NAME`, the workspace ID, and `FABRIC_CAPACITY_ID`. Requires the preauthenticated service-principal profile, `AZURE_DEPLOYMENT_APP_ID`, source workspace name/group, `AZMON_CONNECTION_ID`, `LOG_ANALYTICS_WORKSPACE_ID`, and `AZMON_CATALOG_NAME`. Obtain the connection ID first when creating a new connection. |
+| `ENABLE_AZMON_CONNECTION` | Requires preauthenticated `FABRIC_SP_PROFILE` and `KEY_VAULT_READER_PROFILE`. The reader user is granted connection **Owner**. For creation, set `AZURE_KEY_VAULT_NAME`, `AZURE_KEY_VAULT_SECRET_NAME` and `AZMON_CONNECTION_NAME`. For reuse, set `AZMON_CONNECTION_ID` instead. |
+| `ENABLE_AZMON_CATALOG` | Mirrors **all current and future tables** at the root scope. Validates `WORKSPACE_NAME`, workspace ID, `FABRIC_CAPACITY_ID`, connection and source. Set `AZMON_CATALOG_NAME` and `FABRIC_SP_PROFILE`. When the connection stage is disabled, also supply `AZMON_CONNECTION_ID` and `LOG_ANALYTICS_WORKSPACE_ID` (customer GUID). |
 | `ENABLE_MONITORING` | Installs monitoring KQL and reconciles **stopped** rules. Requires Node.js 24+ and approved `AIOPS_EMAIL` and `AIOPS_TEAMS` recipients. Delivery canary and enabling notifications remain separate approvals. |
 | `ENABLE_SRE_AGENT` | Provisions and verifies the Azure SRE Agent in the monitoring group. Requires `SRE_REVIEWED_SHA256` from the existing provisioner's plan and `SRE_APPROVED_REGION`; the SRE portal gates remain separate. |
 | `ENABLE_DATA_AGENT`, `ENABLE_OPS_AGENT` | Install prerequisite monitoring/SRE KQL and deploy the requested Fabric agents. Operations Agent stays stopped pending portal review. |
 | `ENABLE_SRE_GRANTS` | Installs prerequisite KQL and applies explicit ledger/reader grants. Requires `SRE_LEDGER_CLIENT_ID` and `SRE_AGENT_IDENTITY_CLIENT_ID`. |
+
+All Azure Monitor stages require `AZURE_DEPLOYMENT_APP_ID`,
+`LOG_ANALYTICS_RESOURCE_GROUP` and `LOG_ANALYTICS_WORKSPACE`. The connection
+stage checks any supplied `LOG_ANALYTICS_WORKSPACE_ID` against the source and
+passes both verified IDs to the catalog in the same run. They are saved in
+`$OUTPUT_DIR/azmon-connection.local.json`. To reuse the connection on a later
+run, set `AZMON_CONNECTION_ID` to its `connectionId` before retrying.
 
 For AKS provisioning, `AKS_ENVIRONMENT` defaults to `demo`, `AKS_PROJECT` to
 `observability`, and `AKS_ADMIN_PRINCIPAL_TYPE` to `User`.
@@ -145,9 +174,12 @@ end-to-end acceptance have not been executed for this repository.
 - An Azure subscription and a region supporting the selected Fabric and Managed
   Grafana services. The examples use `westeurope`; confirm availability and data
   residency for your tenant.
-- Permission to create resources in the demo resource group and to create its
-  Grafana role assignment, for example Contributor plus Role Based Access Control
-  Administrator at the appropriate scope. A subscription administrator may need
+- Permission to create both resource groups and deploy resources in them when
+  using the main script. Grafana, AKS and Event Hubs role assignments require
+  `Microsoft.Authorization/roleAssignments/write` at their respective scopes;
+  Contributor alone is insufficient. The Azure Monitor identity stage also
+  needs permission to manage the custom role definition at the source group
+  and assign it at the Log Analytics workspace. A subscription administrator may need
   to register the required providers: `Microsoft.ManagedIdentity`,
   `Microsoft.Dashboard`, `Microsoft.App`, `Microsoft.OperationalInsights`,
   `Microsoft.Insights`, and `Microsoft.Fabric` when creating a capacity.

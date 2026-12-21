@@ -51,7 +51,7 @@ class MonitoringTests(unittest.TestCase):
                   {'TableKind': 'PrimaryResult', 'Columns': [{'ColumnName': 'Count', 'ColumnType': 'long'}],
                    'Rows': [[0]]},
                   {'FrameType': 'DataSetCompletion', 'HasErrors': False}]
-        client.opener.open.side_effect = lambda *a, **kw: io.StringIO(json.dumps(frames))
+        client.opener.open.side_effect = lambda *_args, **_kwargs: io.StringIO(json.dumps(frames))
         with patch.object(m.bootstrap, 'FabricClient', return_value=client), \
                 patch.object(m, 'resolve', return_value=(TARGET, 'https://example.kusto.fabric.microsoft.com')):
             m.main(['--preflight', 'monitoring'])
@@ -66,6 +66,13 @@ class MonitoringTests(unittest.TestCase):
                 m.main(['--preflight', 'monitoring'])
         client.execute_schema_commands.assert_not_called()
         client.mutate.assert_not_called()
+
+    def test_preflight_rejects_a_different_workspace_before_querying_it(self):
+        client = Mock()
+        client.list_all.return_value = [{'id': str(uuid.uuid4()), 'displayName': 'Example'}]
+        with patch.object(m.bootstrap, 'FabricClient', return_value=client), self.assertRaisesRegex(m.Error, 'workspace ID'):
+            m.main(['--preflight', 'apps', '--workspace', 'Example', '--workspace-id', TARGET['workspaceId']])
+        client.opener.open.assert_not_called()
 
     def test_app_preflight_stops_on_incompatible_roster_before_reading_user_data(self):
         client = Mock()

@@ -49,6 +49,12 @@ The collectors only need ingestion rights, not mirror access.
 
 ## 2. Prepare the database and Mirror Azure Monitor shortcuts
 
+The production profile below uses a restricted catalog. The
+[main setup script](deployment.md#integration-stages) instead mirrors **all
+current and future tables**. For that path, skip the restricted catalog
+selection in step 2, then complete steps 3 and 4 for the three inputs used by
+monitoring in your selected KQL database. These checks do not alter the mirror.
+
 1. Confirm the [base schema](../fabric/schema.kql) exists in the **AIops KQL
    database inside AIops Eventhouse**. Do not apply a bootstrap schema update
    over unrelated objects. Save prior definitions privately before changes.
@@ -244,7 +250,12 @@ stop its heartbeat; use platform logs to distinguish them.
 
 ## 4. Install KQL, pin the inventory, then opt in the app
 
+Run the live, read-only preflight before applying the KQL. It checks the
+required external columns and returns only counts of up to one row per source.
+An empty source is distinct from a failed read. This is not a freshness check.
+
 ```powershell
+python scripts\deploy-aiops-monitoring.py @target --preflight monitoring
 python scripts\deploy-aiops-monitoring.py @target --apply --install-kql
 ```
 

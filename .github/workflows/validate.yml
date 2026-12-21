@@ -36,6 +36,7 @@ jobs:
           az bicep build --file infra/main.bicep --outfile /tmp/fabric-rti.json
           az bicep build-params --file infra/main.bicepparam --outfile /tmp/fabric-rti.parameters.json
           az bicep build --file infra/optional/event-hubs.bicep --outfile /tmp/fabric-rti.event-hubs.json
+          az bicep build --file infra/optional/rum.bicep --outfile /tmp/fabric-rti.rum.json
           az bicep build --file infra/modules/demo-job.bicep --outfile /tmp/fabric-rti.demo-job.json
           az bicep build --file infra/optional/aks-demo.bicep --outfile /tmp/fabric-rti.aks-demo.json
 

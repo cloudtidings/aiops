@@ -27,7 +27,7 @@ def main():
     for path in files:
         if path.suffix not in TEXT_SUFFIXES and not path.name.endswith(('.tfvars.example', '.hcl.example')):
             continue
-        content = path.read_text()
+        content = path.read_text(encoding='utf-8')
         relative = path.relative_to(ROOT)
         if any(pattern.search(content) for pattern in SECRET_PATTERNS):
             errors.append(f'{relative}: possible secret material; inspect privately')

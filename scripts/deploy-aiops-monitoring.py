@@ -145,10 +145,15 @@ def probe(client, uri, database, name):
 def preflight(client, uri, database, stages):
     def read(name, csl):
         try:
-            return primary_result(query_frames(client, uri, database, csl))
-        except (Error, OSError, http.client.HTTPException, ValueError) as exc:
-            reason = f'HTTP {exc.code}' if isinstance(exc, urllib.error.HTTPError) else type(exc).__name__
-            raise Error(f'Cannot read {name} ({reason}). Check its schema and the deployment identity’s read access.') from exc
+            table = primary_result(query_frames(client, uri, database, csl))
+            return [(c['ColumnName'], c['ColumnType']) for c in table['Columns']], table['Rows']
+        except Error as exc:
+            raise Error(f'Cannot read {name}: {exc}') from exc
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise Error(f'Cannot read {name} (HTTP {exc.code}). Check the schema and deployment identity permissions.') from exc
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as exc:
+            raise Error(f'Cannot verify {name}: incomplete or invalid Kusto response ({type(exc).__name__}).') from exc
 
     if 'apps' in stages:
         commands = bootstrap.split_schema_commands((ROOT / 'fabric/oncall.kql').read_text(encoding='utf-8'))
@@ -160,20 +165,17 @@ def preflight(client, uri, database, stages):
                 raise Error('Expected on-call table definitions in fabric/oncall.kql.')
             name, schema = match.groups()
             # The app appends by column position. Request the schema without retrieving roster data.
-            table = read(name, f'{name} | take 0')
+            actual, rows = read(name, f'{name} | take 0')
             expected = [tuple(part.strip() for part in field.split(':')) for field in schema.split(',')]
-            actual = [(c['ColumnName'], c['ColumnType']) for c in table['Columns']]
-            if actual != expected or table['Rows']:
+            if actual != expected or rows:
                 raise Error(f'{name} must match fabric/oncall.kql in column order and types.')
 
     if 'monitoring' in stages:
         sources = {'AppRequests': 'DurationMs, Success', 'AppTraces': 'Message', 'ContainerLogV2': 'LogMessage'}
         for name, columns in sources.items():
-            table = read(name, f"external_table('{name}') | where TimeGenerated >= ago(15m) "
-                               f"| project {columns} | take 1 | count")
-            fields, rows = table['Columns'], table['Rows']
-            if ([(c['ColumnName'], c['ColumnType']) for c in fields] != [('Count', 'long')]
-                    or rows not in ([[0]], [[1]]) or type(rows[0][0]) is not int):
+            fields, rows = read(name, f"external_table('{name}') | where TimeGenerated >= ago(15m) "
+                                      f"| project {columns} | take 1 | count")
+            if fields != [('Count', 'long')] or rows not in ([[0]], [[1]]) or type(rows[0][0]) is not int:
                 raise Error(f'Unexpected read check result for {name}.')
     print('Verified database prerequisites for the deployment identity: ' + ', '.join(stages))
 
