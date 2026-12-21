@@ -11,10 +11,13 @@ cd "$ROOT"
 
 export AZURE_TENANT_ID="${AZURE_TENANT_ID:-}"
 export AZURE_SUBSCRIPTION_ID="${AZURE_SUBSCRIPTION_ID:-}"
+export AZURE_DEPLOYMENT_APP_ID="${AZURE_DEPLOYMENT_APP_ID:-}"
 export RESOURCE_GROUP="${RESOURCE_GROUP:-rg-observability}"
 export DEMO_RESOURCE_GROUP="${DEMO_RESOURCE_GROUP:-rg-observability-demo-apps}"
 export LOCATION="${LOCATION:-australiaeast}"
 export FABRIC_CAPACITY_ID="${FABRIC_CAPACITY_ID:-}"
+export FABRIC_ADMIN_PRINCIPAL_ID="${FABRIC_ADMIN_PRINCIPAL_ID:-}"
+export FABRIC_ADMIN_PRINCIPAL_TYPE="${FABRIC_ADMIN_PRINCIPAL_TYPE:-User}"
 export WORKSPACE_NAME="${WORKSPACE_NAME:-WKS-Observability}"
 export EVENTHOUSE_NAME="${EVENTHOUSE_NAME:-EH-Observability}"
 export KUSTO_DATABASE="${KUSTO_DATABASE:-DB-Observability}"
@@ -82,7 +85,8 @@ case "${1:---plan}" in
   --plan)
     printf 'Target: %s / %s / %s\n' "$AZURE_SUBSCRIPTION_ID" "$RESOURCE_GROUP" "$LOCATION"
     printf 'Demo job and AKS resource group: %s\n' "$DEMO_RESOURCE_GROUP"
-    printf 'Baseline: register providers -> create missing resource groups -> Azure foundation -> Fabric bootstrap -> verified ingestor grant -> collector -> separate demo job\n'
+    printf 'Fabric: create or reuse %s; verify Contributor for AZURE_DEPLOYMENT_APP_ID and Admin for FABRIC_ADMIN_PRINCIPAL_ID (%s) before integration checks.\n' "$WORKSPACE_NAME" "$FABRIC_ADMIN_PRINCIPAL_TYPE"
+    printf 'Baseline: workspace access -> register providers -> create missing resource groups -> Azure foundation -> Eventhouse and database -> verified ingestor grant -> collector -> separate demo job\n'
     for flag in DEPLOY_GRAFANA DEPLOY_FABRIC_DASHBOARDS RUN_DEMO UPDATE_SCHEMA ENABLE_AZMON_IDENTITY \
       ENABLE_AZMON_CONNECTION ENABLE_AZMON_CATALOG ENABLE_AKS ENABLE_RUM ENABLE_EVENT_HUBS \
       ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_AGENT ENABLE_DATA_AGENT ENABLE_OPS_AGENT ENABLE_SRE_GRANTS; do
@@ -110,6 +114,13 @@ case "${1:---plan}" in
 esac
 
 for name in AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID FABRIC_CAPACITY_ID; do require "$name"; done
+uuid_pattern='^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$'
+for name in AZURE_DEPLOYMENT_APP_ID FABRIC_ADMIN_PRINCIPAL_ID; do
+  require "$name"
+  [[ "${!name}" =~ $uuid_pattern ]] || fail "$name must be a UUID."
+done
+[[ "$FABRIC_ADMIN_PRINCIPAL_TYPE" == User || "$FABRIC_ADMIN_PRINCIPAL_TYPE" == Group ]] \
+  || fail "FABRIC_ADMIN_PRINCIPAL_TYPE must be User or Group."
 [[ "${RESOURCE_GROUP,,}" != "${DEMO_RESOURCE_GROUP,,}" ]] || fail "Monitoring and demo resource groups must be different."
 tool az
 if [[ -z "${PYTHON:-}" ]]; then
@@ -133,7 +144,7 @@ fi
 [[ "$ENABLE_RUM" == false || "$ENABLE_AKS" == true ]] || fail "ENABLE_RUM requires ENABLE_AKS and its workload identity."
 if [[ "$ENABLE_EVENT_HUBS" == true ]]; then require FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID; fi
 if [[ "$ENABLE_AZMON_IDENTITY" == true || "$ENABLE_AZMON_CONNECTION" == true || "$ENABLE_AZMON_CATALOG" == true ]]; then
-  for name in LOG_ANALYTICS_RESOURCE_GROUP LOG_ANALYTICS_WORKSPACE AZURE_DEPLOYMENT_APP_ID; do require "$name"; done
+  for name in LOG_ANALYTICS_RESOURCE_GROUP LOG_ANALYTICS_WORKSPACE; do require "$name"; done
 fi
 if [[ "$ENABLE_AZMON_CONNECTION" == true || "$ENABLE_AZMON_CATALOG" == true ]]; then require FABRIC_SP_PROFILE; fi
 if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
@@ -176,15 +187,28 @@ fi
 az account set --subscription "$AZURE_SUBSCRIPTION_ID"
 tenant="$(az account show --query tenantId -o tsv)"
 [[ "${tenant,,}" == "${AZURE_TENANT_ID,,}" ]] || fail "Azure CLI tenant mismatch. Sign in to the configured tenant first."
+az bicep version
+
+workspace_args=(--capacity-id "$FABRIC_CAPACITY_ID" --workspace-name "$WORKSPACE_NAME" --eventhouse-name "$EVENTHOUSE_NAME")
 workspace_id_args=()
 if [[ -n "${WORKSPACE_ID:-}" ]]; then workspace_id_args+=(--workspace-id "$WORKSPACE_ID"); fi
+FABRIC_WORKSPACE_ID="$("$PYTHON" scripts/bootstrap-fabric.py --workspace-only "${workspace_args[@]}" \
+  "${workspace_id_args[@]}" --database-name "$KUSTO_DATABASE" --deployment-app-id "$AZURE_DEPLOYMENT_APP_ID" \
+  --admin-principal-id "$FABRIC_ADMIN_PRINCIPAL_ID" --admin-principal-type "$FABRIC_ADMIN_PRINCIPAL_TYPE")" \
+  || fail "Fabric workspace setup failed. Verify the deployment service principal, capacity and workspace Admin permissions."
+FABRIC_WORKSPACE_ID="${FABRIC_WORKSPACE_ID%$'\r'}"
+[[ "$FABRIC_WORKSPACE_ID" =~ $uuid_pattern ]] || fail "Fabric workspace setup returned an invalid workspace ID."
+printf 'Verified Fabric workspace access for %s.\n' "$WORKSPACE_NAME"
+workspace_args+=(--workspace-id "$FABRIC_WORKSPACE_ID")
+if [[ "$ENABLE_EVENT_HUBS" == true ]]; then
+  workspace_args+=(--workspace-identity-principal-id "$FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID")
+fi
 monitoring_args=(--workspace "$WORKSPACE_NAME" --eventhouse "$EVENTHOUSE_NAME")
 if (( ${#prerequisites[@]} )); then
-  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" "${workspace_id_args[@]}" \
+  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
     --database "$KUSTO_DATABASE" --preflight "${prerequisites[@]}" \
-    || fail "Fabric prerequisites not ready. For a new workspace, run the baseline first; see docs/deployment.md."
+    || fail "Workspace access is configured, but Fabric prerequisites are not ready. Run the baseline first; see docs/deployment.md."
 fi
-az bicep version
 providers=(Microsoft.ManagedIdentity Microsoft.Dashboard Microsoft.App \
   Microsoft.OperationalInsights Microsoft.Insights Microsoft.Fabric)
 if [[ "$ENABLE_AKS" == true ]]; then providers+=(Microsoft.ContainerService); fi
@@ -222,11 +246,7 @@ COLLECTOR_PRINCIPAL_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityPrinc
 COLLECTOR_IDENTITY_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityResourceId)"
 export COLLECTOR_CLIENT_ID COLLECTOR_TENANT_ID COLLECTOR_PRINCIPAL_ID COLLECTOR_IDENTITY_ID
 
-workspace_args=(--capacity-id "$FABRIC_CAPACITY_ID" --workspace-name "$WORKSPACE_NAME" --eventhouse-name "$EVENTHOUSE_NAME")
-if [[ "$ENABLE_EVENT_HUBS" == true ]]; then
-  workspace_args+=(--workspace-identity-principal-id "$FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID")
-fi
-bootstrap_args=("${workspace_args[@]}" "${workspace_id_args[@]}" --database-name "$KUSTO_DATABASE")
+bootstrap_args=("${workspace_args[@]}" --database-name "$KUSTO_DATABASE")
 if [[ "$UPDATE_SCHEMA" == true ]]; then bootstrap_args+=(--update-schema); fi
 if [[ "$DEPLOY_GRAFANA" == true ]]; then
   GRAFANA_PRINCIPAL_ID="$(output "$FOUNDATION_DEPLOYMENT" grafanaPrincipalId)"
@@ -235,10 +255,11 @@ if [[ "$DEPLOY_GRAFANA" == true ]]; then
   bootstrap_args+=(--grafana-principal-id "$GRAFANA_PRINCIPAL_ID")
 fi
 "$PYTHON" scripts/bootstrap-fabric.py "${bootstrap_args[@]}" > "$OUTPUT_DIR/fabric.pending.local.json"
+confirmed_workspace_id="$(value "$OUTPUT_DIR/fabric.pending.local.json" workspaceId)"
+[[ "${confirmed_workspace_id,,}" == "${FABRIC_WORKSPACE_ID,,}" ]] || fail "Fabric bootstrap returned a different workspace."
 mv -- "$OUTPUT_DIR/fabric.pending.local.json" "$OUTPUT_DIR/fabric.local.json"
 KUSTO_CLUSTER_URI="$(value "$OUTPUT_DIR/fabric.local.json" queryServiceUri)"
 KUSTO_DATABASE="$(value "$OUTPUT_DIR/fabric.local.json" databaseName)"
-FABRIC_WORKSPACE_ID="$(value "$OUTPUT_DIR/fabric.local.json" workspaceId)"
 export KUSTO_CLUSTER_URI KUSTO_DATABASE FABRIC_WORKSPACE_ID
 "$PYTHON" scripts/grant-collector-ingestion.py --target "$OUTPUT_DIR/fabric.local.json" \
   --client-id "$COLLECTOR_CLIENT_ID" --tenant-id "$COLLECTOR_TENANT_ID" --apply
@@ -363,7 +384,7 @@ if [[ "$ENABLE_RUM" == true ]]; then
   law="$(output "$RUNTIME_DEPLOYMENT" platformLogAnalyticsWorkspaceId)"
   az deployment group create --name aiops-rum --resource-group "$RESOURCE_GROUP" \
     --template-file infra/optional/rum.bicep --parameters "logAnalyticsWorkspaceId=$law" --output none
-  "$PYTHON" scripts/bootstrap-fabric.py "${workspace_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
+  "$PYTHON" scripts/bootstrap-fabric.py "${workspace_args[@]}" \
     --database-name "$KUSTO_DATABASE" \
     --schema-file fabric/rum.kql --update-schema > "$OUTPUT_DIR/rum.local.json"
   hub_namespace="$(output aiops-rum eventHubNamespaceName)"

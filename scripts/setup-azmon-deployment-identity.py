@@ -6,8 +6,6 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 import tempfile
 import uuid
@@ -18,6 +16,7 @@ SPEC = importlib.util.spec_from_file_location(
 )
 bootstrap = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bootstrap)
+azure = bootstrap.azure_json
 
 SKILL_HEADER = {"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli"}
 ACTIONS = {
@@ -25,28 +24,6 @@ ACTIONS = {
     "Microsoft.OperationalInsights/workspaces/query/read",
     "Microsoft.OperationalInsights/workspaces/read",
 }
-
-
-def azure(*args):
-    executable = shutil.which("az")
-    if not executable:
-        raise bootstrap.FabricError("Azure CLI was not found on PATH.")
-    try:
-        result = subprocess.run(
-            [executable, *args, "--output", "json", "--only-show-errors"],
-            check=True, capture_output=True, text=True,
-        )
-    except OSError as exc:
-        raise bootstrap.FabricError("Cannot start Azure CLI.") from exc
-    except subprocess.CalledProcessError as exc:
-        detail = (exc.stderr or "").strip()
-        raise bootstrap.FabricError(
-            f"Azure CLI {' '.join(args[:3])} failed (exit {exc.returncode}): {detail}"
-        ) from exc
-    try:
-        return json.loads(result.stdout) if result.stdout.strip() else None
-    except ValueError as exc:
-        raise bootstrap.FabricError("Azure CLI returned invalid JSON.") from exc
 
 
 def role_definition(group_scope):
@@ -138,11 +115,10 @@ def configure(args, client):
         app = azure("ad", "app", "create", "--display-name", args.name, "--sign-in-audience", "AzureADMyOrg")
         print(f"Created app {app['appId']}; use --app-id {app['appId']} if resuming.", flush=True)
     app_id = str(uuid.UUID(app["appId"]))
-    principals = azure("ad", "sp", "list", "--filter", f"appId eq '{app_id}'")
-    if len(principals) > 1:
-        raise bootstrap.FabricError("Multiple service principals match the app; review them manually.")
-    principal = principals[0] if principals else azure("ad", "sp", "create", "--id", app_id)
-    principal_id = str(uuid.UUID(principal["id"]))
+    principal_id = bootstrap.find_service_principal_id(azure, app_id)
+    if principal_id is None:
+        principal = azure("ad", "sp", "create", "--id", app_id)
+        principal_id = str(uuid.UUID(principal["id"]))
     print(f"Service principal object ID: {principal_id}", flush=True)
 
     existing = [role for role in fabric_roles
