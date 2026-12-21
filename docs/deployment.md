@@ -230,6 +230,19 @@ Entra directory lookups use the active Azure CLI tenant. If preflight reports
 an active tenant mismatch, select the subscription in the deployment profile
 with `az account set --subscription "$AZURE_SUBSCRIPTION_ID"` and retry.
 
+Preflight uses the same read-only `az provider show` lookup as deployment.
+To check a provider in the current Bash session:
+
+```bash
+az provider show --namespace Microsoft.ManagedIdentity \
+  --subscription "$AZURE_SUBSCRIPTION_ID" --query registrationState -o tsv
+```
+
+`Registered` means no registration is needed. If a later Azure Resource
+Manager (ARM) read fails, check the reported DNS, timeout, certificate or
+response error. The deployment Python interpreter also needs HTTPS access to
+`management.azure.com` and must trust the certificate chain presented to it.
+
 After preflight, **every deployment** creates
 `WORKSPACE_NAME` on `FABRIC_CAPACITY_ID` if missing, or reuses the matching
 workspace. Set `WORKSPACE_ID` only to pin an existing workspace. An ID, name

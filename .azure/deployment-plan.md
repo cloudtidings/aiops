@@ -59,7 +59,8 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
   the deployment account or read any secret value in preflight.
 - Demo group access: keep the configured subscription and region
   as inputs. Check the active tenant before Entra lookups; use subscription
-  arguments only on Azure resource commands. Create `DEMO_RESOURCE_GROUP`
+  arguments only on Azure resource commands. Check provider registration with
+  the same `az provider show` command as apply. Create `DEMO_RESOURCE_GROUP`
   if missing, then ensure and verify Azure Contributor for the deployment
   service principal at that group only before deploying workloads. Reuse
   sufficient grants; leave AKS administrator permissions cluster-scoped.

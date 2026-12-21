@@ -119,7 +119,12 @@ def check_azure(checks, arm, providers, caller, principal):
     subscription = set()
     groups = {}
     for provider in providers:
-        state = arm.get(arm.root + "/providers/" + provider, "2021-04-01")["registrationState"]
+        try:
+            state = arm.cli("provider", "show", "--namespace", provider, "--query", "registrationState")
+        except Error as exc:
+            raise Error(f"Cannot check registration of {provider}: {exc}") from exc
+        if not isinstance(state, str) or not state.strip():
+            raise Error(f"Azure CLI returned no valid registration state for {provider}.")
         if state != "Registered":
             subscription.add(provider + "/register/action")
     if not subscription:
