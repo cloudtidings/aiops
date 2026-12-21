@@ -132,6 +132,12 @@ prompt_switch() {
 }
 
 tool() { command -v "$1" >/dev/null || fail "Required command not found: $1"; }
+sre_value() {
+  local key field
+  while IFS='=' read -r key field; do
+    if [[ "$key" == "$1" ]]; then printf '%s\n' "${field%$'\r'}"; fi
+  done
+}
 value() {
   "$PYTHON" -c 'import json,sys
 v=json.load(open(sys.argv[1], encoding="utf-8"))[sys.argv[2]]
@@ -248,14 +254,8 @@ if [[ "$ENABLE_SRE_AGENT" == true && "$mode" != --check-permissions && -n "$AZUR
     --resource-group "$RESOURCE_GROUP" --location "$LOCATION" --sre-agent "$SRE_AGENT_NAME")
   sre_plan="$("$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage plan --setup-values </dev/null)" \
     || fail "Cannot prepare the SRE Agent plan. No changes made."
-  sre_digest=
-  sre_region=
-  while IFS='=' read -r key field; do
-    case "$key" in
-      SRE_REVIEWED_SHA256) sre_digest="${field%$'\r'}" ;;
-      SRE_APPROVED_REGION) sre_region="${field%$'\r'}" ;;
-    esac
-  done <<< "$sre_plan"
+  sre_digest="$(sre_value SRE_REVIEWED_SHA256 <<< "$sre_plan")"
+  sre_region="$(sre_value SRE_APPROVED_REGION <<< "$sre_plan")"
   [[ "$sre_digest" =~ ^[0-9a-f]{64}$ && "$sre_region" == "${LOCATION,,}" ]] \
     || fail "The SRE Agent plan did not return a valid digest and matching region. No changes made."
   if [[ "$mode" == --apply ]]; then
@@ -328,9 +328,12 @@ show_plan() {
   fi
   if [[ "$ENABLE_SRE_AGENT" == true ]]; then
     if [[ -n "$AZURE_SUBSCRIPTION_ID" ]]; then
-      printf '\n%s\n' "$sre_plan"
+      printf '\nSRE Agent plan (review before approving):\n%s\n' "$sre_plan"
     else
       printf 'SRE Agent: set AZURE_SUBSCRIPTION_ID and rerun --plan to get the digest and region for review.\n'
+    fi
+    if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
+      printf 'SRE grants: use the verified agent identity client ID after provisioning for database Viewer.\n'
     fi
   fi
 }
@@ -423,8 +426,10 @@ if [[ "$ENABLE_OPS_AGENT" == true && "$mode" == --interactive && -z "${OPS_AGENT
   export OPS_AGENT_PROFILE="$REPLY"
 fi
 if [[ "$ENABLE_SRE_GRANTS" == true && "$mode" != --check-permissions ]]; then
-  require SRE_LEDGER_CLIENT_ID 'Application (client) ID of the Entra ledger writer app'
-  require SRE_AGENT_IDENTITY_CLIENT_ID "Client ID of the SRE Agent managed identity id-$SRE_AGENT_NAME-reader"
+  require SRE_LEDGER_CLIENT_ID 'Application (client) ID of the dedicated Entra ledger writer app'
+  if [[ "$ENABLE_SRE_AGENT" == false ]]; then
+    require SRE_AGENT_IDENTITY_CLIENT_ID 'Client ID of the existing SRE Agent managed identity'
+  fi
 fi
 if [[ "$ENABLE_MONITORING" == true && "$mode" != --check-permissions ]]; then
   require AIOPS_EMAIL
@@ -758,7 +763,16 @@ fi
 if [[ "$ENABLE_SRE_AGENT" == true ]]; then
   "$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage apply --apply \
     --reviewed-sha256 "$SRE_REVIEWED_SHA256" --approve-region "$SRE_APPROVED_REGION"
-  "$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage verify --live
+  sre_verified="$("$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage verify --live --setup-values)" \
+    || fail "SRE Agent verification failed. No SRE database grants made."
+  verified_client_id="$(sre_value SRE_AGENT_IDENTITY_CLIENT_ID <<< "$sre_verified")"
+  [[ "$verified_client_id" =~ $uuid_pattern ]] || fail "SRE Agent verification returned no valid identity client ID."
+  if [[ "$ENABLE_SRE_GRANTS" == true && -n "${SRE_AGENT_IDENTITY_CLIENT_ID:-}" &&
+        "${SRE_AGENT_IDENTITY_CLIENT_ID,,}" != "${verified_client_id,,}" ]]; then
+    fail "SRE_AGENT_IDENTITY_CLIENT_ID does not match the verified client ID ($verified_client_id). No SRE database grants made."
+  fi
+  SRE_AGENT_IDENTITY_CLIENT_ID="$verified_client_id"
+  printf '%s\n' "$sre_verified"
 fi
 sre_setup_args=("${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" --resource-group "$RESOURCE_GROUP" \
   --sre-agent "$SRE_AGENT_NAME" --tenant-id "$AZURE_TENANT_ID")

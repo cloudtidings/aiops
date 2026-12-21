@@ -335,7 +335,12 @@ def stage_verify(runner, settings, args):
     if action.get('accessLevel') != ACCESS_LEVEL:
         problems.append(f'access level is {action.get("accessLevel")}, not {ACCESS_LEVEL}')
     identity = identity_state(runner, settings)
-    if not any(key.lower().endswith('/' + settings.identity.lower()) for key in ((agent.get('identity') or {}).get('userAssignedIdentities') or {})):
+    client_id = identity.get('clientId') if isinstance(identity, dict) else None
+    if not isinstance(client_id, str) or not GUID.fullmatch(client_id):
+        raise Error(f'verify failed: missing or invalid client ID for {settings.identity}.')
+    expected = f'{settings.scope}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/{settings.identity}'
+    assigned = (agent.get('identity') or {}).get('userAssignedIdentities')
+    if not isinstance(assigned, dict) or not any(key.lower() == expected.lower() for key in assigned):
         problems.append('the agent does not use the expected user-assigned identity')
     granted = az_json(runner, ['role', 'assignment', 'list', '--assignee', identity.get('principalId', ''), '--scope', settings.scope,
                                '--query', '[].roleDefinitionName'])
@@ -347,7 +352,7 @@ def stage_verify(runner, settings, args):
     if problems:
         raise Error('verify failed: ' + '; '.join(problems) + '.')
     print(f'verify: {settings.agent} is {MODE} mode, access {ACCESS_LEVEL}, using {settings.identity} with only {", ".join(sorted(wanted))}.')
-    print(f'Agent identity client id: {identity.get("clientId")}')
+    print(f'SRE_AGENT_IDENTITY_CLIENT_ID={client_id}' if args.setup_values else f'Agent identity client id: {client_id}')
     print('Portal gates still apply: HTTP trigger, connector, Kusto tools, caller role and secrets.')
     return 0
 
@@ -404,7 +409,7 @@ def build_parser():
     parser.add_argument('--confirm-delete', help='type the agent name to confirm rollback --apply')
     parser.add_argument('--out', help='plan only: write the template and parameters to this folder')
     parser.add_argument('--setup-values', action='store_true',
-                        help='Print the digest and region as named setup.sh inputs in a subscription-specific plan.')
+                        help='Print named setup.sh values: digest and region for plan, identity client ID for verify.')
     return parser
 
 
@@ -420,8 +425,8 @@ def main(argv=None, runner=None):
     if args.stage in ('what-if', 'verify') and not args.live:
         parser.error(f'--stage {args.stage} calls Azure read-only and needs --live')
     settings = Settings(args)
-    if args.setup_values and (args.stage != 'plan' or not settings.has_subscription):
-        parser.error('--setup-values requires --stage plan and a subscription ID')
+    if args.setup_values and (args.stage not in ('plan', 'verify') or not settings.has_subscription):
+        parser.error('--setup-values requires a subscription ID and --stage plan or --stage verify')
     if args.stage == 'plan':
         return stage_plan(settings, args)
     if args.stage == 'rollback' and not args.apply:
