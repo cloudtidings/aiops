@@ -117,7 +117,9 @@ class MonitoringTests(unittest.TestCase):
                 queries = [call.args[3] for call in read.call_args_list]
                 self.assertEqual(len(queries), 4)
                 self.assertIn("DB-demo Viewer", queries[1])
+                self.assertIn('Role =~ strcat("Database ", current_database(), " Viewer")', queries[1])
                 self.assertIn("OnCallRoster Ingestor", queries[3])
+                self.assertNotIn("current_database()", queries[3])
                 for call in read.call_args_list:
                     self.assertTrue(call.kwargs['mgmt'])
                     self.assertIn(f'tostring(PrincipalObjectId) =~ "{principal}"', call.args[3])

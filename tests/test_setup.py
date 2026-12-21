@@ -27,43 +27,63 @@ TARGET = {"databaseName": "DB-Observability", "queryServiceUri": "https://exampl
 
 
 class GrantTests(unittest.TestCase):
+    def client_with_results(self, *payloads):
+        client = Mock()
+        client.kusto_token_provider.return_value = "test-token"
+        client.opener.open.side_effect = [io.StringIO(json.dumps(payload)) for payload in payloads]
+        return client
+
+    def count_result(self, count):
+        column = {"ColumnName": "Count", "ColumnType": "long", "DataType": "Int64"}
+        return {"Tables": [{"Columns": [column], "Rows": [[count]]}]}
+
     def test_preview_does_not_request_tokens_or_write(self):
         client = Mock()
         with patch("sys.stdout", new=io.StringIO()):
             grant.grant(client, TARGET, CLIENT, TENANT)
         self.assertEqual(client.mock_calls, [])
 
-    def test_grant_is_verified_by_role_and_exact_application_principal(self):
-        client = Mock()
-        column = {"ColumnName": "Count", "ColumnType": "long", "DataType": "Int64"}
-        payload = {"Tables": [{"Columns": [column], "Rows": [[1]]}]}
-        client.opener.open.return_value.__enter__ = Mock(return_value=io.StringIO(json.dumps(payload)))
-        client.opener.open.return_value.__exit__ = Mock(return_value=False)
-        client.kusto_token_provider.return_value = "test-token"
+    def test_retry_reuses_verified_collector_grant(self):
+        client = self.client_with_results(self.count_result(1))
         with patch("sys.stdout", new=io.StringIO()):
             grant.grant(client, TARGET, CLIENT, TENANT, apply=True)
+        client.execute_schema_commands.assert_not_called()
+        client.opener.open.assert_called_once()
+
+    def test_grant_is_verified_by_role_and_exact_application_principal(self):
+        client = self.client_with_results(self.count_result(0), self.count_result(1))
+        with patch("sys.stdout", new=io.StringIO()):
+            grant.grant(client, TARGET, CLIENT, TENANT, apply=True)
+        client.execute_schema_commands.assert_called_once()
         command = client.execute_schema_commands.call_args.args[2][0]
         self.assertIn(f"('aadapp={CLIENT};{TENANT}')", command)
-        request = client.opener.open.call_args.args[0]
-        query = json.loads(request.data)["csl"]
+        before, after = [json.loads(call.args[0].data) for call in client.opener.open.call_args_list]
+        self.assertEqual(before, after)
+        self.assertEqual(after["db"], TARGET["databaseName"])
+        query = after["csl"]
+        self.assertIn('Role =~ strcat("Database ", current_database(), " Ingestor")', query)
         self.assertIn('Role == "Database Ingestor"', query)
         self.assertIn('Role == "Database DB-Observability Ingestor"', query)
         self.assertIn(f'PrincipalFQN =~ "aadapp={CLIENT};{TENANT}"', query)
 
-    def test_missing_or_malformed_verification_is_not_success(self):
+    def test_unconfirmed_grant_stops_runtime(self):
+        client = self.client_with_results(self.count_result(0), self.count_result(0))
+        with self.assertRaisesRegex(grant.bootstrap.FabricError, "did not confirm"):
+            grant.grant(client, TARGET, CLIENT, TENANT, apply=True)
+        client.execute_schema_commands.assert_called_once()
+
+    def test_malformed_or_partial_role_readback_never_authorizes_a_write(self):
         column = {"ColumnName": "Count", "ColumnType": "long"}
         for payload in ({}, {"Tables": [{"Columns": [], "Rows": [[1]]}]},
                         {"Tables": [{"Columns": [dict(column, ColumnType="string")], "Rows": [[1]]}]},
                         {"Tables": [{"Columns": [column, column], "Rows": [[1]]}]},
-                        {"Tables": [{"Columns": [column], "Rows": [[True]]}]},
-                        {"Tables": [{"Columns": [column], "Rows": [[0]]}]}):
+                        self.count_result(True), self.count_result(-1),
+                        dict(self.count_result(1), HasErrors=True)):
             with self.subTest(payload=payload):
-                client = Mock()
-                client.opener.open.return_value.__enter__ = Mock(return_value=io.StringIO(json.dumps(payload)))
-                client.opener.open.return_value.__exit__ = Mock(return_value=False)
-                client.kusto_token_provider.return_value = "test-token"
-                with self.assertRaisesRegex(grant.bootstrap.FabricError, "did not confirm"):
+                client = self.client_with_results(payload)
+                with self.assertRaises(grant.bootstrap.FabricError):
                     grant.grant(client, TARGET, CLIENT, TENANT, apply=True)
+                client.execute_schema_commands.assert_not_called()
 
     def test_invalid_database_is_rejected_before_writes(self):
         client = Mock()

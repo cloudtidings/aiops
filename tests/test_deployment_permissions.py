@@ -387,6 +387,7 @@ class PermissionTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("Database Admin on Telemetry", text)
             self.assertTrue(rows.call_args.args[3].startswith(".show database "))
+            self.assertIn('Role =~ strcat("Database ", current_database(), " Admin")', rows.call_args.args[3])
             rows.return_value = [{"Role": "Database Telemetry Admin"}]
             code, text = self.run_check()
             self.assertEqual(code, 0, text)
