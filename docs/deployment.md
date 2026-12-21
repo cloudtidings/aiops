@@ -218,14 +218,30 @@ Workspace Identity default.
 
 #### Permission checks
 
-`bash setup.sh --plan` is offline. `bash setup.sh --check-permissions` reads
-the selected profiles, provider and resource state, effective Azure actions,
+`bash setup.sh --plan` is offline. `bash setup.sh --check-permissions` first
+checks the local tools for the selected stages. The same checks run before
+writes in `--apply` and after final confirmation in `--interactive`.
+
+- All deployments need Python 3.10+, Azure CLI, Bicep (`az bicep version`)
+  and `az containerapp show`. Starting the demo also needs `az containerapp job start`.
+- Grafana and RUM need the Grafana and Application Insights CLI commands,
+  respectively. Setup checks command help with automatic extension installation
+  disabled. If a command is missing, run the suggested `az extension add` command
+  and retry.
+- AKS, including reuse of an existing cluster, needs `kubectl`, Helm and
+  [Microsoft Azure kubelogin](https://azure.github.io/kubelogin/) with
+  `convert-kubeconfig --login azurecli` support. These probes do not contact
+  a cluster or change your kubeconfig.
+- Apps and stages that install monitoring KQL need Node.js 24+. Only apps
+  also need `npm` and `npx`. The checks do not download or sign in to Rayfin.
+
+Resolve any `BLOCKED` dependencies before retrying. Once the local checks pass,
+setup reads the selected profiles, provider and resource state, effective Azure actions,
 Fabric roles, capacity or workspace, database administration and enabled
 integration prerequisites. It neither switches the active subscription nor
 reads secret values. `BLOCKED` stops deployment; review `UNVERIFIED` items
 such as tenant policies, conditional grants, private reachability and rights on
 not-yet-created resources. Passing is not proof that writes will succeed.
-The same checks run before writes in `--apply` and after interactive confirmation.
 
 Entra directory lookups use the active Azure CLI tenant. If preflight reports
 an active tenant mismatch, select the subscription in the deployment profile
@@ -397,13 +413,13 @@ access is verified:
 
 | Variable | Behavior and additional requirements |
 | --- | --- |
-| `DEPLOY_GRAFANA` | Defaults to `true`; provisions Grafana, configures the managed-identity data source, and imports the three dashboards. Set `false` to omit it. The Azure CLI `amg` extension is required (current CLI can install it automatically). |
+| `DEPLOY_GRAFANA` | Defaults to `true`; provisions Grafana, configures the managed-identity data source, and imports the three dashboards. Set `false` to omit it. If the Grafana commands are missing, run `az extension add --name amg --upgrade` before setup. |
 | `DEPLOY_FABRIC_DASHBOARDS` | Defaults to `true`; publishes the baseline native dashboards. |
 | `RUN_DEMO` | Starts one manual job in the demo group. It does not wait for telemetry acceptance. |
 | `UPDATE_SCHEMA` | Defaults to `true`; applies the reviewed baseline schema to an existing database. Set `false` to reuse the existing schema unchanged. |
 | `ENABLE_AKS` | Provisions the demo cluster through the [Bicep template](../infra/optional/aks-demo.bicep), then installs the chart. Requires Helm, kubectl, kubelogin, and `AKS_ADMIN_PRINCIPAL_ID`; Terraform is not required. |
 | `PROVISION_AKS` | Defaults to `true` when AKS is enabled. Set `false` to reuse `AKS_CLUSTER` in the demo group with an existing `AKS_HELM_VALUES` file and an already configured collector federated credential. |
-| `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
+| `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. If the Application Insights commands are missing, run `az extension add --name application-insights --upgrade` before setup. See [RUM privacy and costs](rum.md). |
 | `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. The [receiver identity](#event-hubs-receiver) is discovered automatically. This does **not** implement Eventstream/Kafka ingestion or projections. |
 | `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Deploys both apps, configures live access, then redeploys. With the catalog enabled, installs monitoring KQL before publishing RTI AIOps in `combined` mode, even when `ENABLE_MONITORING=false`. Otherwise explicitly selects `otel`. See [the app guide](mock-apps.md). |
 | `AZMON_AUTH_MODE` | `WorkspaceIdentity` (default) or `ServicePrincipal`. Controls every enabled Azure Monitor stage, not the two independent Fabric bootstrap grants. |

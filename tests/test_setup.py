@@ -91,7 +91,14 @@ if os.environ.get("EXPECT_OPS_PROFILE"):
         assert os.environ["OPS_AGENT_PROFILE"] == os.environ["EXPECT_OPS_PROFILE"]
     expected = os.environ["EXPECT_OPS_PROFILE"] if "ops-agent" in args else "deployment-profile"
     assert os.environ.get("AZURE_CONFIG_DIR") == expected, (kind, args)
-if kind == "az":
+if kind in os.environ.get("FAIL_TOOLS", "").split():
+    sys.exit(7)
+if kind == "kubelogin" and args == ["convert-kubeconfig", "--help"]:
+    print(os.environ.get("KUBELOGIN_HELP", "--login string: devicecode, azurecli, spn"))
+elif kind == "az":
+    if args[-1:] == ["--help"]:
+        assert os.environ.get("AZURE_EXTENSION_USE_DYNAMIC_INSTALL") == "no"
+        sys.exit(2 if os.environ.get("MISSING_AZ_COMMAND") in args else 0)
     if args[:2] == ["account", "show"]:
         print(os.environ["AZURE_TENANT_ID"])
     elif args[:2] == ["provider", "show"]:
@@ -391,14 +398,59 @@ class SetupTests(unittest.TestCase):
         self.assertIn("SRE_AGENT_IDENTITY_CLIENT_ID", result.stderr)
         self.assertFalse(any(cmd[0] == "az" for cmd in commands))
 
-    def test_standalone_permission_check_runs_only_the_reader_without_deployment_inputs(self):
+    def assert_read_only_preflight(self, commands, *optional_probes):
+        self.assertEqual(commands[0][:2], ["python", "-c"])
+        self.assertCountEqual(
+            [cmd[:2] if cmd[0] == "node" else cmd for cmd in commands[1:-1]],
+            [["az", "bicep", "version"], ["az", "containerapp", "show", "--help"], *optional_probes],
+        )
+        self.assertEqual(commands[-1][:2], ["python", "scripts/check-deployment-permissions.py"])
+
+    def test_standalone_check_probes_selected_dependencies_before_permissions_without_deployment_inputs(self):
         result, commands = self.run_setup("--check-permissions", ENABLE_APPS="true", ENABLE_MONITORING="true",
                                           ENABLE_AKS="true", ENABLE_RUM="true", ENABLE_EVENT_HUBS="true",
-                                          DEPLOY_GRAFANA="true", ENABLE_SRE_AGENT="true", ENABLE_SRE_GRANTS="true")
+                                          DEPLOY_GRAFANA="true", ENABLE_SRE_AGENT="true", ENABLE_SRE_GRANTS="true",
+                                          RUN_DEMO="true")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([cmd[1] for cmd in commands], ["-c", "scripts/check-deployment-permissions.py"])
+        self.assert_read_only_preflight(
+            commands, ["az", "containerapp", "job", "start", "--help"],
+            ["az", "grafana", "data-source", "list", "--help"],
+            ["az", "monitor", "app-insights", "component", "show", "--help"],
+            ["kubectl", "version", "--client"], ["kubelogin", "convert-kubeconfig", "--help"],
+            ["helm", "version", "--short"], ["node", "-e"], ["npm", "--version"], ["npx", "--version"],
+        )
         self.assertIn("Microsoft.ContainerService", commands[-1])
         self.assertIn("Microsoft.EventHub", commands[-1])
+
+    def test_unusable_aks_tools_and_wrong_kubelogin_stop_all_modes_before_cloud_access(self):
+        for mode in ("--check-permissions", "--apply", "--interactive"):
+            with self.subTest(mode=mode):
+                result, commands = self.run_setup(
+                    mode, ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT,
+                    answers=("",) * 7 + ("current", "", "yes"),
+                    FAIL_TOOLS="kubectl helm", KUBELOGIN_HELP="--login string: other",
+                )
+                self.assertNotEqual(result.returncode, 0)
+                for tool in ("kubectl", "kubelogin", "azurecli", "helm"):
+                    self.assertIn(tool, result.stderr)
+                self.assertFalse(any("scripts/check-deployment-permissions.py" in cmd for cmd in commands))
+                self.assertTrue(all(cmd == ["az", "bicep", "version"] or "--help" in cmd
+                                    for cmd in commands if cmd[0] == "az"))
+
+    def test_monitoring_needs_node_but_not_app_or_aks_tools(self):
+        result, commands = self.run_setup("--check-permissions", ENABLE_OPS_AGENT="true",
+                                          FAIL_TOOLS="node npm npx helm kubectl kubelogin")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Node.js 24+", result.stderr)
+        self.assertFalse(any(cmd[0] in ("npm", "npx", "helm", "kubectl", "kubelogin")
+                             or "scripts/check-deployment-permissions.py" in cmd for cmd in commands))
+
+    def test_missing_grafana_command_reports_the_extension_without_installing_it(self):
+        result, commands = self.run_setup("--check-permissions", DEPLOY_GRAFANA="true", MISSING_AZ_COMMAND="grafana")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("az extension add --name amg", result.stderr)
+        self.assertFalse(any(cmd[:2] == ["az", "extension"] or "scripts/check-deployment-permissions.py" in cmd
+                             for cmd in commands))
 
     def test_permission_failure_precedes_profile_changes_workspace_and_all_writes(self):
         for mode in ("--apply", "--interactive", "--check-permissions"):
@@ -406,7 +458,7 @@ class SetupTests(unittest.TestCase):
                 result, commands = self.run_setup(mode, answers=("",) * 7 + ("current", "yes"), FAIL_PERMISSIONS="1")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("BLOCKED: missing roleAssignments/write", result.stderr)
-                self.assertEqual([cmd[1] for cmd in commands], ["-c", "scripts/check-deployment-permissions.py"])
+                self.assert_read_only_preflight(commands)
 
     def test_interactive_baseline_needs_explicit_confirmation_before_running_tools(self):
         answers = ("",) * 7 + ("", "n", "y", "n", "", "source-logs", "logs", "", "mirror", "catalog", "y", "y")
@@ -510,8 +562,8 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(any("--preflight" in cmd or cmd[:3] == ["az", "provider", "register"] for cmd in commands))
 
     def test_default_python_prefers_315_over_unversioned_python3(self):
-        result, commands = self.run_setup(PYTHON="", ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID="")
-        self.assertIn("AKS_ADMIN_PRINCIPAL_ID", result.stderr)
+        result, commands = self.run_setup("--check-permissions", PYTHON="")
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(commands[0][0], "python3.15")
 
     def test_baseline_registers_providers_and_separates_job_after_grant(self):
@@ -536,7 +588,7 @@ class SetupTests(unittest.TestCase):
         demo = next(cmd for _, cmd in deployments if "aiops-demo" in cmd)
         self.assertEqual(demo[demo.index("--resource-group") + 1], "rg-observability-demo-apps")
         self.assertIn("environmentId=/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.App/managedEnvironments/env", demo)
-        start = next(cmd for cmd in commands if cmd[:4] == ["az", "containerapp", "job", "start"])
+        start = next(cmd for cmd in commands if cmd[:5] == ["az", "containerapp", "job", "start", "--name"])
         self.assertEqual(start[start.index("--resource-group") + 1], "rg-observability-demo-apps")
         self.assertFalse(any("provision-sre-agent.py" in " ".join(cmd) for cmd in commands))
 
@@ -637,7 +689,8 @@ class SetupTests(unittest.TestCase):
                                           ONCALL_PRINCIPAL_TYPE="User", FAIL_ONCALL="true")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Table Ingestor", result.stderr)
-        self.assertFalse(any(cmd[0] in ("npm", "npx") for cmd in commands))
+        self.assertEqual([cmd for cmd in commands if cmd[0] in ("npm", "npx")],
+                         [["npm", "--version"], ["npx", "--version"]])
 
     def test_missing_monitoring_source_blocks_agent_before_provider_registration(self):
         result, commands = self.run_setup(ENABLE_DATA_AGENT="true", FAIL_PREFLIGHT="true",
@@ -689,7 +742,7 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(any(cmd[0] == "terraform" for cmd in commands))
         credentials = next(cmd for cmd in commands if cmd[:3] == ["az", "aks", "get-credentials"])
         self.assertEqual(credentials[credentials.index("--resource-group") + 1], "rg-observability-demo-apps")
-        helm = next(cmd for cmd in commands if cmd[0] == "helm")
+        helm = next(cmd for cmd in commands if cmd[:2] == ["helm", "upgrade"])
         self.assertIn(f"workloadIdentity.clientId={CLIENT}", helm)
         self.assertIn("kusto.database=DB-Observability", helm)
 
@@ -777,7 +830,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(commands, [])
         result, commands = self.run_setup("--check-permissions", **options)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([cmd[1] for cmd in commands], ["-c", "scripts/check-deployment-permissions.py"])
+        self.assert_read_only_preflight(commands)
         result, commands = self.run_setup(DEPLOY_KEY_VAULT="true", **options)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("DEPLOY_KEY_VAULT=false", result.stderr)
@@ -798,8 +851,9 @@ class SetupTests(unittest.TestCase):
         deploy = next(cmd for cmd in commands if "scripts/setup-key-vault.py" in cmd)
         self.assertIn("--interactive", deploy)
         self.assertIn("--apply", deploy)
-        self.assertIn("Microsoft.KeyVault", commands[1])
-        self.assertIn("Microsoft.Network", commands[1])
+        check = next(cmd for cmd in commands if "scripts/check-deployment-permissions.py" in cmd)
+        self.assertIn("Microsoft.KeyVault", check)
+        self.assertIn("Microsoft.Network", check)
         self.assertTrue(all(i < commands.index(deploy) for i, cmd in enumerate(commands)
                             if cmd[:3] == ["az", "group", "create"]))
 
@@ -854,7 +908,7 @@ class SetupTests(unittest.TestCase):
                                          ("--tenant-id", TENANT), ("--database", "DB-Observability"),
                                          ("--workspace-id", "00000000-0000-0000-0000-000000000005")):
                     self.assertEqual(access[access.index(option) + 1], expected)
-                publish = next(i for i, cmd in enumerate(commands) if cmd[0] == "npx")
+                publish = next(i for i, cmd in enumerate(commands) if cmd[0] == "npx" and "up" in cmd)
                 self.assertLess(bootstrap, commands.index(access))
                 self.assertLess(commands.index(access), publish)
                 checks = [cmd[cmd.index("--preflight") + 1:] for cmd in commands if "--preflight" in cmd]

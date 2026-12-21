@@ -131,7 +131,7 @@ prompt_switch() {
   done
 }
 
-tool() { command -v "$1" >/dev/null || fail "Required command not found: $1"; }
+tool() { command -v "$1" >/dev/null || fail "BLOCKED: Required command not found on PATH: $1"; }
 sre_value() {
   local key field
   while IFS='=' read -r key field; do
@@ -272,7 +272,7 @@ show_plan() {
   printf 'Demo job and AKS resource group: %s\n' "$DEMO_RESOURCE_GROUP"
   printf 'Demo access: grant Azure Contributor to %s on that group only if missing.\n' "${AZURE_DEPLOYMENT_APP_ID:-<AZURE_DEPLOYMENT_APP_ID>}"
   printf 'Fabric: create or reuse %s; verify Contributor for AZURE_DEPLOYMENT_APP_ID and Admin for FABRIC_ADMIN_PRINCIPAL_ID (%s) before integration checks.\n' "$WORKSPACE_NAME" "$FABRIC_ADMIN_PRINCIPAL_TYPE"
-  printf 'Baseline: read-only permission check -> workspace access -> register providers -> create missing resource groups -> verify demo access -> Azure foundation -> Eventhouse and database -> verified ingestor grant -> collector -> separate demo job\n'
+  printf 'Baseline: local dependencies -> read-only permission check -> workspace access -> register providers -> create missing resource groups -> verify demo access -> Azure foundation -> Eventhouse and database -> verified ingestor grant -> collector -> separate demo job\n'
   for flag in "${flags[@]}"; do
     printf '%s=%s\n' "$flag" "${!flag}"
   done
@@ -350,14 +350,53 @@ fi
 # Reserve protected input for secret seeding, not intermediate deployment tools.
 if [[ "$mode" == --apply && "$DEPLOY_KEY_VAULT" == true ]]; then exec {vault_input}<&0 </dev/null; fi
 
-check_runtime() {
+check_dependency() {
+  local label=$1 remedy=$2
+  shift 2
+  if command -v "$1" >/dev/null && "$@" >/dev/null; then
+    printf 'PASS: %s.\n' "$label"
+  else
+    printf 'BLOCKED: %s is missing or unusable. %s\n' "$label" "$remedy" >&2
+    dependencies_ok=false
+  fi
+}
+check_az_command() {
+  local extension=$1
+  shift
+  check_dependency "az $*" "Run 'az extension add --name $extension --upgrade'." az "$@" --help
+}
+azure_kubelogin() {
+  local help
+  command -v kubelogin >/dev/null && help="$(kubelogin convert-kubeconfig --help)" &&
+    [[ "$help" == *--login*azurecli* ]]
+}
+check_dependencies() {
+  local dependencies_ok=true
   tool az
   tool "$PYTHON"
   "$PYTHON" -c 'import sys
-if sys.version_info < (3,10): sys.exit("Python 3.10+ is required")
-print("Deployment Python:", sys.version.split()[0])'
+if sys.version_info < (3,10): sys.exit(1)
+print("Deployment Python:", sys.version.split()[0])' || fail "BLOCKED: Set PYTHON to a working Python 3.10+ interpreter."
+  check_dependency 'Bicep CLI' "Run 'az bicep install'." az bicep version
+  check_az_command containerapp containerapp show
+  if [[ "$RUN_DEMO" == true ]]; then check_az_command containerapp containerapp job start; fi
+  if [[ "$DEPLOY_GRAFANA" == true ]]; then check_az_command amg grafana data-source list; fi
+  if [[ "$ENABLE_RUM" == true ]]; then check_az_command application-insights monitor app-insights component show; fi
+  if [[ "$ENABLE_AKS" == true ]]; then
+    check_dependency kubectl 'Install kubectl and add it to PATH.' kubectl version --client
+    check_dependency 'Microsoft Azure kubelogin' 'Install Azure kubelogin with convert-kubeconfig --login azurecli support.' azure_kubelogin
+    check_dependency helm 'Install Helm and add it to PATH.' helm version --short
+  fi
+  if [[ "$ENABLE_APPS" == true || "$install_monitoring_kql" == true ]]; then
+    check_dependency 'Node.js 24+' 'Install Node.js 24 or later.' node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)'
+  fi
+  if [[ "$ENABLE_APPS" == true ]]; then
+    check_dependency npm 'Install npm with Node.js.' npm --version
+    check_dependency npx 'Install npx with npm.' npx --version
+  fi
+  [[ "$dependencies_ok" == true ]] || fail "Dependency check failed. Resolve blockers before deploying. No changes made."
 }
-if [[ "$mode" != --interactive ]]; then check_runtime; fi
+
 if [[ "$DEPLOY_GRAFANA" == true && "$mode" != --check-permissions ]]; then
   require GRAFANA_ADMIN_PRINCIPAL_ID 'Grafana administrator object UUID'
   if [[ "$mode" == --interactive ]]; then prompt_default GRAFANA_ADMIN_PRINCIPAL_TYPE 'User, Group or ServicePrincipal'; fi
@@ -467,8 +506,11 @@ if [[ "$mode" == --interactive ]]; then
     confirm "Grant that identity the connection role including roleAssignments/write on $LOG_ANALYTICS_WORKSPACE if missing?"
   fi
   confirm 'Apply this deployment? Resources may incur charges'
-  check_runtime
 fi
+
+# Probe local commands without triggering Azure CLI downloads or consuming protected input.
+AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_AUTO_UPGRADE_ENABLE=no AZURE_BICEP_CHECK_VERSION=false \
+  check_dependencies </dev/null
 
 providers=(Microsoft.ManagedIdentity Microsoft.Dashboard Microsoft.App \
   Microsoft.OperationalInsights Microsoft.Insights Microsoft.Fabric)
@@ -479,23 +521,10 @@ if [[ "$DEPLOY_KEY_VAULT" == true ]]; then providers+=(Microsoft.KeyVault Micros
   || fail "Permission check failed. Resolve blockers before deploying. No changes made."
 if [[ "$mode" == --check-permissions ]]; then exit 0; fi
 
-if [[ "$ENABLE_AKS" == true ]]; then
-  for command in kubectl kubelogin helm; do tool "$command"; done
-fi
-if [[ "$ENABLE_APPS" == true || "$install_monitoring_kql" == true ]]; then
-  tool node
-  node -e 'if (Number(process.versions.node.split(".")[0]) < 24) throw Error("Node.js 24+ is required")'
-fi
-if [[ "$ENABLE_APPS" == true ]]; then
-  tool npm
-  tool npx
-fi
-
 # Reuse the selected CLI profile; never initiate or replace a shared login.
 az account set --subscription "$AZURE_SUBSCRIPTION_ID"
 tenant="$(az account show --query tenantId -o tsv)"
 [[ "${tenant,,}" == "${AZURE_TENANT_ID,,}" ]] || fail "Azure CLI tenant mismatch. Sign in to the configured tenant first."
-az bicep version
 
 workspace_args=(--capacity-id "$FABRIC_CAPACITY_ID" --workspace-name "$WORKSPACE_NAME" --eventhouse-name "$EVENTHOUSE_NAME")
 if [[ "$ENABLE_EVENT_HUBS" == true && -n "${FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID:-}" ]]; then
