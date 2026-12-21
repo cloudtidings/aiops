@@ -564,14 +564,23 @@ def ensure_catalog(args, client, workspace, connection):
         if len(root) != 1:
             raise bootstrap.FabricError("The connection does not expose a selectable root scope.")
         tables = root_tables(client, workspace_path, args.connection_id)
-        if not tables or any(not table.get("name") for table in tables):
-            raise bootstrap.FabricError("No valid source tables were discovered; no catalog was created.")
+        if not tables and args.apply:
+            print("No Log Analytics tables visible yet. Retrying discovery in 30 seconds...", flush=True)
+            client.sleep(30)
+            tables = root_tables(client, workspace_path, args.connection_id)
+        if not tables:
+            raise bootstrap.FabricError(
+                "Fabric returned no Log Analytics tables; no catalog was created. "
+                "Only tables with recent streaming data appear in discovery. "
+                "Verify the selected Log Analytics workspace and retry after new logs arrive. "
+                "The demo sends OpenTelemetry directly to Eventhouse, not to Log Analytics."
+            )
         print(json.dumps({
             "workspace": workspace["displayName"],
             "connection": connection["displayName"],
             "catalog": args.name,
             "scope": "root (all current and future tables)",
-            "discoveredTables": sorted(table["name"] for table in tables),
+            "discoveredTables": sorted(tables_by_name(tables)),
             "apply": args.apply,
         }, indent=2), flush=True)
     if not args.apply:

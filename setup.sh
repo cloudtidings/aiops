@@ -316,6 +316,7 @@ show_plan() {
     fi
   fi
   if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
+    printf 'Source requirement: Fabric lists only Log Analytics tables with recent streaming data. The OTLP demo writes directly to Eventhouse.\n'
     printf 'Mirror all current and future tables. Register all materialized tables with query acceleration in %s / %s / %s on each run.\n' "$WORKSPACE_NAME" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
   fi
   if [[ "$install_monitoring_kql" == true ]]; then

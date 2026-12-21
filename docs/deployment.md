@@ -38,6 +38,7 @@ to keep a value in brackets. Choose a component set:
 
 Both baseline and full setup mirror **all current and future tables** from the
 selected Log Analytics workspace and register them in the target Eventhouse.
+Use a source with [recent streaming data](#create-the-mirrored-catalog).
 Review the data exposure and capacity cost before confirming. To skip
 mirroring, use **custom** and disable all three `ENABLE_AZMON_*` stages.
 
@@ -316,6 +317,13 @@ retaining internal collector access and shared platform diagnostics. Resource
 groups separate resource ownership, not network access. Both groups must differ
 and use the same subscription and workload region. Fabric items remain in the
 dedicated Fabric workspace.
+
+Fabric [creates a default KQL database](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/create-eventhouse#create-an-eventhouse)
+with the Eventhouse name (`EH-Observability`). The installer defaults to a
+separate `DB-Observability` database for the collector and dashboards. On a
+**new deployment**, set `KUSTO_DATABASE` to the same name as `EVENTHOUSE_NAME`
+to reuse the default database. On an existing deployment, keep the original
+target: changing the name does not migrate data or grants.
 
 After workspace access and resource group setup, deployment proceeds through
 the Azure foundation, Eventhouse and database bootstrap, verified Database
@@ -848,6 +856,14 @@ so the example does not assume that a Fabric Key Vault reference is supported.
 Connection creation alone does not create a mirrored item or enable an agent.
 
 #### Create the mirrored catalog
+
+Fabric [lists only tables that recently received streaming data](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial#select-tables-to-expose).
+Before creating a root catalog, `--apply` retries an empty list once after
+30 seconds. Preview checks once. If the list stays empty, no catalog is
+created. Confirm `LOG_ANALYTICS_WORKSPACE` and `LOG_ANALYTICS_RESOURCE_GROUP`,
+send new logs to that source, then [preview just this stage](#use-the-existing-eventhouse).
+The demo sends OpenTelemetry directly to Eventhouse, so running it does not
+populate the selected Log Analytics tables.
 
 The [mirrored catalog script](../scripts/create-azmon-mirrored-catalog.py) uses
 the deployment SP in `FABRIC_SP_PROFILE` for `ServicePrincipal`, or the current

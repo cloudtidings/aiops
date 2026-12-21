@@ -54,6 +54,7 @@ class Client:
         self.creates = []
         self.definitions = {}
         self.requests = []
+        self.sleep = Mock()
 
     def request(self, method, path, body=None):
         path = path.replace(catalog.bootstrap.API_ROOT, "")
@@ -515,11 +516,33 @@ class CatalogTests(unittest.TestCase):
             self.deploy(arguments(apply=True), client)
         self.assertFalse(client.creates)
 
-    def test_wrong_source_or_empty_discovery_does_not_create(self):
-        for client in (Client(source="different"), Client(tables=False)):
-            with self.subTest(source=client.source, tables=client.tables):
+    def test_root_discovery_retries_an_empty_list_before_creating(self):
+        args, client = self.aiops()
+        args.all_tables = True
+        client.discovery.clear()
+        client.sleep.side_effect = lambda _: client.discovery.append({"name": "AppTraces"})
+        output = self.deploy(args, client)
+        self.assertIn("AppTraces", output)
+        client.sleep.assert_called_once()
+        self.assertEqual(len(client.creates), 1)
+
+    def test_empty_root_explains_streaming_requirement_without_creating(self):
+        for apply in (False, True):
+            with self.subTest(apply=apply):
+                client = Client(tables=False)
+                with self.assertRaisesRegex(catalog.bootstrap.FabricError, "recent streaming data"):
+                    self.deploy(arguments(apply=apply), client)
+                self.assertEqual(client.sleep.call_count, 1 if apply else 0)
+                self.assertFalse(client.creates)
+
+    def test_wrong_source_or_malformed_discovery_is_not_retried(self):
+        malformed = Client()
+        malformed.discovery.append({})
+        for client in (Client(source="different"), malformed):
+            with self.subTest(source=client.source):
                 with self.assertRaises(catalog.bootstrap.FabricError):
                     self.deploy(arguments(apply=True), client)
+                client.sleep.assert_not_called()
                 self.assertFalse(client.creates)
 
     def test_pagination_without_continuation_uri_is_followed(self):
