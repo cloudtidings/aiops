@@ -1,6 +1,6 @@
 # Azure deployment plan: access, private Key Vault and mirror authentication
 
-> **Status:** Executing
+> **Status:** Validated offline; not deployed
 
 Prepared: 2026-12-21
 
@@ -105,14 +105,18 @@ subscription. Check live limits, available IPs and permissions before applying.
 - [x] Confirm plan: both stages, Group by default or an individual User.
 - [x] Add and test on-call schema preparation and verified grants.
 - [x] Add standalone and automatic read-only permission checks.
-- [ ] Implement and verify both Azure Monitor authentication paths.
-- [ ] Implement the optional deployment and document its inputs.
-- [ ] Check private networking, secret handling and least-privilege access.
-- [ ] Run offline checks.
+- [x] Implement and verify both Azure Monitor authentication paths.
+- [x] Implement the optional deployment and document its inputs.
+- [x] Check private networking, secret handling and least-privilege access.
+- [x] Run offline checks.
 
 ## 8. Validation proof
 
 Offline only: 78 bootstrap, identity and catalog tests, 9 permission-reader
 tests and 5 focused fake-CLI orchestration tests passed. The Azure CLI
 standard-input parameter parser was verified using a dummy value.
+The final mirroring, permission and vault test run passed 73 tests; all
+37 setup tests passed separately. Both optional vault templates compiled
+with create-only guards and no secret output. Repository links, Bash syntax
+and the documented sign-in sequence with a mocked CLI passed.
 No live deployment or capacity verification authorized.

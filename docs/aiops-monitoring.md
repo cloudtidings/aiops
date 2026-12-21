@@ -80,8 +80,9 @@ the approved scope is exactly three tables.
      exactly three `mountedTables` entries. Never use the all-tables demo mode.
      Only after separate approval, repeat the same invocation with `--apply`.
      The helper verifies reuse or creation; it never edits a mismatched item.
-   - Alternatively, use the [same-tenant workspace identity portal path](aiops-infrastructure.md#same-tenant-workspace-identity-alternative)
-     and select only `AppTraces`, `AppRequests` and `ContainerLogV2`. If exact
+   - Alternatively, use the [same-tenant workspace identity mode](aiops-infrastructure.md#same-tenant-workspace-identity-alternative)
+     with `--aiops --auth-mode WorkspaceIdentity` and verify only
+     `AppTraces`, `AppRequests` and `ContainerLogV2`. If exact
      selection is unavailable, stop. There is no fallback to sibling tables.
 
    Allow about 15 minutes for initial shortcuts. Only new data is mirrored;

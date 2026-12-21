@@ -351,16 +351,17 @@ retrying. Re-run preview to verify the binding without another write.
 
 For a same-tenant deployment, Microsoft recommends a
 [workspace identity](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial)
-instead of personal credentials. Use this portal path **instead of** the
-service-principal script. Verify or separately approve provisioning the
-identity for `AIops Workspace`. Have the administrator grant the approved
-[connection creation role](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor#create-connection-permissions)
-to that identity at the LAW scope; Reader alone is not sufficient.
-In `AIops Workspace`, choose **New item > Mirrored Azure Monitor > New
-connection > Azure Monitor > Workspace identity**, supply the LAW workspace
-GUID and connect. Select exactly `AppTraces`, `AppRequests` and
-`ContainerLogV2`. Stop if the portal cannot restrict the selection to these
-three. Review the source, selection and item name before authorizing creation.
+instead of personal credentials. Sign in as the approved user and follow the
+[standalone identity and connection steps](deployment.md#identity-for-azure-monitor-mirroring)
+with `AZMON_AUTH_MODE=WorkspaceIdentity`. Separately approve provisioning
+the identity as workspace Admin and granting the [connection creation role](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor#create-connection-permissions)
+at the LAW scope. Reader alone is not sufficient.
+
+For the restricted preview above, replace `'--app-id', $env:AUTHORIZED_APP_ID`
+with `'--auth-mode', 'WorkspaceIdentity'` and use the verified workspace
+identity connection ID. Keep `--aiops`, the explicit IDs and the same exact
+three-table approval gate. Do **not** use `--all-tables` or the main setup
+catalog stage for this restricted deployment.
 
 ### Verify the result
 

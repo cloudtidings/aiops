@@ -113,10 +113,15 @@ bash setup.sh --interactive
 Press Enter to accept the displayed defaults. Choose **baseline** for a new
 workspace or **custom** to select individual components. Review the summary
 and type `yes` to deploy. Pressing Enter at the final prompt cancels.
+For Azure Monitor mirroring, choose **Service Principal** (default) or
+**Fabric Workspace Identity** (same tenant, no client secret). See
+[sign-in and permissions](docs/deployment.md#sign-in-and-check-permissions)
+and [private Key Vault setup](docs/deployment.md#optional-private-key-vault).
 
 For automation, [`setup.sh`](setup.sh) defaults to an offline plan; `--apply`
-uses environment variables without prompting. Every deployment first
-creates or reuses the Fabric workspace and verifies Contributor access for
+uses environment variables without prompting. `--check-permissions` runs
+the read-only live checks without deploying. After those checks each
+deployment creates or reuses the Fabric workspace and verifies Contributor access for
 `AZURE_DEPLOYMENT_APP_ID` and Admin access for `FABRIC_ADMIN_PRINCIPAL_ID`
 (an Entra user or group object ID). For a new workspace with `--apply`, use
 the [baseline-only settings](docs/deployment.md#main-deployment-script):

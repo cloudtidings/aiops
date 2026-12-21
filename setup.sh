@@ -336,19 +336,19 @@ if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
   else
     require AZMON_CONNECTION_ID
   fi
-  if [[ "$DEPLOY_KEY_VAULT" == true || ( "$ENABLE_AZMON_CONNECTION" == true && "$AZMON_AUTH_MODE" == ServicePrincipal &&
-        -z "${AZMON_CONNECTION_ID:-}" && "$mode" != --check-permissions ) ]]; then
-    require AZURE_KEY_VAULT_NAME
-    require AZURE_KEY_VAULT_SECRET_NAME 'secret name only, never the value'
-  fi
-  if [[ "$DEPLOY_KEY_VAULT" == true ]]; then
-    require KEY_VAULT_VNET_RESOURCE_GROUP 'resource group of the existing VNet'
-    require KEY_VAULT_VNET_NAME 'existing virtual network'
-    require KEY_VAULT_SUBNET_NAME 'existing non-delegated private endpoint subnet'
-    if [[ "$mode" == --interactive && -z "${KEY_VAULT_DNS_RESOURCE_GROUP:-}" ]]; then
-      ask "KEY_VAULT_DNS_RESOURCE_GROUP (existing linked privatelink.vaultcore.azure.net zone, or Enter to create/link in $RESOURCE_GROUP)"
-      export KEY_VAULT_DNS_RESOURCE_GROUP="$REPLY"
-    fi
+fi
+if [[ "$DEPLOY_KEY_VAULT" == true || ( "$ENABLE_AZMON_CONNECTION" == true && "$AZMON_AUTH_MODE" == ServicePrincipal &&
+      -z "${AZMON_CONNECTION_ID:-}" && "$mode" != --check-permissions ) ]]; then
+  require AZURE_KEY_VAULT_NAME
+  require AZURE_KEY_VAULT_SECRET_NAME 'secret name only, never the value'
+fi
+if [[ "$DEPLOY_KEY_VAULT" == true ]]; then
+  require KEY_VAULT_VNET_RESOURCE_GROUP 'resource group of the existing VNet'
+  require KEY_VAULT_VNET_NAME 'existing virtual network'
+  require KEY_VAULT_SUBNET_NAME 'existing non-delegated private endpoint subnet'
+  if [[ "$mode" == --interactive && -z "${KEY_VAULT_DNS_RESOURCE_GROUP:-}" ]]; then
+    ask "KEY_VAULT_DNS_RESOURCE_GROUP (existing linked privatelink.vaultcore.azure.net zone, or Enter to create/link in $RESOURCE_GROUP)"
+    export KEY_VAULT_DNS_RESOURCE_GROUP="$REPLY"
   fi
 fi
 if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then

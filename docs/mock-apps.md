@@ -248,10 +248,12 @@ a hosting URL between the apps' configurations.
    for appending profile revisions; do not grant database administrator just
    for registration. Role grants are an administrator decision and are not
    automatically expanded by the app.
-   When deploying both apps through [setup.sh](../setup.sh), set
-   `ONCALL_ACCESS_CONFIRMED=true` only after verifying those grants. Setup
-   checks all four table schemas with the deployment identity, not the
-   delegated permissions of each app user. Grant Table Ingestor on the other
+   When deploying both apps through [setup.sh](../setup.sh), supply the
+   approved Entra object ID in `ONCALL_PRINCIPAL_ID` and set
+   `ONCALL_PRINCIPAL_TYPE` to `Group` (default) or `User`. Setup prepares
+   and checks all four tables, then grants and verifies Database Viewer
+   and Table Ingestor on `OnCallRoster` for that principal. Test delegated
+   access as an app user separately. Grant Table Ingestor on the other
    tables only to users who edit those records.
 
    To configure just this deployment, run
