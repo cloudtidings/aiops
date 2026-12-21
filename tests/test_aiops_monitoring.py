@@ -91,6 +91,55 @@ class MonitoringTests(unittest.TestCase):
         self.assertTrue(query['properties']['Options']['request_readonly'])
         client.execute_schema_commands.assert_not_called()
 
+    def test_oncall_setup_verifies_database_access_before_granting_only_roster_ingestion(self):
+        uri = 'https://example.kusto.fabric.microsoft.com'
+        principal, tenant = str(uuid.uuid4()), str(uuid.uuid4())
+        args = ['--workspace-id', TARGET['workspaceId'], '--database', 'DB-demo', '--tenant-id', tenant,
+                '--setup-oncall', principal]
+        with patch.object(m.bootstrap, 'FabricClient', side_effect=AssertionError):
+            m.main(args)
+        for kind, prefix in (('Group', 'aadgroup'), ('User', 'aaduser')):
+            with self.subTest(kind=kind), patch.object(m.bootstrap, 'FabricClient') as factory, \
+                    patch.object(m, 'resolve', return_value=(TARGET, uri)), patch.object(m, 'preflight') as check, \
+                    patch.object(m.bootstrap, 'kusto_rows') as read:
+                read.side_effect = [[{'Count': n}] for n in (0, 1, 0, 1)]
+                m.main([*args, '--oncall-principal-type', kind, '--apply'])
+                client = factory.return_value
+                check.assert_called_once_with(client, uri, 'DB-demo', ['apps'])
+                commands = [command for call in client.execute_schema_commands.call_args_list for command in call.args[2]]
+                self.assertEqual(len(commands), 6)
+                self.assertTrue(all(c.startswith('.create-merge table OnCall') for c in commands[:4]))
+                identity = f"('{prefix}={principal};{tenant}')"
+                self.assertEqual(commands[4:], [
+                    f".add database ['DB-demo'] viewers {identity} skip-results",
+                    f".add table OnCallRoster ingestors {identity} skip-results",
+                ])
+                queries = [call.args[3] for call in read.call_args_list]
+                self.assertEqual(len(queries), 4)
+                self.assertIn("DB-demo Viewer", queries[1])
+                self.assertIn("OnCallRoster Ingestor", queries[3])
+                for call in read.call_args_list:
+                    self.assertTrue(call.kwargs['mgmt'])
+                    self.assertIn(f'tostring(PrincipalObjectId) =~ "{principal}"', call.args[3])
+                    self.assertIn(f'PrincipalFQN startswith "{prefix}="', call.args[3])
+
+    def test_oncall_setup_skips_verified_grants_and_stops_on_missing_or_invalid_readback(self):
+        args = ['--workspace-id', TARGET['workspaceId'], '--tenant-id', str(uuid.uuid4()),
+                '--setup-oncall', str(uuid.uuid4()), '--apply']
+        for counts, failure, writes in (((1, 1), None, 0), ((0, 0), 'Viewer', 1),
+                                        ((1, 0, 0), 'Ingestor', 1), ((True,), 'Viewer', 0)):
+            with self.subTest(counts=counts), patch.object(m.bootstrap, 'FabricClient') as factory, \
+                    patch.object(m, 'resolve', return_value=(TARGET, 'https://example.kusto.fabric.microsoft.com')), \
+                    patch.object(m, 'preflight'), patch.object(m.bootstrap, 'kusto_rows') as read:
+                read.side_effect = [[{'Count': n}] for n in counts]
+                if failure:
+                    with self.assertRaisesRegex(m.Error, failure):
+                        m.main(args)
+                else:
+                    m.main(args)
+                calls = factory.return_value.execute_schema_commands.call_args_list
+                self.assertEqual(sum(c.startswith('.add ') for call in calls for c in call.args[2]), writes)
+
     def test_reconcile_stages_stable_ids_and_requires_exact_reviewed_contacts(self):
         client = FakeFabric()
         stopped = m.render(TARGET, DEST)

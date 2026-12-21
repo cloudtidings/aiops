@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline by default. Install KQL, reconcile stopped Reflex rules, or run one read-only probe."""
+"""Offline by default. Prepare on-call access, install KQL, manage Reflex rules or run a read-only probe."""
 
 import argparse
 import base64
@@ -142,6 +142,21 @@ def probe(client, uri, database, name):
     return check_frames(query_frames(client, uri, database, csl))
 
 
+def oncall_tables():
+    commands = bootstrap.split_schema_commands((ROOT / 'fabric/oncall.kql').read_text(encoding='utf-8'))
+    tables = []
+    for command in commands:
+        match = re.fullmatch(r'\.create-merge table (OnCall\w+) \((.+)\)', command)
+        if not match:
+            raise Error('Expected on-call table definitions in fabric/oncall.kql.')
+        name, schema = match.groups()
+        fields = [tuple(part.strip() for part in field.split(':')) for field in schema.split(',')]
+        tables.append((command, name, fields))
+    if not any(name == 'OnCallRoster' for _, name, _ in tables):
+        raise Error('Missing OnCallRoster definition in fabric/oncall.kql.')
+    return tables
+
+
 def preflight(client, uri, database, stages):
     def read(name, csl):
         try:
@@ -156,17 +171,9 @@ def preflight(client, uri, database, stages):
             raise Error(f'Cannot verify {name}: incomplete or invalid Kusto response ({type(exc).__name__}).') from exc
 
     if 'apps' in stages:
-        commands = bootstrap.split_schema_commands((ROOT / 'fabric/oncall.kql').read_text(encoding='utf-8'))
-        if not commands:
-            raise Error('Missing table definitions in fabric/oncall.kql.')
-        for command in commands:
-            match = re.fullmatch(r'\.create-merge table (OnCall\w+) \((.+)\)', command)
-            if not match:
-                raise Error('Expected on-call table definitions in fabric/oncall.kql.')
-            name, schema = match.groups()
+        for _, name, expected in oncall_tables():
             # The app appends by column position. Request the schema without retrieving roster data.
             actual, rows = read(name, f'{name} | take 0')
-            expected = [tuple(part.strip() for part in field.split(':')) for field in schema.split(',')]
             if actual != expected or rows:
                 raise Error(f'{name} must match fabric/oncall.kql in column order and types.')
 
@@ -178,6 +185,38 @@ def preflight(client, uri, database, stages):
             if fields != [('Count', 'long')] or rows not in ([[0]], [[1]]) or type(rows[0][0]) is not int:
                 raise Error(f'Unexpected read check result for {name}.')
     print('Verified database prerequisites for the deployment identity: ' + ', '.join(stages))
+
+
+def setup_oncall(client, uri, args):
+    database = args.database
+    commands = [command for command, _, _ in oncall_tables()]
+    client.execute_schema_commands(uri, database, commands)
+    preflight(client, uri, database, ['apps'])
+
+    prefix = 'aadgroup' if args.oncall_principal_type == 'Group' else 'aaduser'
+    principal = f'{prefix}={args.setup_oncall};{args.tenant_id}'
+
+    def ensure_role(scope, role, label, named_label):
+        # Kusto can display a UPN instead of the supplied user UUID in PrincipalFQN.
+        query = (f'.show {scope} principals\n'
+                 f'| where Role in~ ("{label}", "{named_label}")\n'
+                 f'| where tostring(PrincipalObjectId) =~ "{args.setup_oncall}"\n'
+                 f'| where PrincipalFQN startswith "{prefix}="\n| count')
+
+        def assigned():
+            rows = bootstrap.kusto_rows(client, uri, database, query, mgmt=True)
+            if len(rows) != 1 or type(rows[0].get('Count')) is not int or rows[0]['Count'] < 0:
+                raise Error(f'Invalid {label} verification result.')
+            return rows[0]['Count'] > 0
+
+        if not assigned():
+            client.execute_schema_commands(uri, database, [f".add {scope} {role} ('{principal}') skip-results"])
+            if not assigned():
+                raise Error(f'Fabric did not confirm {named_label} for the on-call principal. Check permissions and retry.')
+
+    ensure_role(f"database ['{database}']", 'viewers', 'Database Viewer', f'Database {database} Viewer')
+    ensure_role('table OnCallRoster', 'ingestors', 'Table Ingestor', 'Table OnCallRoster Ingestor')
+    print('Verified on-call Database Viewer and OnCallRoster Table Ingestor access.')
 
 
 def watch(client, uri, database):
@@ -303,15 +342,30 @@ def main(argv=None):
     parser.add_argument('--database', default='AIops')
     parser.add_argument('--app', default='rti-aiops-app')
     parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--tenant-id', type=bootstrap.uuid_argument)
+    parser.add_argument('--oncall-principal-type', choices=('Group', 'User'), default='Group')
     actions = parser.add_mutually_exclusive_group()
+    actions.add_argument('--setup-oncall', type=bootstrap.uuid_argument, metavar='OBJECT_ID',
+                         help='Prepare on-call tables and grant an Entra security group or user roster access.')
     actions.add_argument('--preflight', nargs='+', choices=('apps', 'monitoring'),
                          help='Check existing tables and deployment identity read access without writing.')
     for action in ('install-kql', 'enable', 'disable', 'test-delivery', 'verify-delivery', 'stop-test', 'watch'):
         actions.add_argument('--' + action, action='store_true')
     args = parser.parse_args(argv)
-    commands = bootstrap.split_schema_commands((ROOT / 'fabric/aiops-monitoring.kql').read_text())
+    if args.setup_oncall:
+        if not args.workspace_id or not args.tenant_id or not re.fullmatch(r'[A-Za-z0-9_.-]+', args.database):
+            parser.error('--setup-oncall requires --workspace-id, --tenant-id and a valid database name')
+        if not args.apply:
+            print(f'DRY RUN (offline): prepare on-call tables in {args.database}; grant Database Viewer and '
+                  f'OnCallRoster Table Ingestor to {args.oncall_principal_type} {args.setup_oncall}.')
+            return
+        client = bootstrap.FabricClient(request_headers={'x-ms-fabric-skill': 'eventhouse-cli'})
+        _, uri = resolve(client, args)
+        setup_oncall(client, uri, args)
+        return
     if (args.watch or args.preflight) and args.apply:
         parser.error('--watch and --preflight are read-only; omit --apply')
+    commands = bootstrap.split_schema_commands((ROOT / 'fabric/aiops-monitoring.kql').read_text())
     if not args.apply and not args.watch and not args.preflight:
         target = {'workspaceId': str(uuid.uuid4()), 'databaseItemId': str(uuid.uuid4())}
         entities = render(target, {'email': ['dry-run@example.invalid'], 'teams': ['dry-run@example.invalid']},

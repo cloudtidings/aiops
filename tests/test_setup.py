@@ -173,6 +173,9 @@ elif kind in ("python", "python3.15", "python3"):
     elif args and args[0].endswith("deploy-aiops-monitoring.py") and "--preflight" in args:
         if os.environ.get("FAIL_PREFLIGHT"):
             sys.exit("Cannot read AppRequests")
+    elif args and args[0].endswith("deploy-aiops-monitoring.py") and "--setup-oncall" in args:
+        if os.environ.get("FAIL_ONCALL"):
+            sys.exit("Fabric did not confirm OnCallRoster Table Ingestor")
     elif args and args[0].startswith("scripts/"):
         pass
     else:
@@ -396,11 +399,31 @@ class SetupTests(unittest.TestCase):
         self.assertIn("AKS_CLUSTER", result.stderr)
         self.assertFalse(any(cmd[0] == "az" for cmd in commands))
 
-    def test_app_users_require_reviewed_access_before_deployment(self):
-        result, commands = self.run_setup(ENABLE_APPS="true")
+    def test_app_grants_require_an_explicit_user_or_group_before_cloud_calls(self):
+        for values in ({"ONCALL_ACCESS_CONFIRMED": "true"}, {"ONCALL_PRINCIPAL_ID": "bad-id"},
+                       {"ONCALL_PRINCIPAL_ID": CLIENT, "ONCALL_PRINCIPAL_TYPE": "ServicePrincipal"}):
+            with self.subTest(values=values):
+                result, commands = self.run_setup(ENABLE_APPS="true", **values)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ONCALL_PRINCIPAL_", result.stderr)
+                self.assertFalse(any(cmd[0] == "az" for cmd in commands))
+
+        result, commands = self.run_setup(
+            "--interactive", ENABLE_APPS="true",
+            answers=("",) * 7 + ("current", "User", "bad-id", CLIENT, "no"),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ONCALL_PRINCIPAL_ID must be a UUID", result.stderr)
+        self.assertIn(f"User {CLIENT}", result.stdout)
+        self.assertNotIn("Have you verified", result.stderr)
+        self.assertEqual(commands, [])
+
+    def test_failed_oncall_verification_stops_before_app_publication(self):
+        result, commands = self.run_setup(ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT,
+                                          ONCALL_PRINCIPAL_TYPE="User", FAIL_ONCALL="true")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("ONCALL_ACCESS_CONFIRMED", result.stderr)
-        self.assertFalse(any(cmd[0] == "az" for cmd in commands))
+        self.assertIn("Table Ingestor", result.stderr)
+        self.assertFalse(any(cmd[0] in ("npm", "npx") for cmd in commands))
 
     def test_missing_monitoring_source_blocks_agent_before_provider_registration(self):
         result, commands = self.run_setup(ENABLE_DATA_AGENT="true", FAIL_PREFLIGHT="true",
@@ -500,7 +523,7 @@ class SetupTests(unittest.TestCase):
         for enabled, sources in (("true", "combined"), ("false", "otel")):
             with self.subTest(sources=sources):
                 result, commands = self.run_setup(
-                    ENABLE_APPS="true", ONCALL_ACCESS_CONFIRMED="true", ENABLE_AZMON_CATALOG=enabled,
+                    ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ENABLE_AZMON_CATALOG=enabled,
                     LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
                     AZURE_DEPLOYMENT_APP_ID=CLIENT, FABRIC_SP_PROFILE="isolated-profile",
                     AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
@@ -508,14 +531,24 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 configure = next(cmd for cmd in commands if "scripts/configure-mock-live.py" in cmd)
                 self.assertEqual(configure[configure.index("--aiops-sources") + 1], sources)
+                bootstrap = next(i for i, cmd in enumerate(commands)
+                                 if "scripts/bootstrap-fabric.py" in cmd and "--workspace-only" not in cmd)
+                access = next(cmd for cmd in commands if "--setup-oncall" in cmd)
+                self.assertIn("--apply", access)
+                for option, expected in (("--setup-oncall", CLIENT), ("--oncall-principal-type", "Group"),
+                                         ("--tenant-id", TENANT), ("--database", "DB-Observability"),
+                                         ("--workspace-id", "00000000-0000-0000-0000-000000000005")):
+                    self.assertEqual(access[access.index(option) + 1], expected)
+                publish = next(i for i, cmd in enumerate(commands) if cmd[0] == "npx")
+                self.assertLess(bootstrap, commands.index(access))
+                self.assertLess(commands.index(access), publish)
                 checks = [cmd[cmd.index("--preflight") + 1:] for cmd in commands if "--preflight" in cmd]
                 if enabled == "true":
-                    self.assertEqual(checks, [["apps"], ["monitoring"]])
+                    self.assertEqual(checks, [["monitoring"]])
                     install = next(i for i, cmd in enumerate(commands) if "--install-kql" in cmd)
-                    publish = next(i for i, cmd in enumerate(commands) if cmd[0] == "npx")
                     self.assertLess(install, publish)
                 else:
-                    self.assertEqual(checks, [["apps"]])
+                    self.assertEqual(checks, [])
                     self.assertFalse(any("--install-kql" in cmd for cmd in commands))
 
     def test_catalog_without_connection_stage_still_requires_an_id_before_cloud_calls(self):

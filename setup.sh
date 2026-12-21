@@ -18,6 +18,7 @@ export LOCATION="${LOCATION:-australiaeast}"
 export FABRIC_CAPACITY_ID="${FABRIC_CAPACITY_ID:-}"
 export FABRIC_ADMIN_PRINCIPAL_ID="${FABRIC_ADMIN_PRINCIPAL_ID:-}"
 export FABRIC_ADMIN_PRINCIPAL_TYPE="${FABRIC_ADMIN_PRINCIPAL_TYPE:-User}"
+ONCALL_PRINCIPAL_TYPE="${ONCALL_PRINCIPAL_TYPE:-Group}"
 export WORKSPACE_NAME="${WORKSPACE_NAME:-WKS-Observability}"
 export EVENTHOUSE_NAME="${EVENTHOUSE_NAME:-EH-Observability}"
 export KUSTO_DATABASE="${KUSTO_DATABASE:-DB-Observability}"
@@ -88,7 +89,8 @@ prompt_default() {
     REPLY="${REPLY:-${!key}}"
     case "$key" in
       *_PRINCIPAL_TYPE)
-        if [[ "$REPLY" != User && "$REPLY" != Group && ( "$key" == FABRIC_ADMIN_PRINCIPAL_TYPE || "$REPLY" != ServicePrincipal ) ]]; then
+        if [[ "$REPLY" != User && "$REPLY" != Group &&
+              ( "$key" == FABRIC_ADMIN_PRINCIPAL_TYPE || "$key" == ONCALL_PRINCIPAL_TYPE || "$REPLY" != ServicePrincipal ) ]]; then
           printf 'Enter %s.\n' "$hint" >&2
           continue
         fi ;;
@@ -194,14 +196,11 @@ if [[ "$mode" != --plan ]]; then
   [[ "${RESOURCE_GROUP,,}" != "${DEMO_RESOURCE_GROUP,,}" ]] || fail "Monitoring and demo resource groups must be different."
 fi
 
-prerequisites=()
-if [[ "$ENABLE_APPS" == true ]]; then prerequisites+=(apps); fi
 aiops_sources=otel
 if [[ "$ENABLE_APPS" == true && "$ENABLE_AZMON_CATALOG" == true ]]; then aiops_sources=combined; fi
 install_monitoring_kql=false
 if [[ "$aiops_sources" == combined || "$ENABLE_MONITORING" == true || "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
   install_monitoring_kql=true
-  if [[ "$ENABLE_AZMON_CATALOG" == false ]]; then prerequisites+=(monitoring); fi
 fi
 
 show_plan() {
@@ -215,7 +214,8 @@ show_plan() {
   done
   printf 'PROVISION_AKS is used only with ENABLE_AKS=true. Event Hubs creates only the broker foundation.\n'
   if [[ "$ENABLE_APPS" == true ]]; then
-    printf 'Apps require the existing on-call schema and ONCALL_ACCESS_CONFIRMED=true after reviewing user grants.\n'
+    printf 'Apps: prepare on-call tables; grant %s %s Database Viewer on %s and Table Ingestor on OnCallRoster only.\n' \
+      "$ONCALL_PRINCIPAL_TYPE" "${ONCALL_PRINCIPAL_ID:-<ONCALL_PRINCIPAL_ID>}" "$KUSTO_DATABASE"
   fi
   if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
     printf 'Mirror all current and future tables. Register all materialized tables with query acceleration in %s / %s / %s on each run.\n' "$WORKSPACE_NAME" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
@@ -288,11 +288,12 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
   fi
 fi
 if [[ "$ENABLE_APPS" == true ]]; then
-  if [[ "$mode" == --interactive && "${ONCALL_ACCESS_CONFIRMED:-}" != true ]]; then
-    ONCALL_ACCESS_CONFIRMED=false
-    prompt_switch ONCALL_ACCESS_CONFIRMED 'Have you verified database read and OnCallRoster Table Ingestor access for app users?'
-  fi
-  [[ "${ONCALL_ACCESS_CONFIRMED:-}" == true ]] || fail "Verify app users have database read and OnCallRoster Table Ingestor access before setting ONCALL_ACCESS_CONFIRMED=true. See docs/mock-apps.md."
+  if [[ "$mode" == --interactive ]]; then prompt_default ONCALL_PRINCIPAL_TYPE 'Group or User'; fi
+  [[ "$ONCALL_PRINCIPAL_TYPE" == Group || "$ONCALL_PRINCIPAL_TYPE" == User ]] \
+    || fail "ONCALL_PRINCIPAL_TYPE must be Group or User."
+  require ONCALL_PRINCIPAL_ID 'Entra security group or user object UUID for database read and OnCallRoster ingestion'
+  [[ "$ONCALL_PRINCIPAL_ID" =~ $uuid_pattern ]] || fail "ONCALL_PRINCIPAL_ID must be a UUID."
+  [[ "$AZURE_TENANT_ID" =~ $uuid_pattern ]] || fail "AZURE_TENANT_ID must be a UUID."
   [[ "$OUTPUT_DIR" == "$ROOT/output" ]] || fail "ENABLE_APPS requires the default OUTPUT_DIR (configure-mock-live.py reads output/fabric.local.json)."
 fi
 if [[ "$ENABLE_SRE_AGENT" == true ]]; then
@@ -354,9 +355,9 @@ if [[ "$ENABLE_EVENT_HUBS" == true ]]; then
   workspace_args+=(--workspace-identity-principal-id "$FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID")
 fi
 monitoring_args=(--workspace "$WORKSPACE_NAME" --eventhouse "$EVENTHOUSE_NAME")
-if (( ${#prerequisites[@]} )); then
+if [[ "$install_monitoring_kql" == true && "$ENABLE_AZMON_CATALOG" == false ]]; then
   "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
-    --database "$KUSTO_DATABASE" --preflight "${prerequisites[@]}" \
+    --database "$KUSTO_DATABASE" --preflight monitoring \
     || fail "Workspace access is configured, but Fabric prerequisites are not ready. Run the baseline first; see docs/deployment.md."
 fi
 providers=(Microsoft.ManagedIdentity Microsoft.Dashboard Microsoft.App \
@@ -413,6 +414,11 @@ KUSTO_DATABASE="$(value "$OUTPUT_DIR/fabric.local.json" databaseName)"
 export KUSTO_CLUSTER_URI KUSTO_DATABASE FABRIC_WORKSPACE_ID
 "$PYTHON" scripts/grant-collector-ingestion.py --target "$OUTPUT_DIR/fabric.local.json" \
   --client-id "$COLLECTOR_CLIENT_ID" --tenant-id "$COLLECTOR_TENANT_ID" --apply
+if [[ "$ENABLE_APPS" == true ]]; then
+  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
+    --database "$KUSTO_DATABASE" --setup-oncall "$ONCALL_PRINCIPAL_ID" \
+    --oncall-principal-type "$ONCALL_PRINCIPAL_TYPE" --tenant-id "$AZURE_TENANT_ID" --apply
+fi
 
 az deployment group create --name "$RUNTIME_DEPLOYMENT" --resource-group "$RESOURCE_GROUP" \
   --template-file infra/main.bicep --parameters "${parameters[@]}" deployCollector=true \
