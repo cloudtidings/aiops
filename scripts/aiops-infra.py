@@ -17,10 +17,10 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 TF = ROOT / "infra" / "terraform"
-GROUP = "rg-aiops"
+GROUP = "rg-observability"
 REGION = "australiaeast"
-WORKSPACE = "AIops Workspace"
-DATABASE = "AIops"
+WORKSPACE = "WKS-Observability"
+DATABASE = "Observability"
 PAID_SKUS = {"F2", "F4", "F8", "F16", "F32", "F64", "F128", "F256", "F512", "F1024", "F2048",
              "F4096", "F8192", "P1", "P2", "P3", "P4", "P5"}
 
