@@ -19,7 +19,10 @@ interactive Azure login. Missing inputs stop `--apply`.
 ```bash
 export AZURE_TENANT_ID='<tenant UUID>'
 export AZURE_SUBSCRIPTION_ID='<subscription UUID>'
+export AZURE_DEPLOYMENT_APP_ID='<deployment application client UUID>'
 export FABRIC_CAPACITY_ID='<existing active Fabric capacity UUID>'
+export FABRIC_ADMIN_PRINCIPAL_ID='<Entra user or security group object UUID>'
+export FABRIC_ADMIN_PRINCIPAL_TYPE='User'  # Use Group for a security group.
 export RESOURCE_GROUP='rg-observability'
 export DEMO_RESOURCE_GROUP='rg-observability-demo-apps'
 export LOCATION='australiaeast'
@@ -50,11 +53,32 @@ environment. The scripts support Python 3.10+; CI tests 3.10 and 3.15.3.
 The job and AKS Python containers default to `python:3.15.3-slim`. Set
 `GRAFANA_ADMIN_PRINCIPAL_TYPE=Group` or `ServicePrincipal` when appropriate.
 
-The script registers and waits for **all six** providers:
+After validating inputs and the Azure CLI tenant, **every `--apply`** creates
+`WORKSPACE_NAME` on `FABRIC_CAPACITY_ID` if missing, or reuses the matching
+workspace. Set `WORKSPACE_ID` only to pin an existing workspace. An ID, name
+or capacity mismatch stops setup; it never replaces or moves that workspace.
+Setup pins the verified workspace ID for app and monitoring checks, Eventhouse
+and database provisioning, and RUM schema updates.
+
+Both workspace grants are required, even with Azure Monitor disabled:
+
+| Input | Fabric workspace access |
+| --- | --- |
+| `AZURE_DEPLOYMENT_APP_ID` | **Contributor** for the existing deployment service principal. Setup resolves the application **client ID** to its service principal **object ID** in the selected tenant. It does not create an app or service principal. |
+| `FABRIC_ADMIN_PRINCIPAL_ID` | **Admin** for this explicit Entra **object ID**. `FABRIC_ADMIN_PRINCIPAL_TYPE` defaults to `User`; set `Group` for a security group. This does not assign a tenant administrator role or infer an admin from the CLI login. |
+
+Setup adds missing grants, upgrades lower roles and preserves an existing
+service principal **Member** or **Admin** role. It verifies both assignments
+before checking app or monitoring data. A failed verification stops deployment.
+**A later failure does not roll back the workspace or grants.** Correct the
+prerequisite and rerun with the same settings. `--plan` needs neither ID and
+makes no Azure or Fabric calls.
+
+The script then registers and waits for **all six** providers:
 `Microsoft.ManagedIdentity`, `Microsoft.Dashboard`, `Microsoft.App`,
 `Microsoft.OperationalInsights`, `Microsoft.Insights`, and `Microsoft.Fabric`.
-It verifies registration before creating resources. Additional providers are
-registered for enabled AKS/Event Hubs stages.
+It verifies registration before creating Azure resources. Additional providers
+are registered for enabled AKS/Event Hubs stages.
 
 Before deploying Bicep, `--apply` checks `RESOURCE_GROUP` and
 `DEMO_RESOURCE_GROUP` in the selected subscription. It creates only missing
@@ -71,8 +95,9 @@ groups separate resource ownership, not network access. Both groups must differ
 and use the same subscription and workload region. Fabric items remain in the
 dedicated Fabric workspace.
 
-Deployment proceeds through the foundation, Fabric bootstrap, verified
-Database Ingestor grant, collector runtime, separate job, and dashboards.
+After workspace access and resource group setup, deployment proceeds through
+the Azure foundation, Eventhouse and database bootstrap, verified Database
+Ingestor grant, collector runtime, separate job, and dashboards.
 [`grant-collector-ingestion.py`](../scripts/grant-collector-ingestion.py)
 verifies the exact application principal before the collector can start.
 The script reads resource IDs and endpoints from deployment outputs instead of
@@ -87,9 +112,9 @@ All stage switches default to `true`, **including AKS provisioning, demo job
 execution and schema updates**. Configure the required inputs or explicitly
 disable unwanted stages before `--apply`. Disable RUM if you disable AKS.
 
-For a new workspace, use the baseline settings above first. If you set
-`WORKSPACE_ID`, it must match `WORKSPACE_NAME`. Setup checks these prerequisites
-in the selected Eventhouse and KQL database without granting access:
+For a new workspace, use the baseline settings above first. Creating the
+workspace and granting access does not populate the optional tables. The
+following checks are read-only and run **after** workspace access is verified:
 
 - **Apps:** before provider registration, setup checks the on-call schema.
   Have a database administrator apply [oncall.kql](../fabric/oncall.kql)
@@ -117,7 +142,7 @@ in the selected Eventhouse and KQL database without granting access:
 | `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
 | `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. `FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID` must be the object ID of the existing workspace identity, verified at bootstrap. It does **not** implement Eventstream/Kafka ingestion or projections. |
 | `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Deploys both apps, configures live access, then redeploys. With the catalog enabled, installs monitoring KQL before publishing RTI AIOps in `combined` mode, even when `ENABLE_MONITORING=false`. Otherwise explicitly selects `otel`. See [the app guide](mock-apps.md). |
-| `ENABLE_AZMON_IDENTITY` | Sets up grants for an existing `AZURE_DEPLOYMENT_APP_ID`. Requires `LOG_ANALYTICS_RESOURCE_GROUP` and `LOG_ANALYTICS_WORKSPACE`. No secret is created. |
+| `ENABLE_AZMON_IDENTITY` | Adds the Log Analytics grants for the existing single-tenant `AZURE_DEPLOYMENT_APP_ID`. Requires `LOG_ANALYTICS_RESOURCE_GROUP` and `LOG_ANALYTICS_WORKSPACE`. Disabling this does not skip Fabric workspace grants. No secret is created. |
 | `ENABLE_AZMON_CONNECTION` | Requires preauthenticated `FABRIC_SP_PROFILE` and `KEY_VAULT_READER_PROFILE`. The reader user is granted connection **Owner**. For creation, set `AZURE_KEY_VAULT_NAME`, `AZURE_KEY_VAULT_SECRET_NAME` and `AZMON_CONNECTION_NAME`. For reuse, set `AZMON_CONNECTION_ID` instead. |
 | `ENABLE_AZMON_CATALOG` | Mirrors **all current and future tables** at the root scope and registers the currently mirrored tables in the [existing Eventhouse](#use-the-existing-eventhouse) on each run. Set `AZMON_CATALOG_NAME` and `FABRIC_SP_PROFILE`. When the connection stage is disabled, also supply `AZMON_CONNECTION_ID` and `LOG_ANALYTICS_WORKSPACE_ID` (customer GUID). |
 | `ENABLE_MONITORING` | Installs monitoring KQL and reconciles **stopped** rules. Requires Node.js 24+ and approved `AIOPS_EMAIL` and `AIOPS_TEAMS` recipients. Delivery canary and enabling notifications remain separate approvals. |
@@ -193,6 +218,11 @@ end-to-end acceptance have not been executed for this repository.
 - Fabric permission to create workspaces and assign the chosen capacity. The
   bootstrap identity needs Contributor or Admin permission on that capacity. The
   newly created dedicated workspace gives its creator administrative access.
+- For the main script, permission to read the deployment service principal in
+  Entra and workspace **Admin** access on an existing workspace to
+  [add an Admin](https://learn.microsoft.com/en-us/rest/api/fabric/core/workspaces/add-workspace-role-assignment)
+  or [upgrade a role](https://learn.microsoft.com/en-us/rest/api/fabric/core/workspaces/update-workspace-role-assignment).
+  The operator uses their own Azure CLI login, not the target principal's credentials.
 - If bootstrapping through a service principal instead of an interactive user,
   the relevant Fabric tenant settings must allow that identity to use Fabric APIs
   and create workspaces. See [workspace API prerequisites](https://learn.microsoft.com/en-us/rest/api/fabric/core/workspaces/create-workspace).
@@ -334,6 +364,14 @@ a revised schema to an existing demo database, review the schema and pass
 `--update-schema`. To target a specific existing dedicated workspace, use
 `--workspace-id <UUID>`.
 
+For a standalone bootstrap, pass `--deployment-app-id` and
+`--admin-principal-id` together to manage the two [workspace grants](#main-deployment-script).
+Add `--admin-principal-type Group` for a security group. With `--workspace-only`,
+both IDs are mandatory and the command prints just the verified workspace UUID
+without creating an Eventhouse or applying a schema. The main script runs this
+step first. Omitting both grants on a standalone database or RUM bootstrap
+leaves those assignments unchanged.
+
 The bootstrap resolves Azure CLI from `PATH`, including `az.cmd` on Windows.
 If it reports that Azure CLI is missing or cannot start, verify the installation
 and restart the terminal. If the CLI starts but cannot obtain a token, run these
@@ -400,8 +438,9 @@ python3 scripts/setup-azmon-deployment-identity.py \
 For a new identity, the script prints its client ID immediately; if a later step
 fails, rerun with `--app-id <client UUID> --apply`. It refuses to reuse an app
 based only on its name or alter an existing mismatched custom role. It creates no
-secret or certificate. Existing lower Fabric workspace roles are not upgraded
-automatically. Provision and protect authentication separately; Azure
+secret or certificate. This standalone Azure Monitor helper does not upgrade
+lower Fabric roles; the main script handles upgrades before this stage.
+Provision and protect authentication separately; Azure
 Monitor service-principal connections require a client secret, preferably stored
 in Azure Key Vault. No mirrored catalog or Operations Agent is created by this
 script; creating an Operations Agent requires a user identity.

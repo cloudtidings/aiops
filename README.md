@@ -106,7 +106,10 @@ output, or customer telemetry.
 
 Use the variable-driven [`setup.sh`](setup.sh) entry point or follow the staged
 guides below. The script defaults to an offline plan; `--apply` deploys the
-collector and Grafana plus configured integration stages. For a new workspace,
+collector and Grafana plus configured integration stages. Every apply first
+creates or reuses the Fabric workspace and verifies Contributor access for
+`AZURE_DEPLOYMENT_APP_ID` and Admin access for `FABRIC_ADMIN_PRINCIPAL_ID`
+(an Entra user or group object ID). For a new workspace,
 start with the [baseline-only settings](docs/deployment.md#main-deployment-script):
 the default stages include AKS, demo execution, and integrations that require
 existing Fabric tables and permissions. The synthetic job and optional AKS

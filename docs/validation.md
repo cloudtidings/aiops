@@ -106,7 +106,7 @@ Use a dedicated demo deployment and record results privately. Follow the
 | --- | --- |
 | Azure foundation | Capacity, Grafana, and collector identity have provisioned; IDs match the selected tenant and scope. |
 | Fabric bootstrap | Dedicated workspace is assigned to the intended active capacity; Eventhouse/database endpoints are returned; tables, policies, three views, and functions exist. |
-| Access | Collector identity is a database ingestor; Grafana identity has Viewer on the dedicated workspace; operators have the intended Grafana roles. |
+| Access | For the main script, the deployment service principal has Contributor or higher and the selected user or group has Admin on the workspace. The collector identity is a database ingestor; Grafana identity has Viewer on the dedicated workspace; operators have the intended Grafana roles. |
 | Runtime | Collector revision is healthy and the manual job completes using the internal HTTPS endpoint. |
 | Ingestion | An isolated 60-request run yields 240 spans, 60 logs, and 120 metric points in Fabric. Use Run ID for trace/log isolation and check diagnostics if incomplete. |
 | Rollups | Root request count is 60 and request errors are 12; views are enabled and healthy; detail and summary time windows agree. |

@@ -80,7 +80,7 @@ Bicep/Terraform paths retain their single-group defaults.
 | Surface | Defined here | Why it is separate |
 | --- | --- | --- |
 | Azure Resource Manager | Bicep or Terraform: identity, optional capacity, Grafana, collector environment, job, and platform diagnostics. | These are Azure resources. |
-| Fabric service API | Python bootstrap: workspace, Eventhouse, KQL database, and Grafana workspace Viewer grant. | These are Fabric service objects with Fabric permissions. |
+| Fabric service API | Python bootstrap: workspace, Eventhouse, KQL database, and workspace roles (Contributor for the deployment service principal, Admin for the selected user or group, optional Viewer for Grafana). | These are Fabric service objects with Fabric permissions. |
 | Kusto data plane | KQL: tables, mappings, policies, materialized views, functions, and database ingestor grants. | These define data storage, query behavior, and data access. |
 | Kubernetes API (optional) | Helm chart: AKS collector, instrumented services, load generator, and network policies. | These are cluster workloads, installed after Terraform creates the cluster. |
 | Browser RUM (optional) | Separate Bicep deployment, browser SDK, diagnostic export, and AKS workload-identity bridge or native Eventhouse connection. | The browser SDK does not send OTLP; the native connection uses SAS. |
