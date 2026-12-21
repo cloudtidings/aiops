@@ -11,8 +11,14 @@ permissions:
 jobs:
   contracts-and-bicep:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.15.3"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -24,6 +30,7 @@ jobs:
       - name: Validate public assets and documentation
         run: python3 scripts/validate_repository.py
       - name: Compile Bicep and safe parameters
+        if: matrix.python == '3.15.3'
         run: |
           az bicep install --version v0.42.1
           az bicep build --file infra/main.bicep --outfile /tmp/fabric-rti.json
@@ -83,6 +90,19 @@ jobs:
       COLLECTOR_IMAGE: otel/opentelemetry-collector-contrib:0.141.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.3"
+      - name: Verify AKS demo wheels and telemetry startup
+        working-directory: k8s/otel-demo/files
+        run: |
+          python3 -m pip install --require-hashes --only-binary=:all: -r requirements.txt
+          python3 -m pip check
+          python3 - <<'PY'
+          from shop import setup_telemetry
+          for provider in setup_telemetry("gateway")["providers"]:
+              provider.shutdown()
+          PY
       - name: Pull pinned collector
         run: docker pull "$COLLECTOR_IMAGE"
       - name: Validate the local, cloud, and AKS collector configurations

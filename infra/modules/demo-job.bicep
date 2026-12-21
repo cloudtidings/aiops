@@ -16,7 +16,7 @@ param environmentId string
 @minLength(1)
 param collectorEndpoint string
 
-param emitterImage string = 'python:3.13-slim'
+param emitterImage string = 'python:3.15.3-slim'
 
 resource demoJob 'Microsoft.App/jobs@2025-07-01' = {
   name: jobName

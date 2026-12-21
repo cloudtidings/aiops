@@ -7,5 +7,5 @@
     "debug.internalConsoleOptions": "neverOpen",
     "azureFunctions.projectSubpath": "apps/rti-aiops/packages/functions",
     "azureFunctions.preDeployTask": "npm prune (functions)",
-    "python-envs.defaultEnvManager": "ms-python.python:system"
+    "python-envs.defaultEnvManager": "ms-python.python:venv"
 }

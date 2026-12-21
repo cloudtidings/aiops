@@ -33,7 +33,7 @@ variables {
   kusto_database               = "observability"
   collector_image              = "otel/opentelemetry-collector-contrib:0.141.0"
   collector_config             = file("../../collector/cloud.yaml")
-  emitter_image                = "python:3.13-slim"
+  emitter_image                = "python:3.15.3-slim"
   emitter_source               = file("../../demo/emit.py")
   tags                         = {}
 }

@@ -113,7 +113,7 @@ variable "deploy_managed_grafana" {
 variable "emitter_image" {
   type        = string
   description = "Python runtime for the dependency-free, bounded synthetic telemetry job."
-  default     = "python:3.13-slim"
+  default     = "python:3.15.3-slim"
 }
 
 variable "environment" {

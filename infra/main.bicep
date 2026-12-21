@@ -37,7 +37,7 @@ param kustoDatabase string = 'Observability'
 param collectorImage string = 'otel/opentelemetry-collector-contrib:0.141.0'
 
 @description('Python runtime for the bounded synthetic emitter. Pin a digest for controlled deployments.')
-param emitterImage string = 'python:3.13-slim'
+param emitterImage string = 'python:3.15.3-slim'
 
 @description('Managed Grafana resource name.')
 @minLength(2)

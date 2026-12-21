@@ -111,22 +111,31 @@ if kind == "az":
             "aksClusterName": "demo-aks-observability",
         }[key])
     elif args[:3] == ["deployment", "group", "what-if"]:
-        print(json.dumps({"status": "Succeeded", "changes": [{"changeType": "Delete" if os.environ.get("FAIL_AKS_PLAN") else "Create"}]}))
+        if "--no-pretty-print" not in args:
+            print("Resource changes: 1 to create.")
+        else:
+            print(json.dumps({"status": "Succeeded", "changes": [{"changeType": "Delete" if os.environ.get("FAIL_AKS_PLAN") else "Create"}]}))
     elif args[:2] == ["containerapp", "show"]:
         print("Succeeded")
+    elif args[:3] == ["grafana", "data-source", "create"]:
+        source = json.loads(Path(args[args.index("--definition")+1]).read_text())
+        assert source["jsonData"]["defaultDatabase"] == os.environ["KUSTO_DATABASE"]
     elif args[:3] == ["grafana", "dashboard", "import"]:
         dashboard = json.loads(Path(args[args.index("--definition")+1]).read_text())
         assert "${DS_FABRIC}" not in json.dumps(dashboard)
         assert "__inputs" not in dashboard
+        selector, = [v for v in dashboard["templating"]["list"] if v["name"] == "database"]
+        database = os.environ["KUSTO_DATABASE"]
+        assert selector["query"] == selector["current"]["text"] == selector["current"]["value"] == database
     elif args[:3] == ["eventhubs", "eventhub", "show"]:
         print("/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.EventHub/namespaces/rum/eventhubs/browser-rum")
     elif args[:3] == ["monitor", "app-insights", "component"]:
         print("InstrumentationKey=public-test-value")
-elif kind == "python":
+elif kind in ("python", "python3.15", "python3"):
     if args and args[0].endswith("bootstrap-fabric.py"):
         target = {"workspaceId": "00000000-0000-0000-0000-000000000005",
                   "queryServiceUri": "https://example.kusto.fabric.microsoft.com",
-                  "databaseName": "DB-Observability"}
+                  "databaseName": os.environ["KUSTO_DATABASE"]}
         if os.environ.get("MISSING_BOOTSTRAP_OUTPUT"):
             del target[os.environ["MISSING_BOOTSTRAP_OUTPUT"]]
         print(json.dumps(target))
@@ -135,6 +144,10 @@ elif kind == "python":
             sys.exit(7)
     elif args and args[0].endswith("deploy-fabric-dashboard.py"):
         print("[]")
+    elif args and args[0].endswith("create-azmon-connection.py"):
+        assert "--json" in args
+        print(json.dumps({"connectionId": "00000000-0000-0000-0000-000000000006",
+                          "sourceWorkspaceId": "00000000-0000-0000-0000-000000000007"}))
     elif args and args[0].startswith("scripts/"):
         pass
     else:
@@ -150,6 +163,7 @@ class SetupTests(unittest.TestCase):
             runner = folder / "runner.py"
             runner.write_text(FAKE_RUNNER)
             for name, kind in (("az", "az"), ("fake-python", "python"),
+                               ("python3.15", "python3.15"), ("python3", "python3"),
                                ("helm", "helm"), ("kubectl", "kubectl"), ("kubelogin", "kubelogin"),
                                ("node", "node")):
                 path = folder / name
@@ -157,7 +171,8 @@ class SetupTests(unittest.TestCase):
                 path.chmod(0o755)
             log = folder / "commands.jsonl"
             env = {key: val for key, val in os.environ.items()
-                   if not key.startswith(("ENABLE_", "DEPLOY_", "AZURE_", "FABRIC_", "RUN_DEMO", "UPDATE_SCHEMA"))}
+                   if not key.startswith(("ENABLE_", "DEPLOY_", "AZURE_", "FABRIC_", "RUN_DEMO", "UPDATE_SCHEMA",
+                                          "AZMON_", "LOG_ANALYTICS_", "WORKSPACE_", "KUSTO_"))}
             env.update(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=CLIENT,
                        FABRIC_CAPACITY_ID=CLIENT, RESOURCE_GROUP="monitoring",
                        DEMO_RESOURCE_GROUP="rg-observability-demo-apps",
@@ -183,6 +198,11 @@ class SetupTests(unittest.TestCase):
         result, commands = self.run_setup("--plan")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(commands, [])
+
+    def test_default_python_prefers_315_over_unversioned_python3(self):
+        result, commands = self.run_setup(PYTHON="", ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID="")
+        self.assertIn("AKS_ADMIN_PRINCIPAL_ID", result.stderr)
+        self.assertEqual(commands[0][0], "python3.15")
 
     def test_baseline_registers_providers_and_separates_job_after_grant(self):
         result, commands = self.run_setup(RUN_DEMO="true")
@@ -236,15 +256,26 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(any(cmd[0] == "az" for cmd in commands))
 
     def test_grafana_create_and_dashboard_bindings(self):
-        result, commands = self.run_setup(DEPLOY_GRAFANA="true", GRAFANA_ADMIN_PRINCIPAL_ID=CLIENT)
+        result, commands = self.run_setup(DEPLOY_GRAFANA="true", GRAFANA_ADMIN_PRINCIPAL_ID=CLIENT,
+                                          KUSTO_DATABASE="My-Other-Database")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any(cmd[:4] == ["az", "grafana", "data-source", "create"] for cmd in commands))
         imports = [cmd for cmd in commands if cmd[:4] == ["az", "grafana", "dashboard", "import"]]
         self.assertEqual(len(imports), 3)
 
     def test_aks_provisions_only_demo_group_and_reuses_monitoring_identity(self):
-        result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT)
+        result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT, ENABLE_RUM="true",
+                                          ENABLE_EVENT_HUBS="true", FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID=TENANT,
+                                          WORKSPACE_NAME="Custom Workspace")
         self.assertEqual(result.returncode, 0, result.stderr)
+        plan = next(cmd for cmd in commands if cmd[:4] == ["az", "deployment", "group", "what-if"])
+        self.assertIn("--no-pretty-print", plan)
+        bootstrap, rum = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("bootstrap-fabric.py")]
+        self.assertEqual(bootstrap[bootstrap.index("--workspace-identity-principal-id") + 1], TENANT)
+        for cmd in (bootstrap, rum):
+            self.assertEqual(cmd[cmd.index("--workspace-name") + 1], "Custom Workspace")
+        broker = next(cmd for cmd in commands if "infra/optional/event-hubs.bicep" in cmd)
+        self.assertIn(f"fabricWorkspaceIdentityPrincipalId={TENANT}", broker)
         deployment = next(cmd for cmd in commands if cmd[:4] == ["az", "deployment", "group", "create"]
                           and "infra/optional/aks-demo.bicep" in cmd)
         self.assertEqual(deployment[deployment.index("--resource-group") + 1], "rg-observability-demo-apps")
@@ -263,6 +294,32 @@ class SetupTests(unittest.TestCase):
         self.assertIn("contains deletion", result.stderr)
         self.assertFalse(any(cmd[:4] == ["az", "deployment", "group", "create"]
                              and "infra/optional/aks-demo.bicep" in cmd for cmd in commands))
+
+    def test_new_connection_supplies_both_ids_to_root_catalog(self):
+        result, commands = self.run_setup(
+            ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_CATALOG="true",
+            LOG_ANALYTICS_RESOURCE_GROUP="source-logs", LOG_ANALYTICS_WORKSPACE="logs",
+            AZURE_DEPLOYMENT_APP_ID=CLIENT, FABRIC_SP_PROFILE="isolated-profile",
+            KEY_VAULT_READER_PROFILE="reader", AZURE_KEY_VAULT_NAME="vault", AZURE_KEY_VAULT_SECRET_NAME="name",
+            AZMON_CONNECTION_NAME="connection", AZMON_CATALOG_NAME="catalog", WORKSPACE_NAME="Custom Workspace",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        catalog = next(cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("create-azmon-mirrored-catalog.py"))
+        self.assertIn("--all-tables", catalog)
+        self.assertNotIn("--scope", catalog)
+        self.assertEqual(catalog[catalog.index("--connection-id") + 1], "00000000-0000-0000-0000-000000000006")
+        self.assertEqual(catalog[catalog.index("--source-workspace-id") + 1], "00000000-0000-0000-0000-000000000007")
+        self.assertEqual(catalog[catalog.index("--workspace-name") + 1], "Custom Workspace")
+        self.assertEqual(catalog[catalog.index("--capacity-id") + 1], CLIENT)
+
+    def test_catalog_without_connection_stage_still_requires_an_id_before_cloud_calls(self):
+        result, commands = self.run_setup(
+            ENABLE_AZMON_CATALOG="true", LOG_ANALYTICS_RESOURCE_GROUP="source-logs",
+            LOG_ANALYTICS_WORKSPACE="logs", AZURE_DEPLOYMENT_APP_ID=CLIENT,
+            FABRIC_SP_PROFILE="isolated-profile", LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
+        )
+        self.assertIn("AZMON_CONNECTION_ID", result.stderr)
+        self.assertFalse(any(cmd[0] == "az" for cmd in commands))
 
     def test_optional_python_integrations_receive_selected_targets(self):
         result, commands = self.run_setup(

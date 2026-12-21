@@ -21,7 +21,7 @@ workloadIdentity:
 
 images:
   collector: otel/opentelemetry-collector-contrib:0.141.0
-  python: python:3.13-slim
+  python: python:3.15.3-slim
   pullPolicy: IfNotPresent
 
 apps:
