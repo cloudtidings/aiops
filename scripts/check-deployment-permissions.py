@@ -174,15 +174,15 @@ def check_workspace(checks, client, principal, mode):
         workspace_identity_principal_id=env.get("FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID") if broker else None,
     )
     workspace_id = bootstrap.find_workspace_id(client, args)
-    mirror_principal = None
+    workspace_principal = None
     if workspace_id:
         workspace = bootstrap.verify_workspace(client, workspace_id, args)
         if broker or mode == azmon.WORKSPACE:
-            mirror_principal = bootstrap.workspace_principal(workspace, workspace_id)
-    provision = mode == azmon.WORKSPACE and not mirror_principal and enabled("ENABLE_AZMON_IDENTITY")
+            workspace_principal = bootstrap.workspace_principal(workspace, workspace_id)
+    provision = mode == azmon.WORKSPACE and not workspace_principal and enabled("ENABLE_AZMON_IDENTITY")
     if broker:
-        if mirror_principal:
-            print(f"PASS: Event Hubs receiver is the Fabric workspace identity ({mirror_principal}).")
+        if workspace_principal:
+            print(f"PASS: Event Hubs receiver is the Fabric workspace identity ({workspace_principal}).")
         elif provision:
             print("PLAN: Event Hubs will use the workspace identity provisioned by Azure Monitor setup.")
         else:
@@ -198,11 +198,8 @@ def check_workspace(checks, client, principal, mode):
         return
 
     base = "/workspaces/" + workspace_id
-    try:
-        changes, _, _ = bootstrap.workspace_role_plan(
-            client, workspace_id, principal, env["FABRIC_ADMIN_PRINCIPAL_ID"].lower(), env["FABRIC_ADMIN_PRINCIPAL_TYPE"])
-    except Error as exc:
-        raise Error(f"Workspace role listing requires Member or Admin, not Contributor alone. {exc}") from exc
+    changes, _, _ = bootstrap.workspace_role_plan(
+        client, workspace_id, principal, env["FABRIC_ADMIN_PRINCIPAL_ID"].lower(), env["FABRIC_ADMIN_PRINCIPAL_TYPE"])
     if provision or any(method == "PATCH" or body["role"] == "Admin" for method, _, body in changes):
         if not any(w["id"].lower() == workspace_id.lower() for w in client.list_all("/workspaces?roles=Admin")):
             raise Error("Fabric workspace Admin is required to provision an identity, add an Admin or upgrade a role.")
@@ -212,7 +209,7 @@ def check_workspace(checks, client, principal, mode):
     item = bootstrap.unique_named(client.list_all(base + "/kqlDatabases"), database, case_sensitive=False)
     if not item:
         checks.unknown(f"Database Admin on {database} cannot be checked before database creation.")
-        return mirror_principal
+        return workspace_principal
     house = bootstrap.unique_named(client.list_all(base + "/eventhouses"), env["EVENTHOUSE_NAME"])
     _, _, detail = client.request("GET", base + "/kqlDatabases/" + item["id"])
     properties = detail["properties"]
@@ -229,7 +226,7 @@ def check_workspace(checks, client, principal, mode):
             raise Error(f"FABRIC_SP_PROFILE requires Database Admin on {database} for query acceleration.")
         else:
             print(f"PASS: Catalog service principal has Database Admin on {database}.")
-    return mirror_principal
+    return workspace_principal
 
 
 def check_monitor(checks, arm, principal, mode):
@@ -350,7 +347,9 @@ def main(providers):
             reader = check_monitor(checks, arm, source_principal, mode)
         if enabled("DEPLOY_KEY_VAULT"):
             check_vault(checks, arm, group_exists, vault_registered, reader)
-    except (Error, argparse.ArgumentTypeError, OSError, KeyError, TypeError, ValueError) as exc:
+    except Error as exc:
+        checks.block(str(exc))
+    except (argparse.ArgumentTypeError, OSError, KeyError, TypeError, ValueError) as exc:
         checks.block(f"Cannot complete a required read: {exc}")
     print(f"Permission check: {checks.blockers} blocker(s), {checks.unverified} unverified. No resources changed.")
     return int(bool(checks.blockers))

@@ -272,6 +272,34 @@ class PermissionTests(unittest.TestCase):
         code, text = self.run_check()
         self.assertEqual(code, 0, text)
 
+    def test_admin_type_mismatch_identifies_the_setting_instead_of_claiming_a_read_failure(self):
+        path = f"/workspaces/{WORKSPACE}/roleAssignments"
+        self.pages[path] = [GRANTS[0], {"principal": {"id": ADMIN, "type": "Group"}, "role": "Admin"}]
+        code, text = self.run_check()
+        self.assertEqual(code, 1, text)
+        self.assertIn("FABRIC_ADMIN_PRINCIPAL_ID", text)
+        self.assertIn("FABRIC_ADMIN_PRINCIPAL_TYPE=Group", text)
+        self.assertNotIn("Member or Admin", text)
+        self.assertNotIn("Cannot complete a required read", text)
+        code, text = self.run_check(FABRIC_ADMIN_PRINCIPAL_TYPE="Group")
+        self.assertEqual(code, 0, text)
+
+    def test_workspace_role_conflicts_identify_the_affected_principal_without_granting_access(self):
+        path = f"/workspaces/{WORKSPACE}/roleAssignments"
+        for roles, setting, problem in (
+            ([*GRANTS, dict(GRANTS[0], role="Member")], "AZURE_DEPLOYMENT_APP_ID", "Multiple"),
+            ([dict(GRANTS[0], principal={"id": SP, "type": "User"})], "AZURE_DEPLOYMENT_APP_ID", "ServicePrincipal"),
+            ([dict(GRANTS[1], principal={"id": ADMIN, "type": "ServicePrincipal"})], "FABRIC_ADMIN_PRINCIPAL_ID", "user or security group"),
+        ):
+            with self.subTest(roles=roles):
+                self.pages[path] = roles
+                code, text = self.run_check()
+                self.assertEqual(code, 1, text)
+                self.assertIn(setting, text)
+                self.assertIn(problem, text)
+                self.assertNotIn("Member or Admin", text)
+                self.assertNotIn("FABRIC_ADMIN_PRINCIPAL_TYPE=ServicePrincipal", text)
+
     def test_event_hubs_can_wait_for_workspace_identity_on_existing_and_new_workspaces(self):
         self.caller_type = "user"
         self.permissions = [{"actions": ["*"]}]
@@ -288,24 +316,37 @@ class PermissionTests(unittest.TestCase):
 
     def test_event_hubs_requires_an_existing_identity_when_provisioning_is_off(self):
         self.permissions = [{"actions": ["*"]}]
-        code, text = self.run_check(ENABLE_EVENT_HUBS="true")
-        self.assertEqual(code, 1, text)
-        self.assertIn("ENABLE_AZMON_IDENTITY", text)
-        self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
-        code, text = self.run_check(ENABLE_EVENT_HUBS="true")
-        self.assertEqual(code, 0, text)
-        self.assertIn(IDENTITY, text)
+        self.role_principal = SP
+        sp_setup = dict(ENABLE_AZMON_IDENTITY="true", AZMON_AUTH_MODE="ServicePrincipal",
+                        LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
+        for options in ({}, sp_setup):
+            with self.subTest(options=options):
+                self.workspace = dict(WS)
+                code, text = self.run_check(ENABLE_EVENT_HUBS="true", **options)
+                self.assertEqual(code, 1, text)
+                self.assertIn("ENABLE_AZMON_IDENTITY", text)
+                self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
+                code, text = self.run_check(ENABLE_EVENT_HUBS="true", **options)
+                self.assertEqual(code, 0, text)
+                self.assertIn(IDENTITY, text)
 
     def test_explicit_event_hubs_receiver_is_never_silently_replaced(self):
+        self.caller_type = "user"
         self.permissions = [{"actions": ["*"]}]
-        options = dict(ENABLE_EVENT_HUBS="true", FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID=APP)
+        options = dict(ENABLE_EVENT_HUBS="true", FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID=APP,
+                       ENABLE_AZMON_IDENTITY="true", ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_CATALOG="true",
+                       LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
         code, text = self.run_check(**options)
         self.assertEqual(code, 1, text)
         self.assertIn("no workspace identity", text)
         self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
         code, text = self.run_check(**options)
         self.assertEqual(code, 1, text)
-        self.assertIn("FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID", text)
+        self.assertIn("unset FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID", text)
+        self.assertIn(IDENTITY, text)
+        del options["FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID"]
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 0, text)
         self.assertIn(IDENTITY, text)
         options["FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID"] = IDENTITY
         code, text = self.run_check(**options)

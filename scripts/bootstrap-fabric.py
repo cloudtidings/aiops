@@ -29,6 +29,10 @@ class FabricError(RuntimeError):
     """An actionable API or configuration failure without credential output."""
 
 
+class FabricForbidden(FabricError):
+    """Fabric denied the request with HTTP 403."""
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, fp, code, message, headers, new_url):
         # Do not forward bearer tokens through redirects.
@@ -301,7 +305,8 @@ class FabricClient:
                 if not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", str(error_code)):
                     error_code = "UnknownError"
                 path = urllib.parse.urlsplit(url).path
-                raise FabricError(f"Fabric HTTP {exc.code} ({error_code}) for {method} {path}; check tenant permissions, capacity state and API prerequisites.") from exc
+                error = FabricForbidden if exc.code == 403 else FabricError
+                raise error(f"Fabric HTTP {exc.code} ({error_code}) for {method} {path}; check tenant permissions, capacity state and API prerequisites.") from exc
             except urllib.error.URLError as exc:
                 raise FabricError("Cannot reach the Fabric API. Check connectivity and retry; existing items can be reused.") from exc
 
@@ -405,16 +410,36 @@ def split_schema_commands(schema):
 
 
 def workspace_assignments(client, path, principals):
+    try:
+        roles = client.list_all(path)
+    except FabricForbidden as exc:
+        raise FabricError(f"Workspace role listing requires Member or Admin, not Contributor alone. {exc}") from exc
+
     assignments = {}
-    for assignment in client.list_all(path):
+    for assignment in roles:
         principal = assignment.get("principal")
         if not isinstance(principal, dict) or not isinstance(principal.get("id"), str) or not principal["id"]:
             raise FabricError("Fabric returned a workspace role assignment without a principal ID.")
         principal_id = principal["id"].lower()
         if principal_id not in principals:
             continue
-        if principal_id in assignments or principal.get("type") != principals[principal_id]:
-            raise FabricError("Conflicting workspace role assignments or principal type. Review workspace access.")
+        expected = principals[principal_id]
+        target = ("the service principal for AZURE_DEPLOYMENT_APP_ID" if expected == "ServicePrincipal"
+                  else "FABRIC_ADMIN_PRINCIPAL_ID")
+        if principal_id in assignments:
+            raise FabricError(f"Multiple workspace role assignments for {target}. "
+                              "Review this principal in the Fabric workspace's Manage access list before retrying.")
+        actual = principal.get("type")
+        if actual != expected:
+            if expected == "ServicePrincipal":
+                hint = "Check the deployment application's client ID and tenant."
+            elif actual in ("User", "Group"):
+                hint = f"If this is the intended administrator, set FABRIC_ADMIN_PRINCIPAL_TYPE={actual}."
+            else:
+                hint = "Use the Entra object ID of a user or security group, not the workspace identity."
+            if actual not in ("User", "Group", "ServicePrincipal", "ServicePrincipalProfile", "EntireTenant"):
+                actual = "an unknown principal type"
+            raise FabricError(f"Fabric reports {actual} for {target}; expected {expected}. {hint}")
         assignments[principal_id] = assignment
     return assignments
 
@@ -506,12 +531,13 @@ def verify_workspace(client, workspace_id, args):
     if identity_id:
         principal = workspace_principal(workspace, workspace_id)
         if not principal:
-            raise FabricError("The selected workspace has no workspace identity. Unset FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID "
+            raise FabricError("The selected workspace has no workspace identity. Run 'unset FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID' "
                               "and use AZMON_AUTH_MODE=WorkspaceIdentity with ENABLE_AZMON_IDENTITY=true to provision it.")
         if principal != identity_id.lower():
             raise FabricError("FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID does not match the selected workspace identity. "
                               f"Event Hubs needs its service principal object ID ({principal}), not an application ID. "
-                              "Check the workspace and correct the ID or unset it for automatic discovery.")
+                              "Verify the workspace, then correct the ID or run 'unset FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID' "
+                              "in Bash for automatic discovery.")
     return workspace
 
 

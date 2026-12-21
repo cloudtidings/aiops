@@ -369,6 +369,16 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(bootstrap.FabricError, "did not confirm workspace Contributor"):
             bootstrap.ensure_workspace_roles(client, WORKSPACE, SERVICE_PRINCIPAL, ADMIN, "User")
 
+    def test_workspace_role_listing_permission_hint_only_on_forbidden(self):
+        path = f"{bootstrap.API_ROOT}/workspaces/{WORKSPACE}/roleAssignments"
+        for status in (403, 503):
+            client, opener = self.client([urllib.error.HTTPError(path, status, "error", {}, io.BytesIO(b"{}"))])
+            with self.subTest(status=status), self.assertRaises(bootstrap.FabricError) as caught:
+                bootstrap.workspace_role_plan(client, WORKSPACE, SERVICE_PRINCIPAL, ADMIN, "User")
+            self.assertIn(f"HTTP {status}", str(caught.exception))
+            self.assertEqual("Member or Admin" in str(caught.exception), status == 403)
+            self.assertEqual([request.method for request in opener.requests], ["GET"])
+
     def test_first_run_creates_schema_and_read_only_grafana_access(self):
         class NewClient(ExistingClient):
             def list_all(self, path):

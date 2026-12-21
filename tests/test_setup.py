@@ -270,7 +270,8 @@ class SetupTests(unittest.TestCase):
 
     def test_standalone_permission_check_runs_only_the_reader_without_deployment_inputs(self):
         result, commands = self.run_setup("--check-permissions", ENABLE_APPS="true", ENABLE_MONITORING="true",
-                                          ENABLE_AKS="true", ENABLE_RUM="true", DEPLOY_GRAFANA="true")
+                                          ENABLE_AKS="true", ENABLE_RUM="true", ENABLE_EVENT_HUBS="true",
+                                          DEPLOY_GRAFANA="true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([cmd[1] for cmd in commands], ["-c", "scripts/check-deployment-permissions.py"])
         self.assertIn("Microsoft.ContainerService", commands[-1])
