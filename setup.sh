@@ -57,7 +57,7 @@ print(v)' "$1" "$2"
 output() {
   local result
   result="$(az deployment group show --resource-group "${3:-$RESOURCE_GROUP}" --name "$1" \
-    --query "properties.outputs.$2.value" -o tsv)"
+    --query "properties.outputs.$2.value" -o tsv)" || fail "Failed to read $2 from deployment $1."
   [[ -n "$result" && "$result" != null ]] || fail "Deployment $1 returned no $2."
   printf '%s\n' "$result"
 }
@@ -162,25 +162,28 @@ parameters=("location=$LOCATION" "deployFabricCapacity=false" "deployManagedGraf
   "grafanaAdminPrincipalType=${GRAFANA_ADMIN_PRINCIPAL_TYPE:-User}")
 az deployment group create --name "$FOUNDATION_DEPLOYMENT" --resource-group "$RESOURCE_GROUP" \
   --template-file infra/main.bicep --parameters "${parameters[@]}" deployCollector=false --output none
-export COLLECTOR_CLIENT_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityClientId)"
-export COLLECTOR_TENANT_ID="$(output "$FOUNDATION_DEPLOYMENT" tenantId)"
-export COLLECTOR_PRINCIPAL_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityPrincipalId)"
-export COLLECTOR_IDENTITY_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityResourceId)"
+COLLECTOR_CLIENT_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityClientId)"
+COLLECTOR_TENANT_ID="$(output "$FOUNDATION_DEPLOYMENT" tenantId)"
+COLLECTOR_PRINCIPAL_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityPrincipalId)"
+COLLECTOR_IDENTITY_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityResourceId)"
+export COLLECTOR_CLIENT_ID COLLECTOR_TENANT_ID COLLECTOR_PRINCIPAL_ID COLLECTOR_IDENTITY_ID
 
 bootstrap_args=(--capacity-id "$FABRIC_CAPACITY_ID" --workspace-name "$WORKSPACE_NAME" \
   --eventhouse-name "$EVENTHOUSE_NAME" --database-name "$KUSTO_DATABASE")
 if [[ -n "${WORKSPACE_ID:-}" ]]; then bootstrap_args+=(--workspace-id "$WORKSPACE_ID"); fi
 if [[ "$UPDATE_SCHEMA" == true ]]; then bootstrap_args+=(--update-schema); fi
 if [[ "$DEPLOY_GRAFANA" == true ]]; then
-  export GRAFANA_PRINCIPAL_ID="$(output "$FOUNDATION_DEPLOYMENT" grafanaPrincipalId)"
+  GRAFANA_PRINCIPAL_ID="$(output "$FOUNDATION_DEPLOYMENT" grafanaPrincipalId)"
+  export GRAFANA_PRINCIPAL_ID
   GRAFANA_NAME="$(output "$FOUNDATION_DEPLOYMENT" grafanaResourceName)"
   bootstrap_args+=(--grafana-principal-id "$GRAFANA_PRINCIPAL_ID")
 fi
 "$PYTHON" scripts/bootstrap-fabric.py "${bootstrap_args[@]}" > "$OUTPUT_DIR/fabric.pending.local.json"
 mv -- "$OUTPUT_DIR/fabric.pending.local.json" "$OUTPUT_DIR/fabric.local.json"
-export KUSTO_CLUSTER_URI="$(value "$OUTPUT_DIR/fabric.local.json" queryServiceUri)"
-export KUSTO_DATABASE="$(value "$OUTPUT_DIR/fabric.local.json" databaseName)"
-export FABRIC_WORKSPACE_ID="$(value "$OUTPUT_DIR/fabric.local.json" workspaceId)"
+KUSTO_CLUSTER_URI="$(value "$OUTPUT_DIR/fabric.local.json" queryServiceUri)"
+KUSTO_DATABASE="$(value "$OUTPUT_DIR/fabric.local.json" databaseName)"
+FABRIC_WORKSPACE_ID="$(value "$OUTPUT_DIR/fabric.local.json" workspaceId)"
+export KUSTO_CLUSTER_URI KUSTO_DATABASE FABRIC_WORKSPACE_ID
 "$PYTHON" scripts/grant-collector-ingestion.py --target "$OUTPUT_DIR/fabric.local.json" \
   --client-id "$COLLECTOR_CLIENT_ID" --tenant-id "$COLLECTOR_TENANT_ID" --apply
 

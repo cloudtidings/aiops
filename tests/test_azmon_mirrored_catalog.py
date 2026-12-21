@@ -382,7 +382,7 @@ class CatalogTests(unittest.TestCase):
         self.assertIn(("GET", "/connections"), client.requests)
         self.assertIn(("GET", f"/connections/{CONNECTION}"), client.requests)
         self.assertEqual(output.getvalue(), "")
-        self.assertIn("Preview complete: azmon-other-law-mirror was not created", error.getvalue())
+        self.assertIn("Preview complete: azmon-other-law-mirrored-catalog was not created", error.getvalue())
         self.assertFalse(client.creates)
 
     def test_workspace_name_apply_creates_using_discovered_connection(self):
@@ -397,7 +397,7 @@ class CatalogTests(unittest.TestCase):
                 patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(catalog.main(), 0)
-        self.assertIn(f"Success: mirrored catalog created and verified: azmon-other-law-mirror ({ITEM})",
+        self.assertIn(f"Success: mirrored catalog created and verified: azmon-other-law-mirrored-catalog ({ITEM})",
                       output.getvalue())
         definition = json.loads(base64.b64decode(client.creates[0]["definition"]["parts"][0]["payload"]))
         self.assertEqual(definition["properties"]["source"]["typeProperties"]["connectionId"], CONNECTION)

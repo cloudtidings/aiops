@@ -451,7 +451,7 @@ Connection creation alone does not create a mirrored item or enable an agent.
 The [mirrored catalog script](../scripts/create-azmon-mirrored-catalog.py) uses
 the signed-in deployment service principal and the existing Azure Monitor
 connection. It defaults to `fabric-rti-observability`, `azmon-frti-platform`, and
-the catalog name `azmon-frti-platform-mirror`; command-line options and
+the catalog name `azmon-frti-platform-mirrored-catalog`; command-line options and
 environment variables can override these values. `FABRIC_SP_PROFILE`, when set,
 selects the Azure CLI profile; otherwise the current profile is used.
 
@@ -492,7 +492,7 @@ exist or the identity may lack access. If more than one matches, pass the desire
 `--connection-id`. In workspace-name mode, the `AZMON_CONNECTION_ID` and
 `LOG_ANALYTICS_WORKSPACE_ID` environment variables are not used; explicit
 `--connection-id` and `--source-workspace-id` values are validated against the
-resolved workspace. The default catalog name is `azmon-<workspace-name>-mirror`;
+resolved workspace. The default catalog name is `azmon-<workspace-name>-mirrored-catalog`;
 override it with `--name` or `AZMON_CATALOG_NAME`. `--resource-group` and
 `--subscription` can instead come from `LOG_ANALYTICS_RESOURCE_GROUP` and
 `AZURE_SUBSCRIPTION_ID`. Review the preview before rerunning with `--apply`.
