@@ -48,11 +48,13 @@ class PermissionTests(unittest.TestCase):
         self.registrations = "Registered"
         self.new_group = False
         self.caller_type = "servicePrincipal"
+        self.active_tenant = TENANT
         self.workspace = dict(WS)
         self.connection = {"id": CONNECTION, "myRole": "User",
                            "credentialDetails": {"credentialType": "WorkspaceIdentity"},
                            "connectionDetails": {"type": "AzureMonitorMirroredCatalog", "path": WORKSPACE + ";endpoint"}}
         self.assignment = False
+        self.role_principal = IDENTITY
         self.pages = {"/workspaces": [WS], f"/workspaces/{WORKSPACE}/roleAssignments": GRANTS,
                       f"/workspaces/{WORKSPACE}/kqlDatabases": [], "/connections": [],
                       CONNECTORS: [{"type": "AzureMonitorMirroredCatalog",
@@ -66,12 +68,20 @@ class PermissionTests(unittest.TestCase):
 
     def cli(self, *args, profile=None):
         self.cli_calls.append((args, profile))
+        if args[0] == "ad":
+            self.assertNotIn("--subscription", args)
+        elif args[0] == "role":
+            self.assertEqual(args[args.index("--subscription") + 1], SUB)
         if args[:2] == ("account", "show"):
             user = {"type": "user"} if profile in ("reader", "ops", "other-tenant") else {"type": self.caller_type, "name": APP}
             tenant = APP if profile == "other-tenant" else TENANT
+            if not profile and "--subscription" not in args:
+                tenant = self.active_tenant
             return {"tenantId": tenant, "id": SUB, "user": user, "environmentName": "AzureCloud"}
         if args[:3] == ("ad", "sp", "list"):
             return [{"appId": APP, "id": SP}]
+        if args[:3] == ("ad", "app", "show"):
+            return {"appId": APP, "signInAudience": "AzureADMyOrg"}
         if args[:3] == ("ad", "signed-in-user", "show"):
             return ADMIN
         if args[:3] == ("role", "definition", "list"):
@@ -79,8 +89,8 @@ class PermissionTests(unittest.TestCase):
                      "permissions": [{"actions": list(check.identity.ACTIONS)}], "assignableScopes": [SOURCE_GROUP]}]
         if args[:3] == ("role", "assignment", "list"):
             self.assertEqual(args[args.index("--scope") + 1], SOURCE)
-            self.assertEqual(args[args.index("--assignee-object-id") + 1], IDENTITY)
-            return [{"principalId": IDENTITY, "scope": SOURCE,
+            self.assertEqual(args[args.index("--assignee-object-id") + 1], self.role_principal)
+            return [{"principalId": self.role_principal, "scope": SOURCE,
                      "roleDefinitionId": args[args.index("--role") + 1]}] if self.assignment else []
         raise AssertionError(args)
 
@@ -128,6 +138,23 @@ class PermissionTests(unittest.TestCase):
         self.assertIn("UNVERIFIED: Database Admin", text)
         self.assertNotIn("roleAssignments/write", text)
         self.assertNotIn("create workspaces", text)
+
+    def test_entra_lookups_are_tenant_scoped_but_role_checks_use_the_subscription(self):
+        self.assignment = True
+        self.role_principal = SP
+        code, text = self.run_check(ENABLE_AZMON_IDENTITY="true", AZMON_AUTH_MODE="ServicePrincipal",
+                                    LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
+        self.assertEqual(code, 0, text)
+        self.assertIn("Verified ServicePrincipal role", text)
+        self.assertCountEqual([args[:3] for args, _ in self.cli_calls if args[0] == "ad"],
+                              [("ad", "sp", "list"), ("ad", "app", "show")])
+
+    def test_wrong_active_tenant_blocks_before_any_directory_lookup(self):
+        self.active_tenant = SUB
+        code, text = self.run_check()
+        self.assertEqual(code, 1, text)
+        self.assertIn("az account set", text)
+        self.assertFalse(any(args[0] == "ad" for args, _ in self.cli_calls))
 
     def test_contributor_exclusion_and_separate_grant_are_evaluated_per_role(self):
         code, text = self.run_check(DEPLOY_GRAFANA="true")
