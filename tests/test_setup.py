@@ -171,9 +171,19 @@ elif kind in ("python", "python3.15", "python3"):
             sys.exit(7)
     elif args and args[0].endswith("deploy-fabric-dashboard.py"):
         print("[]")
+    elif args and args[0].endswith("setup-key-vault.py"):
+        for key in ("AZURE_KEY_VAULT_NAME", "AZURE_KEY_VAULT_SECRET_NAME", "KEY_VAULT_VNET_RESOURCE_GROUP",
+                    "KEY_VAULT_VNET_NAME", "KEY_VAULT_SUBNET_NAME"):
+            assert os.environ[key], key
+        if os.environ.get("EXPECT_VAULT_INPUT"):
+            assert sys.stdin.readline().strip() == "only-for-the-seed-helper"
     elif args and args[0].endswith("create-azmon-connection.py"):
         assert "--json" in args
-        for key in ("LOG_ANALYTICS_RESOURCE_GROUP", "LOG_ANALYTICS_WORKSPACE", "FABRIC_SP_PROFILE", "KEY_VAULT_READER_PROFILE"):
+        assert args[args.index("--auth-mode") + 1] == os.environ["AZMON_AUTH_MODE"]
+        keys = ["LOG_ANALYTICS_RESOURCE_GROUP", "LOG_ANALYTICS_WORKSPACE", "FABRIC_WORKSPACE_ID"]
+        if os.environ["AZMON_AUTH_MODE"] == "ServicePrincipal":
+            keys += ["FABRIC_SP_PROFILE", "KEY_VAULT_READER_PROFILE"]
+        for key in keys:
             assert os.environ[key], key
         print(json.dumps({"connectionId": "00000000-0000-0000-0000-000000000006",
                           "sourceWorkspaceId": "00000000-0000-0000-0000-000000000007"}))
@@ -207,7 +217,7 @@ class SetupTests(unittest.TestCase):
             log = folder / "commands.jsonl"
             env = {key: val for key, val in os.environ.items()
                    if not key.startswith(("ENABLE_", "DEPLOY_", "AZURE_", "FABRIC_", "RUN_DEMO", "UPDATE_SCHEMA",
-                                          "AZMON_", "LOG_ANALYTICS_", "WORKSPACE_", "KUSTO_", "ONCALL_"))}
+                                          "AZMON_", "KEY_VAULT_", "LOG_ANALYTICS_", "WORKSPACE_", "KUSTO_", "ONCALL_"))}
             env.update(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=CLIENT,
                        AZURE_DEPLOYMENT_APP_ID=DEPLOYMENT_APP, FABRIC_ADMIN_PRINCIPAL_ID=FABRIC_ADMIN,
                        FABRIC_CAPACITY_ID=CLIENT, RESOURCE_GROUP="monitoring",
@@ -264,7 +274,7 @@ class SetupTests(unittest.TestCase):
         for confirmation in (("",), ("no",), ()):
             with self.subTest(confirmation=confirmation):
                 result, commands = self.run_setup(
-                    "--interactive", answers=targets + ("", "n", "y") + confirmation,
+                    "--interactive", answers=targets + ("", "n", "y", "n") + confirmation,
                     LOCATION="", DEPLOY_GRAFANA="true", ENABLE_AKS="true", ENABLE_AZMON_CATALOG="true",
                 )
                 self.assertEqual(commands, [])
@@ -282,10 +292,11 @@ class SetupTests(unittest.TestCase):
             AZURE_DEPLOYMENT_APP_ID="", FABRIC_ADMIN_PRINCIPAL_ID="", ENABLE_AZMON_CONNECTION="true",
             answers=("not-a-uuid", TENANT, CLIENT, CLIENT, DEPLOYMENT_APP, FABRIC_ADMIN,
                      "Group", "rg-platform", "rg-demo", "westus2", "Chosen Workspace", "", "MyDB",
-                     "current", "source-logs", "logs", "sp profile", "reader", CLIENT, "yes"),
+                     "current", "", "source-logs", "logs", "sp profile", "reader", CLIENT, "yes"),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("AZURE_TENANT_ID must be a UUID", result.stderr)
+        self.assertIn("AZMON_AUTH_MODE=ServicePrincipal", result.stdout)
         self.assertNotIn("AZURE_KEY_VAULT_SECRET_NAME", result.stderr)
         self.assertIn("Chosen Workspace", result.stdout)
         self.assertIn("MyDB", result.stdout)
@@ -304,7 +315,7 @@ class SetupTests(unittest.TestCase):
                   "n", "n", "y", "n", "n", "n", "n")  # broker, apps, monitoring, agents and grants
         recipients = ("email@example.org", "teams@example.org")
         result, commands = self.run_setup(
-            "--interactive", answers=targets + ("custom",) + stages + recipients + ("no",),
+            "--interactive", answers=targets + ("custom",) + stages + ("n",) + recipients + ("no",),
             ENABLE_AKS="true", ENABLE_RUM="true", AIOPS_EMAIL="", AIOPS_TEAMS="",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -531,6 +542,84 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(catalog[catalog.index("--workspace-name") + 1], "Custom Workspace")
         self.assertEqual(catalog[catalog.index("--capacity-id") + 1], CLIENT)
         self.assertEqual(Path(catalog[catalog.index("--eventhouse-target") + 1]).name, "fabric.local.json")
+
+    def test_interactive_workspace_identity_requires_no_sp_profiles_or_vault(self):
+        answers = ("",) * 7 + ("current", "bad-choice", "2", "source-logs", "logs", "", "mirror", "catalog")
+        options = dict(ENABLE_AZMON_IDENTITY="true", ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_CATALOG="true")
+        result, commands = self.run_setup("--interactive", answers=answers + ("yes", "no"), **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("cancelled", result.stderr)
+        self.assertEqual(commands, [])
+        result, commands = self.run_setup("--interactive", answers=answers + ("yes", "yes", "yes"), **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Service Principal", result.stderr)
+        self.assertIn("Fabric Workspace Identity", result.stderr)
+        self.assertIn("AZMON_AUTH_MODE=WorkspaceIdentity", result.stdout)
+        for name in ("FABRIC_SP_PROFILE", "KEY_VAULT_READER_PROFILE", "AZURE_KEY_VAULT"):
+            self.assertNotIn(name, result.stderr)
+        self.assertFalse(any("scripts/setup-key-vault.py" in cmd for cmd in commands))
+        access = next(cmd for cmd in commands if "--workspace-only" in cmd)
+        self.assertIn(DEPLOYMENT_APP, access)
+        self.assertIn(FABRIC_ADMIN, access)
+        stages = [cmd for cmd in commands if "--auth-mode" in cmd]
+        self.assertEqual([cmd[1] for cmd in stages], ["scripts/setup-azmon-deployment-identity.py",
+                         "scripts/create-azmon-connection.py", "scripts/create-azmon-mirrored-catalog.py"])
+        for cmd in stages:
+            self.assertEqual(cmd[cmd.index("--auth-mode") + 1], "WorkspaceIdentity")
+            self.assertNotIn("--app-id", cmd)
+        self.assertEqual(stages[2][stages[2].index("--connection-id") + 1], "00000000-0000-0000-0000-000000000006")
+
+    def test_mirror_mode_is_validated_offline_and_respected_by_preflight(self):
+        for mode in ("--plan", "--apply", "--check-permissions"):
+            result, commands = self.run_setup(mode, ENABLE_AZMON_CONNECTION="true", AZMON_AUTH_MODE="invalid")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("AZMON_AUTH_MODE", result.stderr)
+            self.assertEqual(commands, [])
+        options = dict(ENABLE_AZMON_CONNECTION="true", AZMON_AUTH_MODE="WorkspaceIdentity",
+                       LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
+        result, commands = self.run_setup("--plan", **options)
+        self.assertIn("AZMON_AUTH_MODE=WorkspaceIdentity", result.stdout)
+        self.assertEqual(commands, [])
+        result, commands = self.run_setup("--check-permissions", **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([cmd[1] for cmd in commands], ["-c", "scripts/check-deployment-permissions.py"])
+        result, commands = self.run_setup(DEPLOY_KEY_VAULT="true", **options)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DEPLOY_KEY_VAULT=false", result.stderr)
+        self.assertEqual(commands, [])
+
+    def test_optional_private_vault_prompts_before_confirmation_and_only_seeds_afterwards(self):
+        answers = ("",) * 7 + ("baseline", "n", "n", "y", "vault-test", "sp-credential",
+                                "network-group", "existing-vnet", "private-subnet", "dns-group")
+        result, commands = self.run_setup("--interactive", answers=answers + ("no",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(commands, [])
+        self.assertIn("existing-vnet / private-subnet", result.stdout)
+        self.assertIn("Private DNS: dns-group", result.stdout)
+        self.assertNotIn("AZMON_AUTH_MODE", result.stderr)
+        result, commands = self.run_setup("--interactive", answers=answers + ("yes",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        deploy = next(cmd for cmd in commands if "scripts/setup-key-vault.py" in cmd)
+        self.assertIn("--interactive", deploy)
+        self.assertIn("--apply", deploy)
+        self.assertIn("Microsoft.KeyVault", commands[1])
+        self.assertIn("Microsoft.Network", commands[1])
+        self.assertTrue(all(i < commands.index(deploy) for i, cmd in enumerate(commands)
+                            if cmd[:3] == ["az", "group", "create"]))
+
+    def test_private_vault_protected_stdin_and_new_sp_connection(self):
+        result, commands = self.run_setup(
+            answers=("only-for-the-seed-helper",), DEPLOY_KEY_VAULT="true", EXPECT_VAULT_INPUT="1",
+            KEY_VAULT_VNET_RESOURCE_GROUP="network", KEY_VAULT_VNET_NAME="vnet", KEY_VAULT_SUBNET_NAME="private",
+            ENABLE_AZMON_CONNECTION="true", LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
+            FABRIC_SP_PROFILE="sp", KEY_VAULT_READER_PROFILE="user", AZURE_KEY_VAULT_NAME="vault",
+            AZURE_KEY_VAULT_SECRET_NAME="sp-credential", AZMON_CONNECTION_NAME="connection")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("only-for-the-seed-helper", result.stdout + result.stderr + repr(commands))
+        seed = next(cmd for cmd in commands if "scripts/setup-key-vault.py" in cmd)
+        connection = next(cmd for cmd in commands if "scripts/create-azmon-connection.py" in cmd)
+        self.assertIn("--grant-private-secret", connection)
+        self.assertLess(commands.index(seed), commands.index(connection))
 
     def test_monitoring_preflight_runs_after_root_registration_and_blocks_install_on_failure(self):
         result, commands = self.run_setup(

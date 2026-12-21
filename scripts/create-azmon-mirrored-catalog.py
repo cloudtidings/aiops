@@ -5,7 +5,6 @@ import argparse
 import base64
 import binascii
 import contextlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -18,14 +17,10 @@ import urllib.parse
 import urllib.request
 
 
-SPEC = importlib.util.spec_from_file_location(
-    "bootstrap_fabric", Path(__file__).with_name("bootstrap-fabric.py")
-)
-bootstrap = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(bootstrap)
+import azmon
+from azmon import SOURCE_TYPE
+from azure_deployment import bootstrap
 
-SKILL_HEADER = {"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli"}
-SOURCE_TYPE = "AzureMonitorMirroredCatalog"
 AIOPS_TABLES = ("AppRequests", "AppTraces", "ContainerLogV2")
 ONELAKE = "onelake.dfs.fabric.microsoft.com"
 TABLE_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,1023}")
@@ -36,24 +31,12 @@ SCHEMA = (
 
 
 def verify_identity(app_id, tenant_id):
-    executable = shutil.which("az")
-    if not executable:
-        raise bootstrap.FabricError("Azure CLI was not found on PATH.")
-    try:
-        result = subprocess.run(
-            [executable, "account", "show", "--output", "json", "--only-show-errors"],
-            check=True, capture_output=True, text=True,
-        )
-        account = json.loads(result.stdout)
-    except OSError as exc:
-        raise bootstrap.FabricError("Cannot start Azure CLI.") from exc
-    except subprocess.CalledProcessError as exc:
-        raise bootstrap.FabricError(
-            "Azure CLI could not identify the signed-in account; sign in using the deployment service principal."
-        ) from exc
-    except ValueError as exc:
-        raise bootstrap.FabricError("Azure CLI returned invalid account information.") from exc
-    if (account.get("user", {}).get("type") != "servicePrincipal"
+    account = bootstrap.azure_json("account", "show")
+    if app_id is None:
+        azmon.verify_user(account["user"])
+        if account["tenantId"].lower() != tenant_id.lower():
+            raise bootstrap.FabricError("The Azure CLI user is not signed in to the configured Fabric tenant.")
+    elif (account.get("user", {}).get("type") != "servicePrincipal"
             or account.get("user", {}).get("name", "").lower() != app_id.lower()
             or account.get("tenantId", "").lower() != tenant_id.lower()):
         raise bootstrap.FabricError("Azure CLI is not signed in as the expected service principal and tenant.")
@@ -109,25 +92,13 @@ def list_pages(client, path):
     return items
 
 
-def find_connection(client, source_workspace_id):
-    matches = []
-    for connection in list_pages(client, "/connections"):
-        details = connection.get("connectionDetails", {})
-        if (details.get("type") == SOURCE_TYPE
-                and details.get("path", "").split(";", 1)[0].lower() == source_workspace_id.lower()
-                and connection.get("credentialDetails", {}).get("credentialType") == "ServicePrincipal"
-                and connection.get("myRole") in ("User", "UserWithReshare", "Owner")):
-            matches.append(connection)
-    if not matches:
+def find_connection(client, source_workspace_id, mode=azmon.SP):
+    connection = azmon.matching_connection(list_pages(client, "/connections"), source_workspace_id, mode)
+    if not connection:
         raise bootstrap.FabricError(
-            "No matching service-principal connection is visible to the signed-in identity. "
+            f"No matching {mode} connection is visible to the signed-in identity. "
             "It may not exist, or the identity may lack a connection role."
         )
-    if len(matches) > 1:
-        raise bootstrap.FabricError(
-            "Multiple matching connections are visible; specify the desired one with --connection-id."
-        )
-    connection = matches[0]
     try:
         connection_id = bootstrap.uuid_argument(connection["id"])
     except (KeyError, argparse.ArgumentTypeError) as exc:
@@ -154,7 +125,7 @@ def resolve_target(args, client):
         args.source_workspace_id = source_id
         if not args.connection_id:
             print("Finding an existing Azure Monitor connection...", flush=True)
-            args.connection_id = find_connection(client, source_id)
+            args.connection_id = find_connection(client, source_id, args.auth_mode)
         args.name = args.name or os.environ.get("AZMON_CATALOG_NAME") or f"azmon-{args.log_analytics_workspace}-mirrored-catalog"
     else:
         args.source_workspace_id = args.source_workspace_id or bootstrap.uuid_argument(
@@ -522,15 +493,10 @@ def deploy(args, client):
     if production and (workspace.get("id", "").lower() != args.workspace_id
                        or workspace["capacityId"].lower() != args.capacity_id):
         raise bootstrap.FabricError("Unexpected AIOps workspace or capacity.")
+    if args.auth_mode == azmon.WORKSPACE and not azmon.workspace_principal(workspace, args.workspace_id):
+        raise bootstrap.FabricError("The target Fabric workspace has no workspace identity.")
     print("Checking Azure Monitor connection...", flush=True)
-    _, _, connection = client.request("GET", f"/connections/{args.connection_id}")
-    details = connection.get("connectionDetails", {})
-    if ((production and connection.get("id", "").lower() != args.connection_id)
-            or details.get("type") != SOURCE_TYPE
-            or details.get("path", "").split(";", 1)[0].lower() != args.source_workspace_id.lower()
-            or connection.get("credentialDetails", {}).get("credentialType") != "ServicePrincipal"
-            or connection.get("myRole") not in ("User", "UserWithReshare", "Owner")):
-        raise bootstrap.FabricError("The connection does not match the source, credential, or required access.")
+    connection = azmon.get_connection(client, args.connection_id, args.source_workspace_id, args.auth_mode)
 
     target = None
     if getattr(args, "eventhouse_target", None):
@@ -637,6 +603,7 @@ def ensure_catalog(args, client, workspace, connection):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    azmon.add_auth_mode(parser)
     parser.add_argument("--aiops", action="store_true",
                         help="Validate explicit IDs and name; select only AppRequests, AppTraces and ContainerLogV2 "
                              "unless --all-tables is supplied.")
@@ -649,8 +616,7 @@ def main():
                         help="Expected Fabric workspace display name. Defaults to AIops Workspace with --aiops.")
     parser.add_argument("--scope", action="append", default=[],
                         help="AIOps selectable scope segment; repeat in root-first order. Omit for root.")
-    parser.add_argument("--workspace-id", type=bootstrap.uuid_argument,
-                        default=os.environ.get("FABRIC_WORKSPACE_ID", "52f07f91-f730-473a-8117-b7bb61ecdcd2"))
+    parser.add_argument("--workspace-id", type=bootstrap.uuid_argument)
     parser.add_argument("--connection-id", type=bootstrap.uuid_argument,
                         help="Existing connection ID; resolves ambiguity when looking up a workspace by name.")
     parser.add_argument("--source-workspace-id", type=bootstrap.uuid_argument,
@@ -660,20 +626,20 @@ def main():
                         help="Source resource group, required for workspace-name lookup.")
     parser.add_argument("--subscription", default=os.environ.get("AZURE_SUBSCRIPTION_ID"),
                         help="Source subscription ID or name, required for workspace-name lookup.")
-    parser.add_argument("--app-id", type=bootstrap.uuid_argument,
-                        default=os.environ.get("AZURE_DEPLOYMENT_APP_ID", "4e319d9a-1e92-47a6-9660-feacd92f87a9"))
-    parser.add_argument("--tenant-id", type=bootstrap.uuid_argument,
-                        default=os.environ.get("AZURE_TENANT_ID", "0e3a70ba-c59d-43d2-b4d0-91f9cb142532"))
+    parser.add_argument("--app-id", type=bootstrap.uuid_argument)
+    parser.add_argument("--tenant-id", type=bootstrap.uuid_argument)
     parser.add_argument("--name", help="Mirrored catalog name.")
     parser.add_argument("--apply", action="store_true",
                         help="Create the catalog if absent. Without --aiops, or with --all-tables, "
                              "this mirrors all current and future tables.")
     parser.add_argument("--output-to-stderr", action="store_true",
                         help="Write progress and results to standard error instead of standard output.")
-    # Disable all demo defaults before argparse converts them, even if stale environment IDs are invalid.
     if "--aiops" in sys.argv[1:]:
-        parser.set_defaults(workspace_id=None, app_id=None, tenant_id=None, resource_group=None, subscription=None)
+        parser.set_defaults(resource_group=None, subscription=None)
     args = parser.parse_args()
+    workspace_auth = args.auth_mode == azmon.WORKSPACE
+    if workspace_auth and args.app_id:
+        parser.error("--app-id is only valid for ServicePrincipal.")
     if args.workspace_name is not None and not args.workspace_name.strip():
         parser.error("--workspace-name must not be blank.")
     if args.all_tables and (not args.aiops or args.scope):
@@ -681,26 +647,44 @@ def main():
     if args.eventhouse_target and not args.all_tables:
         parser.error("--eventhouse-target requires --aiops --all-tables.")
     if args.aiops:
-        if not (args.workspace_id and args.capacity_id and args.app_id and args.tenant_id
+        if not (args.workspace_id and args.capacity_id and (args.app_id or workspace_auth) and args.tenant_id
                 and args.connection_id and args.source_workspace_id and args.name and args.name.strip()):
-            parser.error("--aiops requires --workspace-id, --capacity-id, --app-id, --tenant-id, "
-                         "--connection-id, --source-workspace-id and --name.")
+            parser.error("--aiops requires --workspace-id, --capacity-id, --tenant-id, --connection-id, "
+                         "--source-workspace-id, --name and (for ServicePrincipal) --app-id.")
         if args.log_analytics_workspace is not None or args.subscription is not None or args.resource_group is not None:
             parser.error("--aiops uses explicit IDs only, not workspace-name lookup.")
     elif args.capacity_id or args.scope:
         parser.error("--capacity-id and --scope require --aiops.")
-    if os.environ.get("FABRIC_SP_PROFILE"):
+    if not workspace_auth and os.environ.get("FABRIC_SP_PROFILE"):
         os.environ["AZURE_CONFIG_DIR"] = os.environ["FABRIC_SP_PROFILE"]
     try:
+        if not args.aiops:
+            if workspace_auth:
+                if not args.log_analytics_workspace and not (args.source_workspace_id and args.connection_id):
+                    parser.error("WorkspaceIdentity requires --log-analytics-workspace or explicit source and connection IDs.")
+                args.workspace_id = args.workspace_id or bootstrap.uuid_argument(os.environ["FABRIC_WORKSPACE_ID"])
+                args.tenant_id = args.tenant_id or bootstrap.uuid_argument(os.environ["AZURE_TENANT_ID"])
+            else:
+                args.workspace_id = args.workspace_id or bootstrap.uuid_argument(
+                    os.environ.get("FABRIC_WORKSPACE_ID", "52f07f91-f730-473a-8117-b7bb61ecdcd2"))
+                args.tenant_id = args.tenant_id or bootstrap.uuid_argument(
+                    os.environ.get("AZURE_TENANT_ID", "0e3a70ba-c59d-43d2-b4d0-91f9cb142532"))
+                args.app_id = args.app_id or bootstrap.uuid_argument(
+                    os.environ.get("AZURE_DEPLOYMENT_APP_ID", "4e319d9a-1e92-47a6-9660-feacd92f87a9"))
         output = contextlib.redirect_stdout(sys.stderr) if args.output_to_stderr else contextlib.nullcontext()
         with output:
-            print("Checking Azure CLI service principal sign-in...", flush=True)
+            caller = "user" if workspace_auth else "service principal"
+            print(f"Checking Azure CLI {caller} sign-in...", flush=True)
             verify_identity(args.app_id, args.tenant_id)
-            client = bootstrap.FabricClient(request_headers=SKILL_HEADER)
+            if workspace_auth and args.log_analytics_workspace and args.subscription:
+                source = bootstrap.azure_json("account", "show", "--subscription", args.subscription)
+                if source["tenantId"].lower() != args.tenant_id:
+                    raise bootstrap.FabricError("WorkspaceIdentity requires the same tenant for both workspaces.")
+            client = bootstrap.FabricClient(request_headers=azmon.SKILL_HEADER)
             if not args.aiops:
                 resolve_target(args, client)
             deploy(args, client)
-    except (bootstrap.FabricError, argparse.ArgumentTypeError, KeyError, ValueError, OSError) as exc:
+    except (bootstrap.FabricError, argparse.ArgumentTypeError, KeyError, TypeError, ValueError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return 0

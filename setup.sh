@@ -30,8 +30,10 @@ OUTPUT_DIR="${OUTPUT_DIR:-$ROOT/output}"
 
 DEPLOY_GRAFANA="${DEPLOY_GRAFANA:-true}"
 DEPLOY_FABRIC_DASHBOARDS="${DEPLOY_FABRIC_DASHBOARDS:-true}"
+DEPLOY_KEY_VAULT="${DEPLOY_KEY_VAULT:-false}"
 RUN_DEMO="${RUN_DEMO:-true}"
 UPDATE_SCHEMA="${UPDATE_SCHEMA:-true}"
+export AZMON_AUTH_MODE="${AZMON_AUTH_MODE:-ServicePrincipal}"
 ENABLE_AZMON_IDENTITY="${ENABLE_AZMON_IDENTITY:-true}"
 ENABLE_AZMON_CONNECTION="${ENABLE_AZMON_CONNECTION:-true}"
 ENABLE_AZMON_CATALOG="${ENABLE_AZMON_CATALOG:-true}"
@@ -88,6 +90,12 @@ prompt_default() {
     ask "$key${hint:+ ($hint)} [${!key}]"
     REPLY="${REPLY:-${!key}}"
     case "$key" in
+      AZMON_AUTH_MODE)
+        case "${REPLY,,}" in
+          1|serviceprincipal|'service principal') REPLY=ServicePrincipal ;;
+          2|workspaceidentity|'workspace identity'|'fabric workspace identity') REPLY=WorkspaceIdentity ;;
+          *) printf 'Enter 1 for Service Principal or 2 for Fabric Workspace Identity.\n' >&2; continue ;;
+        esac ;;
       *_PRINCIPAL_TYPE)
         if [[ "$REPLY" != User && "$REPLY" != Group &&
               ( "$key" == FABRIC_ADMIN_PRINCIPAL_TYPE || "$key" == ONCALL_PRINCIPAL_TYPE || "$REPLY" != ServicePrincipal ) ]]; then
@@ -142,16 +150,17 @@ flags=(DEPLOY_GRAFANA DEPLOY_FABRIC_DASHBOARDS RUN_DEMO UPDATE_SCHEMA
   ENABLE_AZMON_IDENTITY ENABLE_AZMON_CONNECTION ENABLE_AZMON_CATALOG ENABLE_AKS PROVISION_AKS
   ENABLE_RUM ENABLE_EVENT_HUBS ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_AGENT
   ENABLE_DATA_AGENT ENABLE_OPS_AGENT ENABLE_SRE_GRANTS)
-for flag in "${flags[@]}"; do
+for flag in "${flags[@]}" DEPLOY_KEY_VAULT; do
   [[ "${!flag}" == true || "${!flag}" == false ]] || fail "$flag must be true or false."
 done
 
+selection=current
 choose_components() {
-  local selection flag
+  local flag
   printf '\nComponents:\n' >&2
-  printf '  baseline - new workspace: choose dashboards, skip optional integrations, job execution and schema updates\n' >&2
+  printf '  baseline - new workspace: choose dashboards and optional private vault; skip integrations, job execution and schema updates\n' >&2
   printf '  custom   - choose each stage (Enter keeps its configured value)\n' >&2
-  printf '  current  - use environment switches as-is (unset switches default to true)\n' >&2
+  printf '  current  - use environment switches as-is (default on except private vault)\n' >&2
   while true; do
     ask 'Components [baseline]'
     case "${REPLY,,}" in
@@ -173,7 +182,7 @@ choose_components() {
 
 if [[ "$mode" != --plan ]]; then
   if [[ "$mode" == --interactive ]]; then
-    printf 'Interactive setup. Enter accepts [defaults]. No changes until you confirm. Do not enter secrets.\n' >&2
+    printf 'Interactive setup. Enter accepts [defaults]. No changes until you confirm. Do not enter secrets during configuration.\n' >&2
   fi
   require AZURE_TENANT_ID 'tenant UUID'
   require AZURE_SUBSCRIPTION_ID 'subscription UUID'
@@ -196,6 +205,21 @@ if [[ "$mode" != --plan ]]; then
   [[ -z "${WORKSPACE_ID:-}" || "$WORKSPACE_ID" =~ $uuid_pattern ]] || fail "WORKSPACE_ID must be a UUID."
   [[ "${RESOURCE_GROUP,,}" != "${DEMO_RESOURCE_GROUP,,}" ]] || fail "Monitoring and demo resource groups must be different."
 fi
+azmon_enabled=false
+if [[ "$ENABLE_AZMON_IDENTITY" == true || "$ENABLE_AZMON_CONNECTION" == true || "$ENABLE_AZMON_CATALOG" == true ]]; then
+  azmon_enabled=true
+  if [[ "$mode" == --interactive ]]; then
+    prompt_default AZMON_AUTH_MODE 'Azure Monitor mirroring: 1 = Service Principal, 2 = Fabric Workspace Identity (same tenant, no secret)'
+  fi
+  [[ "$AZMON_AUTH_MODE" == ServicePrincipal || "$AZMON_AUTH_MODE" == WorkspaceIdentity ]] \
+    || fail 'AZMON_AUTH_MODE must be ServicePrincipal or WorkspaceIdentity.'
+fi
+if [[ "$azmon_enabled" == true && "$AZMON_AUTH_MODE" == WorkspaceIdentity ]]; then
+  [[ "$DEPLOY_KEY_VAULT" == false ]] || fail 'WorkspaceIdentity does not use SP secrets. Set DEPLOY_KEY_VAULT=false.'
+elif [[ "$mode" == --interactive && "$selection" != current ]]; then
+  prompt_switch DEPLOY_KEY_VAULT 'DEPLOY_KEY_VAULT (private endpoint and create-only SP secret)'
+fi
+flags+=(DEPLOY_KEY_VAULT)
 export "${flags[@]}"
 
 aiops_sources=otel
@@ -219,6 +243,32 @@ show_plan() {
     printf 'Apps: prepare on-call tables; grant %s %s Database Viewer on %s and Table Ingestor on OnCallRoster only.\n' \
       "$ONCALL_PRINCIPAL_TYPE" "${ONCALL_PRINCIPAL_ID:-<ONCALL_PRINCIPAL_ID>}" "$KUSTO_DATABASE"
   fi
+  if [[ "$azmon_enabled" == true ]]; then
+    printf 'Azure Monitor: AZMON_AUTH_MODE=%s; Log Analytics: %s / %s.\n' \
+      "$AZMON_AUTH_MODE" "${LOG_ANALYTICS_RESOURCE_GROUP:-<resource group>}" "${LOG_ANALYTICS_WORKSPACE:-<workspace>}"
+    if [[ "$AZMON_AUTH_MODE" == WorkspaceIdentity ]]; then
+      printf 'Signed-in user manages Fabric; use the same-tenant workspace identity without a client secret.\n'
+      if [[ "$ENABLE_AZMON_IDENTITY" == true ]]; then printf 'Provision the workspace identity if missing.\n'; fi
+    elif [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
+      printf 'Service Principal: verify or grant connection Owner for the Key Vault reader user.\n'
+    fi
+    if [[ "$ENABLE_AZMON_IDENTITY" == true ]]; then
+      printf 'Grant the selected identity read, query/read and privileged roleAssignments/write only on this Log Analytics workspace.\n'
+    fi
+    if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
+      printf 'Azure Monitor connection: %s. Existing connections must match the selected source and credential.\n' \
+        "${AZMON_CONNECTION_ID:-reuse a unique visible match or create ${AZMON_CONNECTION_NAME:-<connection>}}"
+    fi
+  fi
+  if [[ "$DEPLOY_KEY_VAULT" == true ]]; then
+    printf 'Private Key Vault: %s / %s; create secret %s only if absent. Endpoint: %s / %s / %s. Private DNS: %s.\n' \
+      "$RESOURCE_GROUP" "${AZURE_KEY_VAULT_NAME:-<vault>}" "${AZURE_KEY_VAULT_SECRET_NAME:-<secret name>}" \
+      "${KEY_VAULT_VNET_RESOURCE_GROUP:-<network group>}" "${KEY_VAULT_VNET_NAME:-<VNet>}" \
+      "${KEY_VAULT_SUBNET_NAME:-<subnet>}" "${KEY_VAULT_DNS_RESOURCE_GROUP:-create or reuse in $RESOURCE_GROUP}"
+    if [[ "$ENABLE_AZMON_CONNECTION" == true && -z "${AZMON_CONNECTION_ID:-}" ]]; then
+      printf 'Only a new SP connection grants the reader Key Vault Secrets User on this secret.\n'
+    fi
+  fi
   if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
     printf 'Mirror all current and future tables. Register all materialized tables with query acceleration in %s / %s / %s on each run.\n' "$WORKSPACE_NAME" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
   fi
@@ -236,6 +286,9 @@ if [[ "$mode" == --plan ]]; then
   printf 'Offline plan only. Existing Fabric capacity required. Run with --apply to create billable resources.\n'
   exit 0
 fi
+
+# Reserve protected input for secret seeding, not intermediate deployment tools.
+if [[ "$mode" == --apply && "$DEPLOY_KEY_VAULT" == true ]]; then exec {vault_input}<&0 </dev/null; fi
 
 check_runtime() {
   tool az
@@ -264,22 +317,38 @@ if [[ "$ENABLE_AKS" == true && "$mode" != --check-permissions ]]; then
 fi
 [[ "$ENABLE_RUM" == false || "$ENABLE_AKS" == true ]] || fail "ENABLE_RUM requires ENABLE_AKS and its workload identity."
 if [[ "$ENABLE_EVENT_HUBS" == true ]]; then require FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID; fi
-if [[ "$ENABLE_AZMON_IDENTITY" == true || "$ENABLE_AZMON_CONNECTION" == true || "$ENABLE_AZMON_CATALOG" == true ]]; then
+if [[ "$azmon_enabled" == true ]]; then
   for name in LOG_ANALYTICS_RESOURCE_GROUP LOG_ANALYTICS_WORKSPACE; do require "$name"; done
 fi
-if [[ "$ENABLE_AZMON_CONNECTION" == true || "$ENABLE_AZMON_CATALOG" == true ]]; then require FABRIC_SP_PROFILE; fi
+if [[ "$AZMON_AUTH_MODE" == ServicePrincipal && ( "$ENABLE_AZMON_CONNECTION" == true || "$ENABLE_AZMON_CATALOG" == true ) ]]; then
+  require FABRIC_SP_PROFILE 'Azure CLI directory signed in as the deployment service principal'
+fi
 if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
-  require KEY_VAULT_READER_PROFILE
+  if [[ "$AZMON_AUTH_MODE" == ServicePrincipal ]]; then
+    require KEY_VAULT_READER_PROFILE 'Azure CLI directory signed in as the user to grant connection Owner'
+  fi
   if [[ "$mode" == --interactive && -z "${AZMON_CONNECTION_ID:-}" ]]; then
-    ask 'AZMON_CONNECTION_ID (existing UUID, or Enter to create a connection using Key Vault)'
+    ask "AZMON_CONNECTION_ID (existing UUID, or Enter to find or create a $AZMON_AUTH_MODE connection)"
     export AZMON_CONNECTION_ID="$REPLY"
   fi
   if [[ -z "${AZMON_CONNECTION_ID:-}" ]]; then
-    require AZURE_KEY_VAULT_NAME
-    require AZURE_KEY_VAULT_SECRET_NAME 'secret name only, never the value'
     if [[ "$mode" != --check-permissions ]]; then require AZMON_CONNECTION_NAME; fi
   else
     require AZMON_CONNECTION_ID
+  fi
+  if [[ "$DEPLOY_KEY_VAULT" == true || ( "$ENABLE_AZMON_CONNECTION" == true && "$AZMON_AUTH_MODE" == ServicePrincipal &&
+        -z "${AZMON_CONNECTION_ID:-}" && "$mode" != --check-permissions ) ]]; then
+    require AZURE_KEY_VAULT_NAME
+    require AZURE_KEY_VAULT_SECRET_NAME 'secret name only, never the value'
+  fi
+  if [[ "$DEPLOY_KEY_VAULT" == true ]]; then
+    require KEY_VAULT_VNET_RESOURCE_GROUP 'resource group of the existing VNet'
+    require KEY_VAULT_VNET_NAME 'existing virtual network'
+    require KEY_VAULT_SUBNET_NAME 'existing non-delegated private endpoint subnet'
+    if [[ "$mode" == --interactive && -z "${KEY_VAULT_DNS_RESOURCE_GROUP:-}" ]]; then
+      ask "KEY_VAULT_DNS_RESOURCE_GROUP (existing linked privatelink.vaultcore.azure.net zone, or Enter to create/link in $RESOURCE_GROUP)"
+      export KEY_VAULT_DNS_RESOURCE_GROUP="$REPLY"
+    fi
   fi
 fi
 if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
@@ -310,17 +379,24 @@ if [[ "$ENABLE_MONITORING" == true && "$mode" != --check-permissions ]]; then
   require AIOPS_TEAMS
 fi
 
+confirm() {
+  ask "$1 [y/N]"
+  case "${REPLY,,}" in
+    y|yes) ;;
+    *) printf 'Deployment cancelled; no changes made.\n' >&2; exit 0 ;;
+  esac
+}
 if [[ "$mode" == --interactive ]]; then
   printf '\nDeployment summary\nTenant: %s\n' "$AZURE_TENANT_ID"
   printf 'Fabric capacity: %s; Eventhouse / database: %s / %s\n' "$FABRIC_CAPACITY_ID" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
   if [[ -n "${WORKSPACE_ID:-}" ]]; then printf 'Pinned workspace: %s\n' "$WORKSPACE_ID"; fi
   printf 'Workspace Contributor app: %s; Admin (%s): %s\n' "$AZURE_DEPLOYMENT_APP_ID" "$FABRIC_ADMIN_PRINCIPAL_TYPE" "$FABRIC_ADMIN_PRINCIPAL_ID"
   show_plan
-  ask 'Apply this deployment? Resources may incur charges [y/N]'
-  case "${REPLY,,}" in
-    y|yes) ;;
-    *) printf 'Deployment cancelled; no changes made.\n' >&2; exit 0 ;;
-  esac
+  if [[ "$ENABLE_AZMON_IDENTITY" == true && "$AZMON_AUTH_MODE" == WorkspaceIdentity ]]; then
+    confirm "Provision a workspace identity for $WORKSPACE_NAME if missing?"
+    confirm "Grant that identity the connection role including roleAssignments/write on $LOG_ANALYTICS_WORKSPACE if missing?"
+  fi
+  confirm 'Apply this deployment? Resources may incur charges'
   check_runtime
 fi
 
@@ -328,6 +404,7 @@ providers=(Microsoft.ManagedIdentity Microsoft.Dashboard Microsoft.App \
   Microsoft.OperationalInsights Microsoft.Insights Microsoft.Fabric)
 if [[ "$ENABLE_AKS" == true ]]; then providers+=(Microsoft.ContainerService); fi
 if [[ "$ENABLE_EVENT_HUBS" == true || "$ENABLE_RUM" == true ]]; then providers+=(Microsoft.EventHub); fi
+if [[ "$DEPLOY_KEY_VAULT" == true ]]; then providers+=(Microsoft.KeyVault Microsoft.Network); fi
 "$PYTHON" scripts/check-deployment-permissions.py "${providers[@]}" </dev/null \
   || fail "Permission check failed. Resolve blockers before deploying. No changes made."
 if [[ "$mode" == --check-permissions ]]; then exit 0; fi
@@ -395,6 +472,15 @@ for group in "$RESOURCE_GROUP" "$DEMO_RESOURCE_GROUP"; do
     *) fail "Unexpected response checking resource group $group. Expected true or false." ;;
   esac
 done
+
+if [[ "$DEPLOY_KEY_VAULT" == true ]]; then
+  if [[ "$mode" == --interactive ]]; then
+    "$PYTHON" scripts/setup-key-vault.py --apply --interactive
+  else
+    "$PYTHON" scripts/setup-key-vault.py --apply <&"$vault_input"
+    exec {vault_input}<&-
+  fi
+fi
 
 parameters=("location=$LOCATION" "deployFabricCapacity=false" "deployManagedGrafana=$DEPLOY_GRAFANA" \
   "deployDemoJob=false" \
@@ -485,14 +571,18 @@ if [[ "$DEPLOY_FABRIC_DASHBOARDS" == true ]]; then
     --database-name "$KUSTO_DATABASE" > "$OUTPUT_DIR/dashboards.local.json"
 fi
 
+azmon_args=(--auth-mode "$AZMON_AUTH_MODE")
+if [[ "$AZMON_AUTH_MODE" == ServicePrincipal ]]; then azmon_args+=(--app-id "$AZURE_DEPLOYMENT_APP_ID"); fi
 if [[ "$ENABLE_AZMON_IDENTITY" == true ]]; then
   "$PYTHON" scripts/setup-azmon-deployment-identity.py --subscription "$AZURE_SUBSCRIPTION_ID" \
     --resource-group "$LOG_ANALYTICS_RESOURCE_GROUP" --log-analytics-workspace "$LOG_ANALYTICS_WORKSPACE" \
-    --fabric-workspace-id "$FABRIC_WORKSPACE_ID" --app-id "$AZURE_DEPLOYMENT_APP_ID" --apply
+    --fabric-workspace-id "$FABRIC_WORKSPACE_ID" "${azmon_args[@]}" --apply
 fi
 if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
   connection_output="$OUTPUT_DIR/azmon-connection.pending.local.json"
-  "$PYTHON" scripts/create-azmon-connection.py --json > "$connection_output"
+  connection_args=(--auth-mode "$AZMON_AUTH_MODE" --json)
+  if [[ "$DEPLOY_KEY_VAULT" == true ]]; then connection_args+=(--grant-private-secret); fi
+  "$PYTHON" scripts/create-azmon-connection.py "${connection_args[@]}" > "$connection_output"
   AZMON_CONNECTION_ID="$(value "$connection_output" connectionId)"
   LOG_ANALYTICS_WORKSPACE_ID="$(value "$connection_output" sourceWorkspaceId)"
   mv -- "$connection_output" "$OUTPUT_DIR/azmon-connection.local.json"
@@ -501,7 +591,7 @@ fi
 if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
   "$PYTHON" scripts/create-azmon-mirrored-catalog.py --aiops --all-tables \
     --workspace-id "$FABRIC_WORKSPACE_ID" --workspace-name "$WORKSPACE_NAME" \
-    --capacity-id "$FABRIC_CAPACITY_ID" --app-id "$AZURE_DEPLOYMENT_APP_ID" --tenant-id "$AZURE_TENANT_ID" \
+    --capacity-id "$FABRIC_CAPACITY_ID" "${azmon_args[@]}" --tenant-id "$AZURE_TENANT_ID" \
     --connection-id "$AZMON_CONNECTION_ID" --source-workspace-id "$LOG_ANALYTICS_WORKSPACE_ID" \
     --name "$AZMON_CATALOG_NAME" --eventhouse-target "$OUTPUT_DIR/fabric.local.json" --apply
   if [[ "$install_monitoring_kql" == true ]]; then

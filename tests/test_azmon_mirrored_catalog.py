@@ -19,7 +19,8 @@ SPEC = importlib.util.spec_from_file_location(
     "azmon_catalog", Path(__file__).resolve().parents[1] / "scripts" / "create-azmon-mirrored-catalog.py"
 )
 catalog = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(catalog)
+with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "scripts"), *sys.path]):
+    SPEC.loader.exec_module(catalog)
 
 WORKSPACE = "11111111-1111-4111-8111-111111111111"
 CONNECTION = "22222222-2222-4222-8222-222222222222"
@@ -36,7 +37,7 @@ TARGET = {"workspaceId": WORKSPACE, "eventhouseId": EVENTHOUSE, "databaseItemId"
 def arguments(apply=False):
     return argparse.Namespace(
         workspace_id=WORKSPACE, connection_id=CONNECTION, source_workspace_id=SOURCE,
-        name="mirror", apply=apply,
+        name="mirror", apply=apply, auth_mode="ServicePrincipal",
     )
 
 
@@ -555,6 +556,33 @@ class CatalogTests(unittest.TestCase):
             catalog.find_connection(Client(connections=candidates[:-1]), SOURCE)
         with self.assertRaisesRegex(catalog.bootstrap.FabricError, "Multiple matching"):
             catalog.find_connection(Client(connections=[connection(), connection(other)]), SOURCE)
+
+    def test_workspace_mode_uses_the_user_and_only_the_matching_connection(self):
+        args, client = self.aiops()
+        client.workspace["workspaceIdentity"] = {"applicationId": ITEM, "servicePrincipalId": DATABASE}
+        client.connection = connection(credential="WorkspaceIdentity", role="User")
+        client.connections = [connection(DATABASE), client.connection, connection(ITEM, credential="OAuth2")]
+        argv = ["catalog", "--aiops", "--auth-mode", "WorkspaceIdentity", "--workspace-id", WORKSPACE,
+                "--capacity-id", CAPACITY, "--tenant-id", SOURCE, "--connection-id", CONNECTION,
+                "--source-workspace-id", SOURCE, "--name", "mirror", "--apply"]
+        with patch.dict(os.environ, {"AZURE_CONFIG_DIR": "user", "FABRIC_SP_PROFILE": "unused-sp"}, clear=True), \
+                patch.object(sys, "argv", argv), patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
+                patch.object(catalog.bootstrap, "azure_json", return_value={"user": {"type": "user"}, "tenantId": SOURCE}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(catalog.find_connection(client, SOURCE, "WorkspaceIdentity"), CONNECTION)
+            self.assertEqual(catalog.main(), 0)
+            self.assertEqual(os.environ["AZURE_CONFIG_DIR"], "user")
+        self.assertEqual(len(client.creates), 1)
+        with self.assertRaisesRegex(catalog.bootstrap.FabricError, "ServicePrincipal"):
+            self.deploy(args, client)
+        args.auth_mode = "WorkspaceIdentity"
+        client.connection = connection()
+        with self.assertRaisesRegex(catalog.bootstrap.FabricError, "WorkspaceIdentity"):
+            self.deploy(args, client)
+        del client.workspace["workspaceIdentity"]
+        with self.assertRaisesRegex(catalog.bootstrap.FabricError, "no workspace identity"):
+            self.deploy(args, client)
+        self.assertEqual(len(client.creates), 1)
 
     def test_workspace_name_finds_connection_without_using_stale_id_environment(self):
         client = Client()

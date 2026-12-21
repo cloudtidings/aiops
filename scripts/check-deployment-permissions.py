@@ -7,7 +7,8 @@ import os
 import sys
 import uuid
 
-from azure_deployment import ArmReader, Error, account, bootstrap, fabric_client, load_script, reader_id, resource_name
+import azmon
+from azure_deployment import ArmReader, Error, account, bootstrap, fabric_client, load_script, reader_identity, resource_name
 
 
 identity = load_script("setup-azmon-deployment-identity")
@@ -114,6 +115,7 @@ def group_actions(checks):
 
 def check_azure(checks, arm, providers):
     subscription = set()
+    groups = {}
     for provider in providers:
         state = arm.get(arm.root + "/providers/" + provider, "2021-04-01")["registrationState"]
         if state != "Registered":
@@ -122,7 +124,8 @@ def check_azure(checks, arm, providers):
         print("PASS: Required Azure providers are registered.")
     for key, actions in group_actions(checks).items():
         group = arm.group(os.environ[key])
-        if arm.get(group, "2022-09-01", optional=True) is None:
+        groups[key] = arm.get(group, "2022-09-01", optional=True) is not None
+        if not groups[key]:
             subscription.add("Microsoft.Resources/subscriptions/resourceGroups/write")
             subscription.update(actions)
             checks.unknown(f"{group} does not exist; checking inherited subscription actions only. "
@@ -130,9 +133,24 @@ def check_azure(checks, arm, providers):
         else:
             checks.actions(arm, group, actions, existing_group=True)
     checks.actions(arm, arm.root, subscription)
+    return groups["RESOURCE_GROUP"], "Microsoft.KeyVault/register/action" not in subscription
 
 
-def check_workspace(checks, client, principal):
+def check_vault(checks, arm, group_exists, vault_registered, reader):
+    vault = load_script("setup-key-vault")
+    plan = vault.VaultPlan(arm, group_exists=group_exists, vault_registered=vault_registered, reader=reader)
+    for scope, actions in plan.required_actions().items():
+        if not group_exists and scope == plan.group:
+            scope = arm.root
+        checks.actions(arm, scope, actions)
+    print("PASS: Selected VNet and subnet checked. No Key Vault secret value retrieved.")
+    if not plan.ready:
+        checks.unknown("Private endpoint approval, available IP addresses, vault name availability and DNS propagation.")
+    if not plan.secret_exists:
+        checks.unknown("Missing private vault secret will require secure input on apply.")
+
+
+def check_workspace(checks, client, principal, mode):
     env = os.environ
     args = argparse.Namespace(
         workspace_id=env.get("WORKSPACE_ID"), workspace_name=env["WORKSPACE_NAME"],
@@ -150,23 +168,25 @@ def check_workspace(checks, client, principal):
                        "workspace roles and Database Admin can only be checked after creation.")
         return
 
-    bootstrap.verify_workspace(client, workspace_id, args)
+    workspace = bootstrap.verify_workspace(client, workspace_id, args)
+    mirror_principal = azmon.workspace_principal(workspace, workspace_id) if mode == azmon.WORKSPACE else None
+    provision = mode == azmon.WORKSPACE and not mirror_principal and enabled("ENABLE_AZMON_IDENTITY")
     base = "/workspaces/" + workspace_id
     try:
         changes, _, _ = bootstrap.workspace_role_plan(
             client, workspace_id, principal, env["FABRIC_ADMIN_PRINCIPAL_ID"].lower(), env["FABRIC_ADMIN_PRINCIPAL_TYPE"])
     except Error as exc:
         raise Error(f"Workspace role listing requires Member or Admin, not Contributor alone. {exc}") from exc
-    if any(method == "PATCH" or body["role"] == "Admin" for method, _, body in changes):
+    if provision or any(method == "PATCH" or body["role"] == "Admin" for method, _, body in changes):
         if not any(w["id"].lower() == workspace_id.lower() for w in client.list_all("/workspaces?roles=Admin")):
-            raise Error("Fabric workspace Admin is required to add an Admin or upgrade an existing role.")
+            raise Error("Fabric workspace Admin is required to provision an identity, add an Admin or upgrade a role.")
     print(f"PASS: Fabric workspace matches and caller can list roles; {len(changes)} grant change(s) planned.")
 
     database = env["KUSTO_DATABASE"]
     item = bootstrap.unique_named(client.list_all(base + "/kqlDatabases"), database, case_sensitive=False)
     if not item:
         checks.unknown(f"Database Admin on {database} cannot be checked before database creation.")
-        return
+        return mirror_principal
     house = bootstrap.unique_named(client.list_all(base + "/eventhouses"), env["EVENTHOUSE_NAME"])
     _, _, detail = client.request("GET", base + "/kqlDatabases/" + item["id"])
     properties = detail["properties"]
@@ -176,72 +196,85 @@ def check_workspace(checks, client, principal):
     if not bootstrap.has_database_admin(client, uri, database):
         raise Error(f"Database Admin on {database} is required to grant collector and app access.")
     print(f"PASS: Deployment identity has Database Admin on {database}.")
-    if enabled("ENABLE_AZMON_CATALOG"):
+    if enabled("ENABLE_AZMON_CATALOG") and mode == azmon.SP:
         if any(body["role"] == "Contributor" for _, _, body in changes):
             checks.unknown("Check the catalog SP's Database Admin after workspace Contributor is granted.")
         elif not bootstrap.has_database_admin(fabric_client(env["FABRIC_SP_PROFILE"]), uri, database):
             raise Error(f"FABRIC_SP_PROFILE requires Database Admin on {database} for query acceleration.")
         else:
             print(f"PASS: Catalog service principal has Database Admin on {database}.")
+    return mirror_principal
 
 
-def check_monitor(checks, arm, principal):
+def check_monitor(checks, arm, principal, mode):
     env = os.environ
     setup = enabled("ENABLE_AZMON_IDENTITY")
     connection = enabled("ENABLE_AZMON_CONNECTION")
-    if not (setup or connection or enabled("ENABLE_AZMON_CATALOG")):
-        return
+    catalog = enabled("ENABLE_AZMON_CATALOG")
     group = arm.group(env["LOG_ANALYTICS_RESOURCE_GROUP"])
     source = group + "/providers/Microsoft.OperationalInsights/workspaces/" + resource_name(env["LOG_ANALYTICS_WORKSPACE"])
-    profile = env.get("FABRIC_SP_PROFILE")
-    if connection or enabled("ENABLE_AZMON_CATALOG"):
+    profile = None
+    if mode == azmon.WORKSPACE:
+        if not principal and not setup:
+            raise Error("No Fabric workspace identity. Enable ENABLE_AZMON_IDENTITY to provision it.")
+        if not principal:
+            checks.unknown("Fabric workspace identity will be provisioned; source grant requires its new object ID.")
+        else:
+            print("PASS: Fabric workspace identity exists.")
+    elif connection or catalog:
+        profile = env["FABRIC_SP_PROFILE"]
         sp = account(profile)
         if (sp.get("type") != "servicePrincipal"
                 or sp.get("name", "").lower() != env["AZURE_DEPLOYMENT_APP_ID"].lower()):
             raise Error("FABRIC_SP_PROFILE must be signed in as AZURE_DEPLOYMENT_APP_ID.")
         print("PASS: Fabric service-principal profile and tenant match.")
+    source_id = env.get("LOG_ANALYTICS_WORKSPACE_ID")
+    if setup or connection:
+        source_access = arm if setup or not profile else ArmReader(profile)
+        source_info = source_access.get(source, "2023-09-01")
+        customer = str(uuid.UUID(source_info["properties"]["customerId"]))
+        if source_id and source_id.lower() != customer:
+            raise Error("LOG_ANALYTICS_WORKSPACE_ID does not match the selected source.")
+        source_id = customer
     if setup:
-        app = arm.cli("ad", "app", "show", "--id", env["AZURE_DEPLOYMENT_APP_ID"])
-        if app["signInAudience"] != "AzureADMyOrg":
-            raise Error("Azure Monitor identity setup requires a single-tenant app registration.")
+        if mode == azmon.SP:
+            app = arm.cli("ad", "app", "show", "--id", env["AZURE_DEPLOYMENT_APP_ID"])
+            if app["signInAudience"] != "AzureADMyOrg":
+                raise Error("Azure Monitor identity setup requires a single-tenant app registration.")
         role = identity.find_role(arm.cli, group, identity.role_definition(group))
         if not role:
             checks.actions(arm, group, {"Microsoft.Authorization/roleDefinitions/write"})
-        if not role or not bootstrap.has_assignment(arm.cli, principal, source, role):
+        if not principal or not role or not bootstrap.has_assignment(arm.cli, principal, source, role):
             checks.actions(arm, source, {ASSIGN})
-            checks.unknown("Log Analytics SP access will change during Azure Monitor identity setup.")
-    source_id = env.get("LOG_ANALYTICS_WORKSPACE_ID")
-    if setup or connection:
-        source_access = arm if setup else ArmReader(profile)
-        source_info = source_access.get(source, "2023-09-01")
-        customer = source_info["properties"]["customerId"]
-        if connection and source_id and source_id.lower() != customer.lower():
-            raise Error("LOG_ANALYTICS_WORKSPACE_ID does not match the selected source.")
-        source_id = customer
-        if connection and not setup and not env.get("AZMON_CONNECTION_ID"):
+            checks.unknown(f"Log Analytics {mode} access will change during Azure Monitor identity setup.")
+        else:
+            print(f"PASS: Verified {mode} role on the selected Log Analytics workspace.")
+    if not connection and not catalog:
+        return
+    if not connection and (not env.get("AZMON_CONNECTION_ID") or not source_id):
+        raise Error("Catalog reuse requires AZMON_CONNECTION_ID and LOG_ANALYTICS_WORKSPACE_ID.")
+    reader = reader_identity()[1] if connection and mode == azmon.SP else None
+    client = fabric_client(profile, azmon=True)
+    item = azmon.resolve_connection(client, source_id, mode)
+    if item:
+        if reader:
+            azmon.reader_assignment(client, item, reader)
+        print(f"PASS: Existing Azure Monitor {mode} connection and required access match.")
+        return
+    azmon.connection_details(client, source_id, mode)
+    print(f"PASS: Fabric advertises {mode} for Azure Monitor.")
+    if not setup:
+        if mode == azmon.WORKSPACE:
+            role = identity.find_role(arm.cli, group, identity.role_definition(group))
+            if not role or not bootstrap.has_assignment(arm.cli, principal, source, role):
+                raise Error("Missing verified workspace identity source role. Enable ENABLE_AZMON_IDENTITY to grant it.")
+        else:
             checks.actions(source_access, source, identity.ACTIONS)
-    if not connection and not enabled("ENABLE_AZMON_CATALOG"):
-        return
-    user = reader_id() if connection else None
-    connection_id = env.get("AZMON_CONNECTION_ID")
-    if not connection_id:
-        checks.unknown("Tenant permission to create Fabric connections and private Key Vault secret read access. "
-                       "No secret value is retrieved by this check.")
-        return
-    path = "/connections/" + str(uuid.UUID(connection_id))
-    client = fabric_client(profile)
-    _, _, item = client.request("GET", path)
-    details = item["connectionDetails"]
-    roles = {"Owner", "UserWithReshare"} if connection else {"Owner", "UserWithReshare", "User"}
-    if (item.get("myRole") not in roles or details["type"] != "AzureMonitorMirroredCatalog"
-            or details["path"].split(";", 1)[0].lower() != source_id.lower()
-            or item["credentialDetails"]["credentialType"] != "ServicePrincipal"):
-        raise Error("Azure Monitor connection source, credentials or service-principal role do not match.")
-    if connection and item["myRole"] != "Owner":
-        if not any(a["principal"]["id"].lower() == user and a["role"] == "Owner"
-                   for a in client.list_all(path + "/roleAssignments")):
-            raise Error("The service principal needs connection Owner to grant the reader user Owner.")
-    print("PASS: Existing Azure Monitor connection and required access match.")
+    checks.unknown("No matching connection visible. Check tenant creation policy or grant the caller access "
+                   "to an existing connection and provide AZMON_CONNECTION_ID.")
+    if reader:
+        checks.unknown("Key Vault reader access and network reachability. No secret value is retrieved by this check.")
+    return reader
 
 
 def main(providers):
@@ -250,18 +283,31 @@ def main(providers):
         arm = ArmReader()
         caller = account()
         print(f"PASS: Azure CLI {caller['type']} in the configured tenant and subscription.")
+        mode = None
+        if any(enabled(flag) for flag in ("ENABLE_AZMON_IDENTITY", "ENABLE_AZMON_CONNECTION", "ENABLE_AZMON_CATALOG")):
+            mode = azmon.auth_mode(os.environ.get("AZMON_AUTH_MODE", azmon.SP))
+            if mode == azmon.WORKSPACE:
+                azmon.verify_user(caller)
+                if enabled("DEPLOY_KEY_VAULT"):
+                    raise Error("WorkspaceIdentity cannot be combined with private SP secret deployment.")
+            print("Azure Monitor mirroring credential: " + mode)
         if enabled("ENABLE_OPS_AGENT") and caller["type"] != "user":
             checks.block("ENABLE_OPS_AGENT requires a signed-in user. Disable it for service-principal deployment.")
         if enabled("ENABLE_APPS"):
             checks.unknown("Rayfin requires its own user login. Graph permission to configure the SPA is not tested.")
         checks.unknown("Tenant-level Fabric policies, Azure Policy, deny assignments and actual writes are not tested.")
-        check_azure(checks, arm, providers)
+        group_exists, vault_registered = check_azure(checks, arm, providers)
         principal = bootstrap.deployment_principal(arm.cli, os.environ["AZURE_DEPLOYMENT_APP_ID"].lower(),
                                                    os.environ["FABRIC_ADMIN_PRINCIPAL_ID"].lower())
         print("PASS: Deployment service principal resolved in Entra.")
-        check_monitor(checks, arm, principal)
-        check_workspace(checks, fabric_client(), principal)
-    except (Error, identity.bootstrap.FabricError, OSError, KeyError, TypeError, ValueError) as exc:
+        workspace_principal = check_workspace(checks, fabric_client(azmon=mode == azmon.WORKSPACE), principal, mode)
+        reader = None
+        if mode:
+            source_principal = workspace_principal if mode == azmon.WORKSPACE else principal
+            reader = check_monitor(checks, arm, source_principal, mode)
+        if enabled("DEPLOY_KEY_VAULT"):
+            check_vault(checks, arm, group_exists, vault_registered, reader)
+    except (Error, argparse.ArgumentTypeError, OSError, KeyError, TypeError, ValueError) as exc:
         checks.block(f"Cannot complete a required read: {exc}")
     print(f"Permission check: {checks.blockers} blocker(s), {checks.unverified} unverified. No resources changed.")
     return int(bool(checks.blockers))

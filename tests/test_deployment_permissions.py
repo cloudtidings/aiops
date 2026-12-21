@@ -22,7 +22,12 @@ ADMIN = "00000000-0000-0000-0000-000000000004"
 SP = "00000000-0000-0000-0000-000000000005"
 CAPACITY = "00000000-0000-0000-0000-000000000006"
 WORKSPACE = "00000000-0000-0000-0000-000000000007"
+IDENTITY = "00000000-0000-0000-0000-000000000008"
+CONNECTION = "00000000-0000-0000-0000-000000000009"
 ROOT = f"/subscriptions/{SUB}"
+SOURCE_GROUP = ROOT + "/resourceGroups/logs"
+SOURCE = SOURCE_GROUP + "/providers/Microsoft.OperationalInsights/workspaces/source"
+CONNECTORS = "/connections/supportedConnectionTypes?showAllCreationMethods=true"
 WS = {"id": WORKSPACE, "displayName": "Monitoring", "capacityId": CAPACITY}
 GRANTS = [{"principal": {"id": SP, "type": "ServicePrincipal"}, "role": "Contributor"},
           {"principal": {"id": ADMIN, "type": "User"}, "role": "Admin"}]
@@ -41,8 +46,18 @@ class PermissionTests(unittest.TestCase):
         self.permissions = [{"actions": ["*"], "notActions": ["Microsoft.Authorization/*/Write"]}]
         self.registrations = "Registered"
         self.new_group = False
+        self.caller_type = "servicePrincipal"
+        self.workspace = dict(WS)
+        self.connection = {"id": CONNECTION, "myRole": "User",
+                           "credentialDetails": {"credentialType": "WorkspaceIdentity"},
+                           "connectionDetails": {"type": "AzureMonitorMirroredCatalog", "path": WORKSPACE + ";endpoint"}}
+        self.assignment = False
         self.pages = {"/workspaces": [WS], f"/workspaces/{WORKSPACE}/roleAssignments": GRANTS,
-                      f"/workspaces/{WORKSPACE}/kqlDatabases": []}
+                      f"/workspaces/{WORKSPACE}/kqlDatabases": [], "/connections": [],
+                      CONNECTORS: [{"type": "AzureMonitorMirroredCatalog",
+                                    "supportedCredentialTypes": ["ServicePrincipal", "WorkspaceIdentity"],
+                                    "creationMethods": [{"name": "Contents", "parameters": [
+                                        {"name": "workspaceId", "dataType": "Text", "required": True}]}]}]}
         self.client = Mock(spec=azure.bootstrap.FabricClient)
         self.client.list_all.side_effect = self.pages.__getitem__
         self.client.request.side_effect = self.fabric_get
@@ -51,15 +66,24 @@ class PermissionTests(unittest.TestCase):
     def cli(self, *args, profile=None):
         self.cli_calls.append((args, profile))
         if args[:2] == ("account", "show"):
-            user = {"type": "user"} if profile == "reader" else {"type": "servicePrincipal", "name": APP}
+            user = {"type": "user"} if profile == "reader" else {"type": self.caller_type, "name": APP}
             return {"tenantId": TENANT, "id": SUB, "user": user, "environmentName": "AzureCloud"}
         if args[:3] == ("ad", "sp", "list"):
             return [{"appId": APP, "id": SP}]
         if args[:3] == ("ad", "signed-in-user", "show"):
             return ADMIN
+        if args[:3] == ("role", "definition", "list"):
+            return [{"roleType": "CustomRole", "id": ROOT + "/providers/Microsoft.Authorization/roleDefinitions/" + APP,
+                     "permissions": [{"actions": list(check.identity.ACTIONS)}], "assignableScopes": [SOURCE_GROUP]}]
+        if args[:3] == ("role", "assignment", "list"):
+            self.assertEqual(args[args.index("--scope") + 1], SOURCE)
+            self.assertEqual(args[args.index("--assignee-object-id") + 1], IDENTITY)
+            return [{"principalId": IDENTITY, "scope": SOURCE,
+                     "roleDefinitionId": args[args.index("--role") + 1]}] if self.assignment else []
         raise AssertionError(args)
 
     def arm_get(self, url, path, optional=False):
+        self.assertTrue(url.startswith(azure.ARM + "/"))
         if path == ROOT + "/providers/Microsoft.App":
             return {"registrationState": self.registrations}
         if path.endswith("/providers/Microsoft.Authorization/permissions"):
@@ -75,7 +99,9 @@ class PermissionTests(unittest.TestCase):
     def fabric_get(self, method, path):
         self.assertEqual(method, "GET")
         if path == "/workspaces/" + WORKSPACE:
-            return 200, {}, WS
+            return 200, {}, self.workspace
+        if path == "/connections/" + CONNECTION:
+            return 200, {}, self.connection
         if path.endswith("/kqlDatabases/database"):
             return 200, {}, {"properties": {"parentEventhouseItemId": "eventhouse",
                                             "queryServiceUri": "https://example.kusto.fabric.microsoft.com"}}
@@ -85,6 +111,7 @@ class PermissionTests(unittest.TestCase):
         output = io.StringIO()
         with patch.dict(os.environ, {**self.env, **flags}, clear=True), \
                 patch.object(azure.bootstrap, "azure_json", self.cli), \
+                patch("urllib.request.build_opener"), \
                 patch.object(azure.ArmReader, "_read", self.arm_get), \
                 patch.object(check, "fabric_client", return_value=self.client), \
                 redirect_stdout(output), redirect_stderr(output):
@@ -173,6 +200,67 @@ class PermissionTests(unittest.TestCase):
         code, text = self.run_check(ENABLE_OPS_AGENT="true")
         self.assertEqual(code, 1)
         self.assertIn("requires a signed-in user", text)
+
+    def test_missing_workspace_identity_requires_user_admin_and_scoped_assignment_rights(self):
+        options = dict(ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_IDENTITY="true",
+                       AZMON_AUTH_MODE="WorkspaceIdentity", LOG_ANALYTICS_RESOURCE_GROUP="logs",
+                       LOG_ANALYTICS_WORKSPACE="source")
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1)
+        self.assertIn("signed-in Azure CLI user", text)
+        self.caller_type = "user"
+        self.pages["/workspaces?roles=Admin"] = []
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1)
+        self.assertIn("workspace Admin", text)
+        self.pages["/workspaces?roles=Admin"] = [WS]
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1)
+        self.assertIn(f"Missing at {SOURCE}: Microsoft.Authorization/roleAssignments/write", text)
+        self.permissions = [{"actions": ["*"]}]
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 0, text)
+        self.assertIn("will be provisioned", text)
+        self.assertNotIn("Key Vault", text)
+        self.assertEqual({profile for _, profile in self.cli_calls}, {None})
+
+    def test_existing_workspace_identity_uses_its_own_role_and_user_database_grant(self):
+        self.caller_type = "user"
+        self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
+        self.pages[f"/workspaces/{WORKSPACE}/kqlDatabases"] = [{"id": "database", "displayName": "Telemetry"}]
+        self.pages[f"/workspaces/{WORKSPACE}/eventhouses"] = [{"id": "eventhouse", "displayName": "Test"}]
+        options = dict(ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_CATALOG="true", AZMON_AUTH_MODE="WorkspaceIdentity",
+                       LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source", FABRIC_SP_PROFILE="unused")
+        with patch.object(azure.bootstrap, "has_database_admin", return_value=True) as db:
+            code, text = self.run_check(**options)
+            self.assertEqual(code, 1)
+            self.assertIn("source role", text)
+            self.assignment = True
+            db.reset_mock()
+            code, text = self.run_check(**options)
+            self.assertEqual(code, 0, text)
+            db.assert_called_once()
+            self.assertEqual({profile for _, profile in self.cli_calls}, {None})
+            self.pages[CONNECTORS][0]["supportedCredentialTypes"] = ["ServicePrincipal"]
+            code, text = self.run_check(**options)
+            self.assertEqual(code, 1)
+            self.assertIn("does not advertise WorkspaceIdentity", text)
+
+    def test_workspace_connection_reuse_checks_selected_credential_and_not_sp_sharing(self):
+        self.caller_type = "user"
+        self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
+        del self.pages[CONNECTORS]
+        options = dict(ENABLE_AZMON_CONNECTION="true", AZMON_AUTH_MODE="WorkspaceIdentity",
+                       LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
+                       AZMON_CONNECTION_ID=CONNECTION)
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 0, text)
+        self.assertIn("Existing Azure Monitor WorkspaceIdentity connection", text)
+        self.assertFalse(any("role" in args for args, _ in self.cli_calls))
+        self.connection["credentialDetails"]["credentialType"] = "ServicePrincipal"
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1)
+        self.assertIn("does not match", text)
 
     def test_arm_pagination_uses_only_get_and_rejects_a_different_host(self):
         path = ROOT + "/providers/Microsoft.Authorization/permissions"

@@ -485,6 +485,7 @@ def verify_workspace(client, workspace_id, args):
         identity = workspace.get("workspaceIdentity") or {}
         if (identity.get("servicePrincipalId") or "").lower() != identity_id.lower():
             raise FabricError("The Fabric workspace identity is missing or does not match the Event Hubs receiver principal ID.")
+    return workspace
 
 
 def ensure_workspace(client, args):

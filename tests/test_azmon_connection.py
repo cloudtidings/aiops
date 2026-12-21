@@ -7,9 +7,10 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import unittest
 import urllib.error
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "create-azmon-connection.py"
@@ -18,35 +19,44 @@ TENANT = "22222222-2222-4222-8222-222222222222"
 USER = "33333333-3333-4333-8333-333333333333"
 CONNECTION = "44444444-4444-4444-8444-444444444444"
 WORKSPACE = "55555555-5555-4555-8555-555555555555"
+FABRIC = "66666666-6666-4666-8666-666666666666"
 
 
 class ConnectionTests(unittest.TestCase):
     def run_script(self, *, reuse=False, mismatch=False, grant_failure=False,
                    existing_role="Owner", caller_role="Owner", grant_role="Owner", as_json=False,
-                   expected_source=WORKSPACE):
+                   expected_source=WORKSPACE, mode="ServicePrincipal", credential=None, supported=None,
+                   discover=False, user_type="user", required_extra=False):
         requests = []
         commands = []
         env = {
-            "AZURE_CONFIG_DIR": "sp-profile",
+            "AZURE_CONFIG_DIR": "user-profile" if mode == "WorkspaceIdentity" else "sp-profile",
+            "AZURE_SUBSCRIPTION_ID": FABRIC,
             "KEY_VAULT_READER_PROFILE": "reader-profile",
             "AZURE_DEPLOYMENT_APP_ID": APP,
             "AZURE_TENANT_ID": TENANT,
             "LOG_ANALYTICS_WORKSPACE_ID": expected_source,
+            "LOG_ANALYTICS_WORKSPACE": "logs", "LOG_ANALYTICS_RESOURCE_GROUP": "source",
+            "AZMON_CONNECTION_NAME": "example", "FABRIC_WORKSPACE_ID": FABRIC, "AZMON_AUTH_MODE": mode,
         }
+        if mode == "WorkspaceIdentity":
+            env["FABRIC_SP_PROFILE"] = "unused-sp"
+            del env["KEY_VAULT_READER_PROFILE"], env["AZURE_DEPLOYMENT_APP_ID"]
         if reuse or mismatch or grant_failure:
             env["AZMON_CONNECTION_ID"] = CONNECTION
 
         def fake_az(args, **kwargs):
-            profile = kwargs["env"]["AZURE_CONFIG_DIR"]
+            profile = (kwargs.get("env") or os.environ)["AZURE_CONFIG_DIR"]
             commands.append((args, profile))
             if args[1:3] == ["account", "show"]:
-                account = ({"user": {"type": "servicePrincipal", "name": APP}, "tenantId": TENANT}
-                           if profile == "sp-profile" else {"user": {"type": "user", "name": "admin"}})
+                user = ({"type": "servicePrincipal", "name": APP}
+                        if profile == "sp-profile" else {"type": user_type, "name": "admin"})
+                account = {"user": user, "tenantId": TENANT, "id": FABRIC, "environmentName": "AzureCloud"}
                 output = json.dumps(account)
             elif args[1:4] == ["monitor", "log-analytics", "workspace"]:
-                output = WORKSPACE
+                output = json.dumps(WORKSPACE)
             elif args[1:4] == ["ad", "signed-in-user", "show"]:
-                output = USER
+                output = json.dumps(USER)
             elif args[1:4] == ["keyvault", "secret", "show"]:
                 output = "test-secret"
             elif args[1:3] == ["account", "get-access-token"]:
@@ -56,21 +66,42 @@ class ConnectionTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, output, "")
 
         def fake_fabric(request, timeout):
+            self.assertGreater(timeout, 0)
             path = request.full_url.split("/v1/", 1)[1]
             requests.append((request.method, path))
             self.assertEqual(request.get_header("X-ms-fabric-skill"), "azmon-mirroredcatalogs-operations-cli")
-            if request.method == "POST" and path == "connections":
+            source = "different-workspace" if mismatch else WORKSPACE
+            item = {
+                "id": CONNECTION, "displayName": "example",
+                "connectionDetails": {"type": "AzureMonitorMirroredCatalog", "path": source + ";endpoint"},
+                "credentialDetails": {"credentialType": credential or mode}, "myRole": caller_role,
+            }
+            if request.method == "GET" and path == f"workspaces/{FABRIC}":
+                response = {"id": FABRIC, "workspaceIdentity": {"applicationId": APP, "servicePrincipalId": USER}}
+            elif request.method == "GET" and path == "connections":
+                response = {"value": [item] if discover else []}
+            elif request.method == "GET" and path == "connections/supportedConnectionTypes?showAllCreationMethods=true":
+                parameters = [{"name": "workspaceId", "dataType": "Text", "required": True}]
+                if required_extra:
+                    parameters.append({"name": "other", "dataType": "Text", "required": True})
+                response = {"value": [{"type": "AzureMonitorMirroredCatalog",
+                                       "supportedCredentialTypes": supported if supported is not None else [mode],
+                                       "creationMethods": [{"name": "Advertised", "parameters": parameters}]}]}
+            elif request.method == "POST" and path == "connections":
                 body = json.loads(request.data)
-                self.assertEqual(body["credentialDetails"]["credentials"]["servicePrincipalSecret"], "test-secret")
+                credentials = body["credentialDetails"]["credentials"]
+                self.assertFalse(body["credentialDetails"]["skipTestConnection"])
+                self.assertEqual(body["connectionDetails"], {"type": "AzureMonitorMirroredCatalog",
+                                 "creationMethod": "Advertised",
+                                 "parameters": [{"name": "workspaceId", "dataType": "Text", "value": WORKSPACE}]})
+                if mode == "WorkspaceIdentity":
+                    self.assertEqual(credentials, {"credentialType": "WorkspaceIdentity"})
+                else:
+                    self.assertEqual(credentials, {"credentialType": "ServicePrincipal", "tenantId": TENANT,
+                                                   "servicePrincipalClientId": APP, "servicePrincipalSecret": "test-secret"})
                 response = {"id": CONNECTION, "displayName": "example"}
             elif request.method == "GET" and path == f"connections/{CONNECTION}":
-                source = "different-workspace" if mismatch else WORKSPACE
-                response = {
-                    "displayName": "example",
-                    "connectionDetails": {"type": "AzureMonitorMirroredCatalog", "path": source + ";endpoint"},
-                    "credentialDetails": {"credentialType": "ServicePrincipal"},
-                    "myRole": caller_role,
-                }
+                response = item
             elif request.method == "GET" and path == f"connections/{CONNECTION}/roleAssignments":
                 response = ({"value": [{"id": USER, "principal": {"id": USER, "type": "User"},
                                         "role": existing_role}]}
@@ -95,12 +126,15 @@ class ConnectionTests(unittest.TestCase):
                 response = {"principal": {"id": USER, "type": "User"}, "role": grant_role}
             else:
                 raise AssertionError((request.method, path))
-            return io.BytesIO(json.dumps(response).encode())
+            result = io.BytesIO(json.dumps(response).encode())
+            result.status, result.headers = 200, {}
+            return result
 
         with patch("sys.argv", [str(SCRIPT)] + (["--json"] if as_json else [])), \
+                patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]), \
                 patch.dict(os.environ, env, clear=True), patch("shutil.which", return_value="az"), \
                 patch("subprocess.run", side_effect=fake_az), \
-                patch("urllib.request.urlopen", side_effect=fake_fabric), \
+                patch("urllib.request.build_opener", return_value=Mock(open=fake_fabric)), \
                 contextlib.redirect_stderr(io.StringIO()) as messages, \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             try:
@@ -129,6 +163,39 @@ class ConnectionTests(unittest.TestCase):
         self.assertIn(f"Connection setup succeeded: example ({CONNECTION})", output)
         self.assertFalse(any(method == "POST" for method, _ in requests))
         self.assertFalse(any(args[1:4] == ["keyvault", "secret", "show"] for args, _ in commands))
+
+    def test_workspace_identity_uses_only_the_user_profile_without_secrets_or_sharing(self):
+        for options in ({}, {"reuse": True}, {"discover": True}):
+            with self.subTest(options=options):
+                requests, commands, failure, output = self.run_script(
+                    mode="WorkspaceIdentity", caller_role="User", as_json=True, **options)
+                self.assertIsNone(failure)
+                self.assertEqual(json.loads(output), {"connectionId": CONNECTION, "sourceWorkspaceId": WORKSPACE})
+                self.assertEqual({profile for _, profile in commands}, {"user-profile"})
+                self.assertFalse(any("keyvault" in args or "ad" in args for args, _ in commands))
+                self.assertFalse(any("roleAssignments" in path for _, path in requests))
+                self.assertEqual(requests.count(("POST", "connections")), 0 if options else 1)
+                self.assertEqual(requests[-1], ("GET", f"connections/{CONNECTION}"))
+
+    def test_unsupported_or_mismatched_authentication_never_falls_back_or_reads_secrets(self):
+        for options in ({"supported": ["ServicePrincipal"]}, {"required_extra": True},
+                        {"reuse": True, "credential": "ServicePrincipal"}, {"user_type": "servicePrincipal"}):
+            with self.subTest(options=options):
+                requests, commands, failure, output = self.run_script(mode="WorkspaceIdentity", as_json=True, **options)
+                self.assertIsNotNone(failure)
+                self.assertEqual(output, "")
+                self.assertFalse(any(method != "GET" for method, _ in requests))
+                self.assertFalse(any("keyvault" in args for args, _ in commands))
+        requests, commands, failure, _ = self.run_script(reuse=True, credential="WorkspaceIdentity")
+        self.assertIn("ServicePrincipal", failure)
+        self.assertFalse(any(method != "GET" for method, _ in requests))
+        self.assertFalse(any("keyvault" in args for args, _ in commands))
+
+    def test_new_workspace_connection_must_pass_readback_before_returning_ids(self):
+        requests, _, failure, output = self.run_script(mode="WorkspaceIdentity", as_json=True, credential="OAuth2")
+        self.assertIn(("POST", "connections"), requests)
+        self.assertIn("does not match", failure)
+        self.assertEqual(output, "")
 
     def test_json_returns_only_verified_ids_and_never_reports_partial_success(self):
         for reuse in (False, True):

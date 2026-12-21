@@ -12,7 +12,7 @@ import subprocess
 import sys
 import warnings
 
-from azure_deployment import ArmReader, Error, account, bootstrap, reader_id, resource_name
+from azure_deployment import ArmReader, Error, account, bootstrap, resource_name
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "infra" / "optional"
 ZONE = "privatelink.vaultcore.azure.net"
@@ -67,7 +67,7 @@ def linked_zone(arm, zone_id, vnet_id, reuse):
 class VaultPlan:
     """Inspect the exact targets in ARM. Only a 404 indicates a missing resource."""
 
-    def __init__(self, arm, *, group_exists=True, vault_registered=True):
+    def __init__(self, arm, *, group_exists=True, vault_registered=True, reader=None):
         env = os.environ
         self.name = env["AZURE_KEY_VAULT_NAME"]
         self.secret = env["AZURE_KEY_VAULT_SECRET_NAME"]
@@ -108,14 +108,15 @@ class VaultPlan:
             if (not vault or endpoint["location"].lower() != self.region.lower()
                     or properties.get("provisioningState") != "Succeeded"
                     or properties["subnet"]["id"].lower() != self.subnet_id.lower()
+                    or properties.get("manualPrivateLinkServiceConnections")
                     or len(connections) != 1 or connections[0]["privateLinkServiceId"].lower() != self.vault_id.lower()
                     or connections[0]["groupIds"] != ["vault"]
                     or connections[0]["privateLinkServiceConnectionState"].get("status") != "Approved"):
                 raise Error("Key Vault private endpoint must be Approved and match the selected vault, region and subnet.")
-            group = resource(arm, self.endpoint_id + "/privateDnsZoneGroups/default", NETWORK_API, optional=True)
-            if group:
-                configs = group["properties"]["privateDnsZoneConfigs"]
-                if (group["properties"].get("provisioningState") != "Succeeded" or len(configs) != 1
+            groups = arm.list(self.endpoint_id + "/privateDnsZoneGroups", NETWORK_API)
+            if groups:
+                configs = groups[0]["properties"]["privateDnsZoneConfigs"]
+                if (len(groups) != 1 or groups[0]["properties"].get("provisioningState") != "Succeeded" or len(configs) != 1
                         or configs[0]["properties"]["privateDnsZoneId"].lower() != self.zone_id.lower()):
                     raise Error("The private endpoint DNS zone group does not match the selected Key Vault zone.")
                 self.dns_attached = True
@@ -123,10 +124,8 @@ class VaultPlan:
         self.ready = self.linked and self.dns_attached
         self.secret_exists = self.has_secret(arm) if vault else False
         self.reader = None
-        if env["ENABLE_AZMON_CONNECTION"] == "true" and not env.get("AZMON_CONNECTION_ID"):
-            user = reader_id()
-            if not self.secret_exists or not bootstrap.has_assignment(arm.cli, user, self.secret_id, SECRETS_USER):
-                self.reader = user
+        if reader and (not self.secret_exists or not bootstrap.has_assignment(arm.cli, reader, self.secret_id, SECRETS_USER)):
+            self.reader = reader
 
     def has_secret(self, arm):
         # The ARM properties API returns metadata only, never the secret value.
@@ -218,6 +217,13 @@ def deploy(arm, interactive):
     else:
         seed(arm, plan, interactive)
         print("Verified Key Vault secret metadata.")
+
+
+def grant_reader(arm, reader):
+    # Resolve the connection first: an existing connection does not need secret access.
+    plan = VaultPlan(arm, reader=reader)
+    if not plan.ready or not plan.secret_exists:
+        raise Error("Verify the private vault, endpoint, DNS link and secret before granting access.")
     if plan.reader:
         arm.cli("role", "assignment", "create", "--assignee-object-id", plan.reader, "--assignee-principal-type",
                 "User", "--role", SECRETS_USER, "--scope", plan.secret_id)

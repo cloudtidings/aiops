@@ -3,22 +3,18 @@
 
 import argparse
 import hashlib
-import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import uuid
 
+import azmon
+from azure_deployment import bootstrap
 
-SPEC = importlib.util.spec_from_file_location(
-    "bootstrap_fabric", Path(__file__).with_name("bootstrap-fabric.py")
-)
-bootstrap = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(bootstrap)
 azure = bootstrap.azure_json
 
-SKILL_HEADER = {"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli"}
 ACTIONS = {
     "Microsoft.Authorization/roleAssignments/write",
     "Microsoft.OperationalInsights/workspaces/query/read",
@@ -68,30 +64,8 @@ def find_role(lookup, group_scope, definition):
     return verify_role(roles[0], definition) if roles else None
 
 
-def configure(args, client):
-    account = azure("account", "show", "--subscription", args.subscription)
-    current_account = azure("account", "show")
-    if account["tenantId"].lower() != current_account["tenantId"].lower():
-        raise bootstrap.FabricError("Select the source subscription's tenant in Azure CLI before continuing.")
-    subscription = str(uuid.UUID(account["id"]))
-    source = azure(
-        "monitor", "log-analytics", "workspace", "show",
-        "--subscription", subscription, "--resource-group", args.resource_group,
-        "--workspace-name", args.log_analytics_workspace,
-    )
-    source_id = source["id"]
-    group_scope = f"/subscriptions/{subscription}/resourceGroups/{source['resourceGroup']}"
-    expected_prefix = group_scope + "/providers/Microsoft.OperationalInsights/workspaces/"
-    if (not source_id.lower().startswith(expected_prefix.lower())
-            or "/" in source_id[len(expected_prefix):]
-            or not source_id[len(expected_prefix):]):
-        raise bootstrap.FabricError("The returned Log Analytics workspace has an unexpected resource ID.")
-    fabric_path = f"/workspaces/{args.fabric_workspace_id}"
-    _, _, workspace = client.request("GET", fabric_path)
+def deployment_principal(args, client, fabric_path):
     fabric_roles = client.list_all(fabric_path + "/roleAssignments")
-    definition = role_definition(group_scope)
-    role_id = find_role(azure, group_scope, definition)
-
     if args.app_id:
         app = azure("ad", "app", "show", "--id", args.app_id)
         if app.get("appId", "").lower() != args.app_id.lower() or app.get("signInAudience") != "AzureADMyOrg":
@@ -102,16 +76,7 @@ def configure(args, client):
             raise bootstrap.FabricError("An app with this name exists. Specify its client ID with --app-id to reuse it.")
         app = None
 
-    print(json.dumps({
-        "fabricWorkspace": workspace["displayName"],
-        "logAnalyticsWorkspace": source_id,
-        "fabricRole": "Contributor",
-        "azureRoleActions": sorted(ACTIONS),
-        "roleDefinitionAssignableScope": group_scope,
-        "roleAssignmentScope": source_id,
-        "application": app["appId"] if app else f"new: {args.name}",
-        "apply": args.apply,
-    }, indent=2), flush=True)
+    print("Fabric Contributor for application:", app["appId"] if app else f"new: {args.name}", flush=True)
     if not args.apply:
         return
 
@@ -140,6 +105,70 @@ def configure(args, client):
                 or granted.get("role") != "Contributor"):
             raise bootstrap.FabricError("Fabric did not confirm the requested role; inspect the workspace before retrying.")
         print("Fabric Contributor granted.", flush=True)
+    return principal_id
+
+
+def workspace_principal(args, client, fabric_path, workspace):
+    principal_id = azmon.workspace_principal(workspace, args.fabric_workspace_id)
+    if not principal_id:
+        if not any(w["id"].lower() == args.fabric_workspace_id.lower()
+                   for w in client.list_all("/workspaces?roles=Admin")):
+            raise bootstrap.FabricError("Fabric workspace Admin is required to provision the workspace identity.")
+        print("Provision the missing Fabric workspace identity.", flush=True)
+        if not args.apply:
+            return
+        # Wait for any long-running operation and verify the identity on the pinned workspace.
+        created = client.mutate("POST", fabric_path + "/provisionIdentity", None)
+        _, _, workspace = client.request("GET", fabric_path)
+        principal_id = azmon.workspace_principal(workspace, args.fabric_workspace_id)
+        if not principal_id or (created and created.get("servicePrincipalId", "").lower() != principal_id):
+            raise bootstrap.FabricError("Fabric did not confirm the provisioned workspace identity. Check it and retry.")
+    print(f"Workspace identity application ID: {workspace['workspaceIdentity']['applicationId']}; "
+          f"service principal object ID: {principal_id}", flush=True)
+    return principal_id
+
+
+def configure(args, client):
+    account = azure("account", "show", "--subscription", args.subscription)
+    current_account = azure("account", "show")
+    if account["tenantId"].lower() != current_account["tenantId"].lower():
+        raise bootstrap.FabricError("Select the source subscription's tenant in Azure CLI before continuing.")
+    workspace_auth = args.auth_mode == azmon.WORKSPACE
+    if workspace_auth:
+        azmon.verify_user(current_account["user"])
+        if args.app_id:
+            raise bootstrap.FabricError("--app-id is only valid for ServicePrincipal.")
+        if os.environ.get("AZURE_TENANT_ID", account["tenantId"]).lower() != account["tenantId"].lower():
+            raise bootstrap.FabricError("WorkspaceIdentity requires the configured tenant for both workspaces.")
+    subscription = str(uuid.UUID(account["id"]))
+    source = azure(
+        "monitor", "log-analytics", "workspace", "show",
+        "--subscription", subscription, "--resource-group", args.resource_group,
+        "--workspace-name", args.log_analytics_workspace,
+    )
+    source_id = source["id"]
+    group_scope = f"/subscriptions/{subscription}/resourceGroups/{args.resource_group}"
+    expected = group_scope + "/providers/Microsoft.OperationalInsights/workspaces/" + args.log_analytics_workspace
+    if source_id.lower() != expected.lower():
+        raise bootstrap.FabricError("The returned Log Analytics workspace has an unexpected resource ID.")
+    fabric_path = f"/workspaces/{args.fabric_workspace_id}"
+    _, _, workspace = client.request("GET", fabric_path)
+    definition = role_definition(group_scope)
+    role_id = find_role(azure, group_scope, definition)
+    print(json.dumps({
+        "fabricWorkspace": workspace["displayName"],
+        "authentication": args.auth_mode,
+        "azureRoleActions": sorted(ACTIONS),
+        "roleDefinitionAssignableScope": group_scope,
+        "roleAssignmentScope": source_id,
+        "apply": args.apply,
+    }, indent=2), flush=True)
+    if workspace_auth:
+        principal_id = workspace_principal(args, client, fabric_path, workspace)
+    else:
+        principal_id = deployment_principal(args, client, fabric_path)
+    if not args.apply:
+        return
 
     if not role_id:
         role_id = verify_role(create_role(definition), definition)
@@ -153,14 +182,23 @@ def configure(args, client):
                 or not granted.get("roleDefinitionId", "").lower().endswith(
                     "/" + role_id.rsplit("/", 1)[-1].lower())):
             raise bootstrap.FabricError("Azure did not confirm the requested role; inspect the workspace before retrying.")
-        print("Log Analytics connection-creation role granted.", flush=True)
+        for attempt in range(4):
+            if bootstrap.has_assignment(azure, principal_id, source_id, role_id):
+                break
+            if attempt < 3:
+                client.sleep(5)
+        else:
+            raise bootstrap.FabricError("Log Analytics role not confirmed. Check RBAC propagation before retrying.")
+        print("Log Analytics connection-creation role granted and verified.", flush=True)
     else:
         print("Existing Log Analytics role retained.", flush=True)
-    print("No credentials were created; provision authentication separately.", flush=True)
+    if not workspace_auth:
+        print("No credentials were created; provision authentication separately.", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    azmon.add_auth_mode(parser)
     parser.add_argument("--subscription", required=True, help="Azure subscription ID or name.")
     parser.add_argument("--resource-group", required=True)
     parser.add_argument("--log-analytics-workspace", required=True)
@@ -170,8 +208,8 @@ def main():
     parser.add_argument("--apply", action="store_true", help="Create the identity and grant the displayed permissions.")
     args = parser.parse_args()
     try:
-        configure(args, bootstrap.FabricClient(request_headers=SKILL_HEADER))
-    except (bootstrap.FabricError, KeyError, ValueError) as exc:
+        configure(args, bootstrap.FabricClient(request_headers=azmon.SKILL_HEADER))
+    except (bootstrap.FabricError, KeyError, TypeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return 0

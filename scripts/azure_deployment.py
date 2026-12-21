@@ -34,15 +34,16 @@ def account(profile=None):
     return selected["user"]
 
 
-def reader_id():
+def reader_identity():
     profile = os.environ["KEY_VAULT_READER_PROFILE"]
-    if not profile or account(profile).get("type") != "user":
+    user = account(profile) if profile else None
+    if not user or user.get("type") != "user":
         raise Error("KEY_VAULT_READER_PROFILE must be signed in as a user in the selected tenant.")
     value = bootstrap.azure_json("ad", "signed-in-user", "show", "--query", "id", profile=profile)
-    return str(uuid.UUID(str(value)))
+    return user, str(uuid.UUID(str(value)))
 
 
-def fabric_client(profile=None):
+def fabric_client(profile=None, *, azmon=False):
     def token(resource):
         return bootstrap.azure_cli_token(resource, profile=profile,
                                          subscription=None if profile else os.environ["AZURE_SUBSCRIPTION_ID"])
@@ -50,7 +51,7 @@ def fabric_client(profile=None):
     return bootstrap.FabricClient(
         token_provider=lambda: token("https://api.fabric.microsoft.com"),
         kusto_token_provider=lambda: token("https://kusto.kusto.windows.net"),
-        request_headers={"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli" if profile else "eventhouse-cli"},
+        request_headers={"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli" if azmon or profile else "eventhouse-cli"},
     )
 
 
