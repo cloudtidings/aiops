@@ -56,6 +56,11 @@ The script registers and waits for **all six** providers:
 It verifies registration before creating resources. Additional providers are
 registered for enabled AKS/Event Hubs stages.
 
+Before deploying Bicep, `--apply` checks `RESOURCE_GROUP` and
+`DEMO_RESOURCE_GROUP` in the selected subscription. It creates only missing
+groups in `LOCATION` and reuses existing groups without updating them. A failed
+or inconclusive lookup stops the deployment. `--plan` makes no Azure calls.
+
 The monitoring resource group contains Grafana, the collector managed identity,
 Container Apps environment, collector, and platform Log Analytics workspace.
 The **synthetic job and optional AKS cluster** use `DEMO_RESOURCE_GROUP`; AKS
@@ -174,8 +179,10 @@ end-to-end acceptance have not been executed for this repository.
 - An Azure subscription and a region supporting the selected Fabric and Managed
   Grafana services. The examples use `westeurope`; confirm availability and data
   residency for your tenant.
-- Permission to create both resource groups and deploy resources in them when
-  using the main script. Grafana, AKS and Event Hubs role assignments require
+- Permission to check both resource groups and deploy resources in them. If
+  either group is missing, the main script also requires
+  `Microsoft.Resources/subscriptions/resourceGroups/write` at subscription scope.
+  Grafana, AKS and Event Hubs role assignments require
   `Microsoft.Authorization/roleAssignments/write` at their respective scopes;
   Contributor alone is insufficient. The Azure Monitor identity stage also
   needs permission to manage the custom role definition at the source group

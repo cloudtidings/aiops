@@ -86,6 +86,13 @@ if kind == "az":
         print(os.environ["AZURE_TENANT_ID"])
     elif args[:2] == ["provider", "show"]:
         print("Registering" if os.environ.get("FAIL_PROVIDER") else "Registered")
+    elif args[:2] == ["group", "exists"]:
+        name = args[args.index("--name") + 1]
+        result = json.loads(os.environ.get("FAKE_GROUP_EXISTS", "{}")).get(name, "false")
+        if result == "error":
+            print("false")
+            sys.exit(7)
+        print(result)
     elif args[:3] == ["deployment", "group", "show"]:
         key = args[args.index("--query")+1].split(".")[-2]
         if key == os.environ.get("FAIL_OUTPUT"):
@@ -243,6 +250,33 @@ class SetupTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not Registered", result.stderr)
         self.assertFalse(any(cmd[:3] == ["az", "group", "create"] for cmd in commands))
+
+    def test_only_missing_groups_are_created_before_bicep(self):
+        groups = ("rg-platform", "rg-workloads")
+        for existing in ((), ("rg-platform",), ("rg-workloads",), groups):
+            with self.subTest(existing=existing):
+                result, commands = self.run_setup(
+                    RESOURCE_GROUP=groups[0], DEMO_RESOURCE_GROUP=groups[1], LOCATION="westus2",
+                    FAKE_GROUP_EXISTS=json.dumps(dict.fromkeys(existing, "true")),
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                first_deploy = next(i for i, cmd in enumerate(commands)
+                                    if cmd[:4] == ["az", "deployment", "group", "create"])
+                creates = [cmd for cmd in commands if cmd[:3] == ["az", "group", "create"]]
+                self.assertCountEqual([cmd[cmd.index("--name") + 1] for cmd in creates],
+                                      [name for name in groups if name not in existing])
+                for cmd in creates:
+                    self.assertEqual(cmd[cmd.index("--location") + 1], "westus2")
+                    self.assertLess(commands.index(cmd), first_deploy)
+
+    def test_failed_or_invalid_group_lookup_stops_before_creation(self):
+        for response in ("error", "", "unknown"):
+            with self.subTest(response=response):
+                result, commands = self.run_setup(FAKE_GROUP_EXISTS=json.dumps({"monitoring": response}))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("monitoring", result.stderr)
+                self.assertFalse(any(cmd[:3] == ["az", "group", "create"] for cmd in commands))
+                self.assertFalse(any(cmd[:3] == ["az", "deployment", "group"] for cmd in commands))
 
     def test_grant_failure_stops_before_collector_runtime(self):
         result, commands = self.run_setup(FAIL_GRANT="true")

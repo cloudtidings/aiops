@@ -82,7 +82,7 @@ case "${1:---plan}" in
   --plan)
     printf 'Target: %s / %s / %s\n' "$AZURE_SUBSCRIPTION_ID" "$RESOURCE_GROUP" "$LOCATION"
     printf 'Demo job and AKS resource group: %s\n' "$DEMO_RESOURCE_GROUP"
-    printf 'Baseline: register providers -> Azure foundation -> Fabric bootstrap -> verified ingestor grant -> collector -> separate demo job\n'
+    printf 'Baseline: register providers -> create missing resource groups -> Azure foundation -> Fabric bootstrap -> verified ingestor grant -> collector -> separate demo job\n'
     for flag in DEPLOY_GRAFANA DEPLOY_FABRIC_DASHBOARDS RUN_DEMO UPDATE_SCHEMA ENABLE_AZMON_IDENTITY \
       ENABLE_AZMON_CONNECTION ENABLE_AZMON_CATALOG ENABLE_AKS ENABLE_RUM ENABLE_EVENT_HUBS \
       ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_AGENT ENABLE_DATA_AGENT ENABLE_OPS_AGENT ENABLE_SRE_GRANTS; do
@@ -198,8 +198,18 @@ done
 
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
-az group create --name "$RESOURCE_GROUP" --location "$LOCATION" --output none
-az group create --name "$DEMO_RESOURCE_GROUP" --location "$LOCATION" --output none
+for group in "$RESOURCE_GROUP" "$DEMO_RESOURCE_GROUP"; do
+  group_exists="$(az group exists --name "$group" --subscription "$AZURE_SUBSCRIPTION_ID" -o tsv)" \
+    || fail "Failed to check whether resource group $group exists."
+  case "${group_exists,,}" in
+    true) printf 'Reusing resource group %s.\n' "$group" ;;
+    false)
+      printf 'Creating resource group %s in %s...\n' "$group" "$LOCATION"
+      az group create --name "$group" --subscription "$AZURE_SUBSCRIPTION_ID" --location "$LOCATION" --output none ;;
+    *) fail "Unexpected response checking resource group $group. Expected true or false." ;;
+  esac
+done
+
 parameters=("location=$LOCATION" "deployFabricCapacity=false" "deployManagedGrafana=$DEPLOY_GRAFANA" \
   "deployDemoJob=false" \
   "grafanaAdminPrincipalId=${GRAFANA_ADMIN_PRINCIPAL_ID:-}" \
