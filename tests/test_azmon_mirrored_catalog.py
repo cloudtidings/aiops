@@ -157,6 +157,60 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("existing mirrored catalog verified", self.deploy(args, client))
         self.assertEqual(len(client.creates), 1)
 
+    def test_aiops_all_tables_uses_configured_workspace_and_reuses_root_binding(self):
+        args, client = self.aiops()
+        args.workspace_name, args.all_tables = "WKS-Observability", True
+        client.workspace["displayName"] = args.workspace_name
+        client.discovery = [{"name": "OtherTable"}]
+        output = self.deploy(args, client)
+        self.assertIn("root (all current and future tables)", output)
+        properties = json.loads(base64.b64decode(client.creates[0]["definition"]["parts"][0]["payload"]))["properties"]
+        self.assertEqual(properties["source"]["typeProperties"], {"connectionId": CONNECTION, "scope": []})
+        self.assertNotIn("mountedTables", properties)
+        client.discovery.append({"name": "FutureTable"})
+        self.assertIn("existing mirrored catalog verified", self.deploy(args, client))
+        self.assertEqual(len(client.creates), 1)
+        client.definitions[ITEM] = catalog.catalog_definition(CONNECTION, [], [])
+        with self.assertRaises(catalog.bootstrap.FabricError):
+            self.deploy(args, client)
+        self.assertEqual(len(client.creates), 1)
+
+    def test_aiops_all_tables_rejects_wrong_workspace_name_id_and_capacity(self):
+        args, client = self.aiops()
+        args.workspace_name, args.all_tables = "WKS-Observability", True
+        client.workspace["displayName"] = args.workspace_name
+        for key, wrong in (("displayName", "Other Workspace"), ("id", ITEM), ("capacityId", ITEM)):
+            with self.subTest(key=key), patch.dict(client.workspace, {key: wrong}), \
+                    self.assertRaises(catalog.bootstrap.FabricError):
+                self.deploy(args, client)
+        self.assertFalse(client.creates)
+        self.assertTrue(all(path == f"/workspaces/{WORKSPACE}" for _, path in client.requests))
+
+    def test_aiops_all_tables_cli_previews_without_restricted_discovery(self):
+        _, client = self.aiops()
+        client.workspace["displayName"] = "WKS-Observability"
+        client.discovery = [{"name": "OtherTable"}]
+        argv = ["catalog", "--aiops", "--all-tables", "--workspace-name", "WKS-Observability",
+                "--workspace-id", WORKSPACE, "--capacity-id", CAPACITY, "--tenant-id", WORKSPACE,
+                "--app-id", ITEM, "--connection-id", CONNECTION, "--source-workspace-id", SOURCE,
+                "--name", "mirror"]
+        with patch.object(sys, "argv", argv), patch.dict(os.environ, {}, clear=True), \
+                patch.object(catalog, "verify_identity"), \
+                patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
+                patch.object(catalog, "discover_aiops", side_effect=AssertionError("restricted discovery")), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(catalog.main(), 0)
+        self.assertIn("OtherTable", output.getvalue())
+        self.assertIn("root (all current and future tables)", output.getvalue())
+        self.assertIn("Preview complete", output.getvalue())
+        self.assertFalse(client.creates)
+        for extra in (["--scope", "selected"], ["--workspace-name", " "]):
+            with self.subTest(extra=extra), patch.object(sys, "argv", argv + extra), \
+                    patch.object(catalog, "verify_identity") as auth, \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                catalog.main()
+            auth.assert_not_called()
+
     def test_aiops_missing_ambiguous_or_invalid_discovery_never_creates(self):
         args, client = self.aiops()
         rows = client.discovery

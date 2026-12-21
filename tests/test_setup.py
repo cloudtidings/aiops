@@ -245,6 +245,8 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         catalog = next(cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("create-azmon-mirrored-catalog.py"))
         self.assertIn("--aiops", catalog)
+        self.assertIn("--all-tables", catalog)
+        self.assertEqual(catalog[catalog.index("--workspace-name") + 1], "WKS-Observability")
         self.assertEqual(catalog[catalog.index("--name") + 1], "catalog")
         sre = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("setup-sre-agent.py")]
         self.assertEqual([cmd[cmd.index("--stage") + 1] for cmd in sre],
