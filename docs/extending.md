@@ -30,9 +30,10 @@ producer after proving the complete ingestion and query path in your tenant.
 For the optional combined source profile, follow [Eventhouse monitoring and
 Fabric Activator](aiops-monitoring.md). It adds Mirror Azure Monitor
 `AppTraces`, `AppRequests` and `ContainerLogV2`, normalized evidence and
-request history, and a separate collector self-metrics path. The original
-OTEL-only live queries remain the default. The operational rules run in
-Fabric, not in the app's historical preview.
+request history, and a separate collector self-metrics path. Standalone builds
+default to OTEL-only. [Main setup](deployment.md#integration-stages) selects
+combined inputs when both the catalog and apps are enabled. The operational
+rules run in Fabric, not in the app's historical preview.
 
 The standalone [`rti-aiops`](../apps/rti-aiops/) app uses the existing ingestion
 path rather than introducing a second producer or query identity:

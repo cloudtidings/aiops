@@ -113,8 +113,8 @@ export function Overview() {
         {error && <p role="status">Refresh failed. Showing the last available data.</p>}
         <p>Loaded {bundle.totals.spans.toLocaleString()} spans, {bundle.totals.logs.toLocaleString()} logs and {bundle.totals.metricPoints.toLocaleString()} metric points.</p>
         {panels && <p className="muted small">
-          {panels.mirror ? 'Matching requests count once, with OpenTelemetry preferred.' : 'OpenTelemetry only. The Azure Monitor mirror was not queried.'}
-          {' '}Totals include all returned server requests. Tables show up to two samples per input, with request summaries by service at the latest request time.
+          {panels.mirror ? 'Each panel counts its own requests. Monitor history counts matches once, preferring OpenTelemetry.' : 'OpenTelemetry only. The Azure Monitor mirror was not queried.'}
+          {' '}Request totals cover the full window. Tables show up to two samples per input and group requests by service at the latest request time.
         </p>}
         <p className="muted small">Monitors use request history. Logs and metrics provide supporting evidence. Empty inputs and query failures are not healthy signals.</p>
         <p className="muted small">Profiles come from OnCallRoster. Team and schedule templates require configuration. Page timelines and actions remain simulations; only published Fabric alerts execute externally.</p>

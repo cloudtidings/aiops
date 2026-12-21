@@ -105,9 +105,15 @@ function summarizeServices(spans, logs) {
   return byService;
 }
 
-// Use every returned server span, including requests without a trace ID or a root span.
-function requestInputs(services, combined) {
+function requestInputs(services, combined, summaries) {
   const inputs = combined ? { OTELTraces: [], AppRequests: [] } : { OTELTraces: [] };
+  if (summaries) {
+    for (const { source, t, service, requests, errors, p95 } of summaries) {
+      inputs[source].push({ t: iso(Date.parse(t)), service, requests, errors, p95: round(p95) });
+    }
+    return inputs;
+  }
+  // Below the detail limit every server span is present, even without trace or root IDs.
   for (const [source, rows] of Object.entries(inputs)) {
     for (const { name, spans } of services.values()) {
       const requests = combined ? spans.filter((span) => span.source === source) : spans;
@@ -286,7 +292,7 @@ export function buildHistory(rows, { bucketMinutes, from }) {
   return { bucketMinutes, from, to: points.at(-1)?.t ?? from, points };
 }
 
-export function buildBundle({ spans: spanRows, logs: logRows, metrics: metricRows = [], history, windowMinutes, generatedAt, source = 'live', limits = {}, combined = false }) {
+export function buildBundle({ spans: spanRows, logs: logRows, metrics: metricRows = [], requestSummaries, history, windowMinutes, generatedAt, source = 'live', limits = {}, combined = false }) {
   const cap = { ...DEFAULT_LIMITS, ...limits };
   const spans = spanRows.map(normalizeSpan);
   const allLogs = logRows.map(normalizeLog).sort((a, b) => b.tsMs - a.tsMs);
@@ -305,7 +311,7 @@ export function buildBundle({ spans: spanRows, logs: logRows, metrics: metricRow
   const observedMinutes = Number.isFinite(first) ? Math.min(windowMinutes, Math.max((last - first) / 60_000, 1)) : windowMinutes;
 
   const grouped = summarizeServices(spans, allLogs);
-  const inputs = requestInputs(grouped, combined);
+  const inputs = requestInputs(grouped, combined, requestSummaries);
   const edges = buildEdges(spans);
   const services = [...grouped.values()].map((item) => {
     const own = combined || item.spans.length ? item.spans : item.all;
@@ -391,7 +397,7 @@ export function buildBundle({ spans: spanRows, logs: logRows, metrics: metricRow
     schemaVersion: 1,
     source,
     ...(combined ? { observations: {
-      requests: servicePoints.length ? 'observed' : 'no-data',
+      requests: Object.values(inputs).some((rows) => rows.length) ? 'observed' : 'no-data',
       logs: allLogs.length ? 'observed' : 'no-data',
       metrics: metricRows.length ? 'observed' : 'no-data',
       history: history?.points.length ? 'observed' : 'no-data',

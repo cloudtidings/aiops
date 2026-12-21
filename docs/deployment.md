@@ -82,24 +82,24 @@ All stage switches default to `true`, **including AKS provisioning, demo job
 execution and schema updates**. Configure the required inputs or explicitly
 disable unwanted stages before `--apply`. Disable RUM if you disable AKS.
 
-For a new workspace, use the baseline settings above first. Before registering
-providers on subsequent runs, `--apply` performs read-only checks against the
-named workspace, Eventhouse and database for the enabled stages. If you set
-`WORKSPACE_ID`, it must match `WORKSPACE_NAME`. The checks do not grant access:
+For a new workspace, use the baseline settings above first. If you set
+`WORKSPACE_ID`, it must match `WORKSPACE_NAME`. Setup checks these prerequisites
+in the selected Eventhouse and KQL database without granting access:
 
-- **Apps:** have a database administrator apply [oncall.kql](../fabric/oncall.kql)
+- **Apps:** before provider registration, setup checks the on-call schema.
+  Have a database administrator apply [oncall.kql](../fabric/oncall.kql)
   and review [user permissions](mock-apps.md#rti-aiops-real-user-roster).
   Set `ONCALL_ACCESS_CONFIRMED=true` only after confirming database read and
   `OnCallRoster` Table Ingestor access for app users. Setup checks all four
   table schemas without retrieving roster rows. It cannot test another user's
   permissions.
-- **Monitoring, Data Agent, Operations Agent or SRE grants:** prepare the
-  queryable external Delta tables `AppRequests`, `AppTraces` and `ContainerLogV2`
-  in the selected database. Catalog creation alone does not register them.
-  See the [registration and access checks](aiops-monitoring.md#2-prepare-the-database-and-mirror-azure-monitor-shortcuts).
-  Setup checks required columns and read access as the deploying identity;
-  empty tables pass. This does **not** narrow the catalog scope or verify
-  ingestion, freshness or access for other identities.
+- **Combined RTI AIOps, monitoring, Data Agent, Operations Agent or SRE grants:**
+  the monitoring functions require `AppRequests`, `AppTraces` and `ContainerLogV2`.
+  With `ENABLE_AZMON_CATALOG=true`, setup checks their columns and readability
+  **after** [registering all mirrored tables](#use-the-existing-eventhouse).
+  Otherwise, prepare the [external tables](aiops-monitoring.md#2-prepare-the-database-and-mirror-azure-monitor-shortcuts)
+  in advance; the check runs before provider registration. Empty tables pass.
+  This checks the deploying identity, not freshness or access for other readers.
 
 | Variable | Behavior and additional requirements |
 | --- | --- |
@@ -111,10 +111,10 @@ named workspace, Eventhouse and database for the enabled stages. If you set
 | `PROVISION_AKS` | Defaults to `true` when AKS is enabled. Set `false` to reuse `AKS_CLUSTER` in the demo group with an existing `AKS_HELM_VALUES` file and an already configured collector federated credential. |
 | `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
 | `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. `FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID` must be the object ID of the existing workspace identity, verified at bootstrap. It does **not** implement Eventstream/Kafka ingestion or projections. |
-| `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Deploys both apps, configures live access, then redeploys. See [the app guide](mock-apps.md). |
+| `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Deploys both apps, configures live access, then redeploys. With the catalog enabled, installs monitoring KQL before publishing RTI AIOps in `combined` mode, even when `ENABLE_MONITORING=false`. Otherwise explicitly selects `otel`. See [the app guide](mock-apps.md). |
 | `ENABLE_AZMON_IDENTITY` | Sets up grants for an existing `AZURE_DEPLOYMENT_APP_ID`. Requires `LOG_ANALYTICS_RESOURCE_GROUP` and `LOG_ANALYTICS_WORKSPACE`. No secret is created. |
 | `ENABLE_AZMON_CONNECTION` | Requires preauthenticated `FABRIC_SP_PROFILE` and `KEY_VAULT_READER_PROFILE`. The reader user is granted connection **Owner**. For creation, set `AZURE_KEY_VAULT_NAME`, `AZURE_KEY_VAULT_SECRET_NAME` and `AZMON_CONNECTION_NAME`. For reuse, set `AZMON_CONNECTION_ID` instead. |
-| `ENABLE_AZMON_CATALOG` | Mirrors **all current and future tables** at the root scope. Validates `WORKSPACE_NAME`, workspace ID, `FABRIC_CAPACITY_ID`, connection and source. Set `AZMON_CATALOG_NAME` and `FABRIC_SP_PROFILE`. When the connection stage is disabled, also supply `AZMON_CONNECTION_ID` and `LOG_ANALYTICS_WORKSPACE_ID` (customer GUID). |
+| `ENABLE_AZMON_CATALOG` | Mirrors **all current and future tables** at the root scope and registers the currently mirrored tables in the [existing Eventhouse](#use-the-existing-eventhouse) on each run. Set `AZMON_CATALOG_NAME` and `FABRIC_SP_PROFILE`. When the connection stage is disabled, also supply `AZMON_CONNECTION_ID` and `LOG_ANALYTICS_WORKSPACE_ID` (customer GUID). |
 | `ENABLE_MONITORING` | Installs monitoring KQL and reconciles **stopped** rules. Requires Node.js 24+ and approved `AIOPS_EMAIL` and `AIOPS_TEAMS` recipients. Delivery canary and enabling notifications remain separate approvals. |
 | `ENABLE_SRE_AGENT` | Provisions and verifies the Azure SRE Agent in the monitoring group. Requires `SRE_REVIEWED_SHA256` from the existing provisioner's plan and `SRE_APPROVED_REGION`; the SRE portal gates remain separate. |
 | `ENABLE_DATA_AGENT`, `ENABLE_OPS_AGENT` | Install prerequisite monitoring/SRE KQL and deploy the requested Fabric agents. Operations Agent stays stopped pending portal review. |
@@ -481,31 +481,19 @@ Connection creation alone does not create a mirrored item or enable an agent.
 #### Create the mirrored catalog
 
 The [mirrored catalog script](../scripts/create-azmon-mirrored-catalog.py) uses
-the signed-in deployment service principal and the existing Azure Monitor
-connection. It defaults to `fabric-rti-observability`, `azmon-frti-platform`, and
-the catalog name `azmon-frti-platform-mirrored-catalog`; command-line options and
-environment variables can override these values. `FABRIC_SP_PROFILE`, when set,
-selects the Azure CLI profile; otherwise the current profile is used.
+the deployment service principal in `FABRIC_SP_PROFILE` (otherwise the current
+Azure CLI profile) and an existing Azure Monitor connection. Enable the
+**Mirrored catalog item** tenant setting. Review the data exposure and capacity
+cost before enabling this stage.
 
-The script previews the discovered tables first. Its root scope includes **all
-current and future tables** in the source, not only the tables displayed in the
-preview. Review the access implications before applying. For unattended runs,
-sign in the deployment service principal separately using a secure credential
-mechanism, then use `--apply` after approving the scope:
-
-```bash
-python3 scripts/create-azmon-mirrored-catalog.py
-python3 scripts/create-azmon-mirrored-catalog.py --apply
-```
-
-The main setup script passes `--aiops --all-tables --workspace-name "$WORKSPACE_NAME"`
-with explicit target IDs. This retains workspace ID, capacity, connection, and
-source validation while mirroring the root scope without a `mountedTables`
-restriction. Existing restricted catalogs are rejected rather than silently
-expanded. For direct calls, `--aiops` without `--all-tables` still selects only
-`AppRequests`, `AppTraces`, and `ContainerLogV2`; its expected workspace name
-defaults to `AIops Workspace` unless overridden with `--workspace-name`.
-`--all-tables` cannot be combined with `--scope`.
+The main script passes `--aiops --all-tables --workspace-name "$WORKSPACE_NAME"`
+and explicit IDs. It validates the workspace name, ID, `FABRIC_CAPACITY_ID`,
+connection and Log Analytics customer ID. The selectable root (`scope: []`,
+no `mountedTables`) includes **all current and future tables**. An existing
+restricted catalog is rejected, not silently expanded. `--all-tables` cannot
+be combined with `--scope`. The separate `--aiops` profile without
+`--all-tables` selects only `AppRequests`, `AppTraces` and `ContainerLogV2`
+and defaults to `AIops Workspace` unless `--workspace-name` is supplied.
 
 For another Log Analytics workspace, supply its name, resource group, and
 subscription. The signed-in service principal must be able to read that
@@ -513,9 +501,9 @@ workspace and have a role on its existing Azure Monitor connection:
 
 ```bash
 python3 scripts/create-azmon-mirrored-catalog.py \
-  --log-analytics-workspace '$FABRIC_WORKSPACE_NAME' \
-  --resource-group '$RESOURCE_GROUP' \
-  --subscription '$AZURE_SUBSCRIPTION_ID'
+  --log-analytics-workspace "$LOG_ANALYTICS_WORKSPACE" \
+  --resource-group "$LOG_ANALYTICS_RESOURCE_GROUP" \
+  --subscription "$AZURE_SUBSCRIPTION_ID"
 ```
 
 The script resolves the workspace ID and finds its visible Service Principal
@@ -535,9 +523,62 @@ reports that nothing was created. If standard output is hidden in the terminal,
 add `--output-to-stderr` to send progress and results to standard error instead.
 This does not fix the terminal's standard-output configuration. Errors remain on
 standard error. The script reports errors instead of overwriting a different item.
-New data can take about 15 minutes to become queryable; historical data is not
-backfilled. The script does not create or enable an Operations Agent or grant
-connection access.
+Only new data is mirrored; historical data is not backfilled. The script does
+not create or enable an Operations Agent or grant connection access.
+
+#### Use the existing Eventhouse
+
+The mirror's automatic endpoint is **not** the database that receives OTLP
+telemetry. With `ENABLE_AZMON_CATALOG=true`, [setup.sh](../setup.sh) also
+passes `--eventhouse-target` pointing at the bootstrap output. The helper
+checks the writable KQL database, parent Eventhouse and query endpoint, then
+registers the mirror's OneLake paths as [external Delta tables](https://learn.microsoft.com/en-us/kusto/management/external-tables-delta-lake?view=microsoft-fabric)
+beside the managed `OTEL*` tables. Query them with `external_table('<name>')`.
+This is KQL registration, not creation of the OneLake shortcut objects shown
+in the [existing Eventhouse tutorial](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial#add-the-mirrored-data-to-an-existing-eventhouse).
+No Eventstream or second telemetry ingestion pipeline is required.
+
+The catalog service principal needs connection **User** or higher, workspace
+item creation and read access, OneLake read access to the mirror and
+[Database Admin for query acceleration](https://learn.microsoft.com/en-us/kusto/management/alter-query-acceleration-policy-command?view=microsoft-fabric).
+The helper checks the database role before applying changes. It does not
+grant it. The deployment user installing monitoring KQL needs schema rights
+and read access. Because the external tables use `;impersonate`, also verify
+database and OneLake read access as each app viewer, rule owner and agent.
+Do not give readers administrative rights.
+
+To preview or reconcile **only this stage** after bootstrap, set the IDs from
+`fabric.local.json` and `azmon-connection.local.json` in the calling shell
+(`workspaceId`, `connectionId`, `sourceWorkspaceId` respectively). Use the
+same deployment settings and service-principal profile as setup:
+
+```bash
+catalog_args=(
+  --aiops --all-tables --workspace-name "$WORKSPACE_NAME"
+  --workspace-id "$FABRIC_WORKSPACE_ID" --capacity-id "$FABRIC_CAPACITY_ID"
+  --app-id "$AZURE_DEPLOYMENT_APP_ID" --tenant-id "$AZURE_TENANT_ID"
+  --connection-id "$AZMON_CONNECTION_ID" --source-workspace-id "$LOG_ANALYTICS_WORKSPACE_ID"
+  --name "$AZMON_CATALOG_NAME" --eventhouse-target "${OUTPUT_DIR:-output}/fabric.local.json"
+)
+python3 scripts/create-azmon-mirrored-catalog.py "${catalog_args[@]}"
+# After reviewing the target, scope and acceleration costs:
+python3 scripts/create-azmon-mirrored-catalog.py "${catalog_args[@]}" --apply
+```
+
+Unlike `setup.sh --plan`, this preview reads live metadata. If the catalog
+does not yet exist, only its scope can be previewed. Omit `--eventhouse-target`
+and its argument to create just the catalog first, then preview the registrations
+once it has materialized.
+
+On apply, allow about 15 minutes for first-time mirroring. The helper waits
+for discovery, running table statuses and OneLake directories to agree before
+registering anything. It infers schemas from Delta logs, refuses conflicting
+names or unverifiable sources, enables acceleration and probes each table for
+at most one row. `no-data` means a successful empty read, not proof of ingestion.
+Changes are not transactional. Fix any failure and rerun rather than dropping
+tables. **Rerun this stage when new tables appear**: the catalog scope is
+automatic, but registrations in this database are reconciled per run.
+See [verification and business data](aiops-monitoring.md#combine-telemetry-with-business-data).
 
 Remove the role assignment, custom role definition if unused, Fabric workspace
 role, and app registration separately when no longer needed. Deleting the resource

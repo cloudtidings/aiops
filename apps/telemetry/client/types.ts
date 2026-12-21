@@ -66,7 +66,7 @@ export interface ServicePoint {
   p99: number;
 }
 
-/** One service's returned server requests for the detail window, timestamped at the latest request. */
+/** One service's server requests for the full window, timestamped at the latest request. */
 export type RequestInput = Pick<ServicePoint, 't' | 'service' | 'requests' | 'errors' | 'p95'>;
 
 export interface DependencyEdge {

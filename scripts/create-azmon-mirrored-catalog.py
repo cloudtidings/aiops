@@ -401,15 +401,30 @@ def mirror_paths(client, workspace_id, connection_id, catalog_id, apply=False):
         client.sleep(min(30, remaining))
 
 
+def parse_metadata(value, name):
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except ValueError as exc:
+        raise bootstrap.FabricError(f"Unreadable external table metadata for {name}.") from exc
+
+
 def metadata_object(value, name):
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError as exc:
-            raise bootstrap.FabricError(f"Unreadable external table metadata for {name}.") from exc
+    value = parse_metadata(value, name)
     if not isinstance(value, dict):
         raise bootstrap.FabricError(f"Cannot verify external table metadata for {name}.")
     return value
+
+
+def matches_delta_source(row, workspace, location):
+    name = row["TableName"]
+    props = metadata_object(row["Properties"], name) if row.get("Properties") is not None else {}
+    # Kusto can return a separate dynamic column. Never ignore conflicting source metadata.
+    bindings = [value for value in (row.get("ConnectionStrings"), props.get("StorageConnectionStrings"))
+                if value is not None]
+    https = location.replace(f"abfss://{workspace}@{ONELAKE}/", f"https://{ONELAKE}/{workspace}/", 1)
+    return bool(bindings) and all(parse_metadata(value, name) in ([location], [https]) for value in bindings)
 
 
 def registration_state(client, target, locations):
@@ -427,13 +442,13 @@ def registration_state(client, target, locations):
             occupied.add(name)
 
     existing = {}
-    for row in show(".show external tables | project TableName, TableType, Properties"):
+    for row in show(".show external tables | project TableName, TableType, Properties, "
+                    "ConnectionStrings=column_ifexists('ConnectionStrings', dynamic(null))"):
         name = row["TableName"]
         if name.casefold() not in names:
             continue
-        props = metadata_object(row.get("Properties"), name)
         if (name not in locations or name in existing or str(row.get("TableType")).lower() != "delta"
-                or props.get("StorageConnectionStrings") != [locations[name]]):
+                or not matches_delta_source(row, target["workspaceId"], locations[name])):
             raise bootstrap.FabricError(f"Cannot verify the exact mirrored Delta source for {name}. Refusing to change it.")
         existing[name] = {}
     missing = occupied - existing.keys()

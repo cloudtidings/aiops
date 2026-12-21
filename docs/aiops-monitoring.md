@@ -49,11 +49,15 @@ The collectors only need ingestion rights, not mirror access.
 
 ## 2. Prepare the database and Mirror Azure Monitor shortcuts
 
-The production profile below uses a restricted catalog. The
-[main setup script](deployment.md#integration-stages) instead mirrors **all
-current and future tables**. For that path, skip the restricted catalog
-selection in step 2, then complete steps 3 and 4 for the three inputs used by
-monitoring in your selected KQL database. These checks do not alter the mirror.
+**Main setup:** with `ENABLE_AZMON_CATALOG=true`, the
+[existing Eventhouse stage](deployment.md#use-the-existing-eventhouse) mirrors
+**all current and future tables** and registers every materialized table on
+each run. Do not create a second catalog or repeat the creation commands below.
+Verify acceleration, schema and data as described in steps 3 and 4 for the
+three inputs used by monitoring. These checks do not limit mirror scope.
+
+**Separate restricted production profile:** follow steps 1-4 below only when
+the approved scope is exactly three tables.
 
 1. Confirm the [base schema](../fabric/schema.kql) exists in the **AIops KQL
    database inside AIops Eventhouse**. Do not apply a bootstrap schema update
@@ -283,25 +287,57 @@ AKS demo. Map any additional scheduled jobs explicitly before adoption.
 Verify `AiopsLogs(15m)` and `AiopsRequests(15m)` in the target database.
 Both expose `Timestamp`, `Source`, `Service`, `TraceID`, `SpanID`; logs add
 `SeverityNumber`, `Body`, requests add `DurationMs`, `Failed`. Trace levels
-0-4 map to 5/9/13/17/21. `AiopsRequestSources` keeps one observation per
-source and trace/span pair. The app/agent request function prefers the OTEL
-server span over its AppRequests copy; siblings with distinct spans count
-separately. Missing IDs cannot prove duplication and remain separate. Check
-cross-source ID overlap, service mapping, sampling and clock skew. Rates
-describe observed rows, not extrapolated sampled traffic. Do not sum the
-two sources' alert counts as unique incidents.
+0-4 map to 5/9/13/17/21. Check both inputs in the **same database**:
 
-Set `VITE_AIOPS_SOURCES=combined` alongside the four public Entra/Kusto
-settings in the approved live build. For a local loopback API set the same
-variable on its Node process. Rebuild/restart and reconnect. Leave unset
-or use `otel` to keep the original OTEL path. Snapshot export is not a
-mirror export. The [shared queries](../apps/telemetry/query-bundle.mjs)
+```kusto
+AiopsFreshness(now())
+| where Service == '*'
+| project Source, LastSeen, State
+| order by Source asc
+```
+
+```kusto
+AiopsRequestSources(1h)
+| where not(Finite)
+| summarize Requests=count(), Latest=max(Timestamp) by Source, Service
+```
+
+The live **Azure Monitor mirror** and **OpenTelemetry Eventhouse** panels
+count requests independently over the full detail window. `AiopsRequestSources`
+keeps one observation per source and trace/span pair, even when the same
+request appears in both panels. Do not add the two totals. Combined trace
+detail and monitor history use `AiopsRequests`, which prefers the OTEL server
+span over its `AppRequests` copy. Siblings with distinct spans and requests
+without usable IDs remain separate. Check ID overlap, service mapping,
+sampling and clock skew. Rates describe observations, not extrapolated traffic.
+
+With both `ENABLE_APPS=true` and `ENABLE_AZMON_CATALOG=true`, setup installs
+the functions and configures RTI AIOps for `combined` inputs even if Activator
+deployment is disabled. With the catalog disabled, setup selects `otel`.
+For [standalone deployment](mock-apps.md#rti-aiops-real-user-roster), set
+`VITE_AIOPS_SOURCES=combined` alongside the public Entra/Kusto settings.
+For a local loopback API set the same variable on its Node process.
+Rebuild/restart and reconnect. Snapshot export is not a mirror export.
+The [shared queries](../apps/telemetry/query-bundle.mjs)
 load multi-day 5-minute request history, correlated request and log evidence,
 additional OTEL spans and workload metrics. Collector internals are not
 business metrics. Detail samples are capped; use KQL for full investigations.
 The bundle marks missing signals `no-data`; a failed or partial query rejects
 the refresh. A stale prior bundle or labeled snapshot is **not** a new
 successful observation.
+
+### Combine telemetry with business data
+
+The [Microsoft tutorial](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial#combine-telemetry-with-business-data)
+uses an illustrative business table. Setup does not create that table or
+assume a request ID is a business key. First confirm the business outcome
+and an authorized dataset queryable from this database. Inspect the actual
+schemas and dynamic properties, check freshness and overlapping UTC ranges,
+and verify that the proposed key has nonzero matches and the expected
+cardinality. Multiple requests per business record can inflate totals.
+Use `AiopsRequests` for deduplicated request counts, or
+`external_table('AppRequests')` when the confirmed key is in its original
+properties. A shared time window alone does not establish causation.
 
 ## 5. Validate thresholds and the independent fault path
 

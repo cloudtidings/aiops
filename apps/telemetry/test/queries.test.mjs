@@ -31,6 +31,8 @@ test('combined evidence and cached history preserve source, correlation and miss
     calls.push(csl);
     if (csl.startsWith('AiopsRequests(7d)')) return [{ t, service: 'shop', sources: ['AppRequests'],
       valid: 1, requests: 1, errors: 1, avgMs: 123, p50: 123, p95: 123, p99: 123 }];
+    if (csl.startsWith('AiopsRequestSources(60m)')) return [{ t, source: 'AppRequests', service: 'shop',
+      valid: 1, requests: 1, errors: 1, p95: 123 }];
     if (csl.includes('AiopsRequests(60m)')) return [{
       source: 'AppRequests', service: 'shop', name: 'request', traceId: 't', spanId: 's', parentId: 'outside',
       spanKind: 'SPAN_KIND_SERVER', status: 'STATUS_CODE_ERROR', startTime: t, durationMs: 123,
@@ -41,7 +43,7 @@ test('combined evidence and cached history preserve source, correlation and miss
   });
   const history = await queries.fetchHistory({ target: combined });
   const bundle = await queries.fetchBundle({ target: combined, history });
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
   assert.equal(bundle.history.points[0].p95, 123);
   assert.deepEqual(bundle.history.points[0].sources, ['AppRequests']);
   assert.equal(bundle.traces[0].source, 'AppRequests');
@@ -67,24 +69,61 @@ test('combined empty, incomplete and failed queries have distinct outcomes', asy
   await assert.rejects(failed.fetchBundle({ target: combined }), /Mirror unavailable/);
 });
 
-test('request inputs split a shared service by table before trace sampling without changing monitor buckets', async () => {
+test('both panels retain a shared request while combined service buckets count it once', async () => {
   const t = '2026-11-04T08:00:00.000Z';
   const later = '2026-11-04T08:00:05.000Z';
   const span = { source: 'OTELTraces', service: 'shop', startTime: t, traceId: 't', spanId: 'root',
     spanKind: 'SPAN_KIND_SERVER', status: 'STATUS_CODE_OK', durationMs: 50 };
-  const queries = createTelemetryQueries(async (csl) => csl.includes('AiopsRequests(60m)') ? [
-    span,
-    { ...span, spanId: 'child', parentId: 'root', spanKind: 'SPAN_KIND_CLIENT', durationMs: 3000 },
-    { ...span, source: 'AppRequests', spanId: 'other', parentId: 'root', durationMs: 150, status: 'STATUS_CODE_ERROR' },
-    { ...span, source: 'AppRequests', startTime: later, traceId: '', spanId: '', durationMs: 20 },
-  ] : []);
+  const queries = createTelemetryQueries(async (csl) => {
+    if (csl.startsWith('AiopsRequestSources(60m)')) {
+      assert.match(csl, /by source=Source, service=/);
+      return [
+        { t, source: 'OTELTraces', service: 'shop', requests: 1, valid: 1, errors: 0, p95: 50 },
+        { t: later, source: 'AppRequests', service: 'shop', requests: 3, valid: 3, errors: 1, p95: 150 },
+      ];
+    }
+    if (csl.includes('AiopsRequests(60m)')) return [
+      span, // The mirrored copy of t/root is absent from the deduplicated detail query.
+      { ...span, spanId: 'child', parentId: 'root', spanKind: 'SPAN_KIND_CLIENT', durationMs: 3000 },
+      { ...span, source: 'AppRequests', spanId: 'other', parentId: 'root', durationMs: 150, status: 'STATUS_CODE_ERROR' },
+      { ...span, source: 'AppRequests', startTime: later, traceId: '', spanId: '', durationMs: 20 },
+    ];
+    return [];
+  });
   const bundle = await queries.fetchBundle({ target: combined, limits: { traces: 0, errorTraces: 0, slowTraces: 0 } });
   assert.deepEqual(bundle.traces, []);
   assert.deepEqual(bundle.requestInputs, {
     OTELTraces: [{ t, service: 'shop', requests: 1, errors: 0, p95: 50 }],
-    AppRequests: [{ t: later, service: 'shop', requests: 2, errors: 1, p95: 150 }],
+    AppRequests: [{ t: later, service: 'shop', requests: 3, errors: 1, p95: 150 }],
   });
   assert.deepEqual(bundle.servicePoints.map(({ requests, errors }) => [requests, errors]), [[3, 1]]);
+});
+
+test('a full page of client spans cannot hide server requests from the live source panels', async () => {
+  const t = '2026-11-04T08:00:00.000Z';
+  const details = Array(80_000).fill({ source: 'OTELTraces', service: 'api', startTime: t,
+    spanKind: 'SPAN_KIND_CLIENT', status: 'STATUS_CODE_OK', durationMs: 1 });
+  const summary = { t, service: 'api', requests: 92_000, errors: 17, p95: 52 };
+  for (const profile of [combined, target]) {
+    const source = profile === combined ? 'AppRequests' : 'OTELTraces';
+    const queries = createTelemetryQueries(async (csl) => {
+      if (csl.includes('80000')) return details;
+      if (!csl.includes('AiopsRequestSources') && !csl.includes('OTELTraces')) return [];
+      assert.match(csl, profile === combined ? /AiopsRequestSources\(60m\)[\s\S]*where not\(Finite\)/ : /ago\(60m\).*SPAN_KIND_SERVER/);
+      assert.match(csl, /summarize/);
+      assert.doesNotMatch(csl, /\b(take|top)\b/);
+      return [{ ...summary, source, valid: summary.requests }];
+    });
+    const bundle = await queries.fetchBundle({ target: profile, history: { points: [] } });
+    assert.deepEqual(bundle.requestInputs[source], [summary]);
+    if (profile === combined) assert.equal(bundle.observations.requests, 'observed');
+    else assert.equal(bundle.requestInputs.AppRequests, undefined);
+  }
+  const invalid = createTelemetryQueries(async (csl) => {
+    if (csl.includes('80000')) return details;
+    return csl.includes('AiopsRequestSources') ? [{ ...summary, source: 'AppRequests', valid: 3 }] : [];
+  });
+  await assert.rejects(invalid.fetchBundle({ target: combined, history: { points: [] } }), /Incomplete.*request/);
 });
 
 test('cached history avoids the multi-day query on refresh', async () => {

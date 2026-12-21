@@ -124,6 +124,7 @@ does not create secrets, grant database access, or grant tenant-wide consent.
 | `VITE_KUSTO_CLUSTER_URI` | The trusted Fabric Eventhouse HTTPS query endpoint. |
 | `VITE_KUSTO_DATABASE` | The KQL database name. |
 | `VITE_TELEMETRY_MODE=live` | Enable automatic live updates; `snapshot` explicitly opts out. |
+| `VITE_AIOPS_SOURCES` | RTI AIOps: `otel` (standalone default) or `combined` for the Azure Monitor mirror and OpenTelemetry in one database. |
 
 Build and redeploy the selected apps after configuring them so their bundles include
 the public live settings. Open each app and select
@@ -205,7 +206,14 @@ only and can be reset from the app.
 The standalone [`rti-aiops`](../apps/rti-aiops/) app requires live Eventhouse
 sign-in and uses actual Entra users instead of RTI On-Call's fictional roster.
 The [extension guide](extending.md#existing-telemetry-inputs-for-rti-aiops)
-describes the existing OpenTelemetry inputs and their limits.
+describes the telemetry inputs and their limits.
+
+With [combined inputs](aiops-monitoring.md#4-install-kql-pin-the-inventory-then-opt-in-the-app),
+the live overview shows `AppRequests`, `AppTraces` and `ContainerLogV2` beside
+`OTELTraces`, `OTELLogs` and `OTELMetrics`. Each panel shows up to two samples
+per input, but request and failure totals cover all services in the window,
+not just sampled traces. A matching request appears in both panels and once in
+monitor history. A missing sample is different from a failed refresh.
 
 The standalone app also has an **AI chat** page. It is disabled: a Foundry
 model and a verified, read-only Operations Agent integration using each
@@ -255,6 +263,10 @@ a hosting URL between the apps' configurations.
    The public live inputs are also written to `.env.production.local`, because
    Rayfin regenerates `.env.local` during deployment builds. Keep the production
    file local and rerun configuration when changing the target.
+   Add `--aiops-sources combined` after installing the monitoring functions
+   and verifying each viewer's OneLake access. Use `--aiops-sources otel` to
+   switch back; omitting the option preserves the current setting. The main
+   setup script selects the mode explicitly based on `ENABLE_AZMON_CATALOG`.
 3. Build from `apps/rti-aiops/packages/frontend` with `npm run build`. For the
    first deployment, from `apps/rti-aiops`, dry-run and then create the item:
 

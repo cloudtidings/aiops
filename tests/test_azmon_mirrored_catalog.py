@@ -349,6 +349,35 @@ class CatalogTests(unittest.TestCase):
                 catalog.sync_eventhouse(client, TARGET, paths, apply=True)
         client.execute_schema_commands.assert_not_called()
 
+    def test_external_table_readback_checks_the_dynamic_connection_strings(self):
+        client = Mock()
+        path = f"{ITEM}/Tables/dbo/AppRequests"
+        location = f"abfss://{WORKSPACE}@onelake.dfs.fabric.microsoft.com/{path};impersonate"
+        https = f"https://onelake.dfs.fabric.microsoft.com/{WORKSPACE}/{path};impersonate"
+        other = location.replace(ITEM, SOURCE)
+        table = {"TableName": "AppRequests", "TableType": "Delta", "Properties": "{}"}
+        policy = {"TableName": "AppRequests", "QueryAccelerationPolicy": '{"IsEnabled":true}'}
+
+        def read(_client, uri, database, command, mgmt=False):
+            if command.startswith(".show databases entities"):
+                return [{"EntityName": "AppRequests", "EntityType": "ExternalTable"}]
+            if command.startswith(".show external tables details"):
+                return [policy]
+            if command.startswith(".show external tables"):
+                return [table]
+            return [{"Count": 1}]
+
+        with patch.object(catalog.bootstrap, "kusto_rows", side_effect=read), contextlib.redirect_stdout(io.StringIO()):
+            for value in ([location], json.dumps([https])):
+                with self.subTest(value=value), patch.dict(table, ConnectionStrings=value):
+                    catalog.sync_eventhouse(client, TARGET, {"AppRequests": path}, apply=True)
+            table["Properties"] = json.dumps({"StorageConnectionStrings": [location]})
+            for value in ([other], [location, other], [location.removesuffix(";impersonate")], "not-json"):
+                with self.subTest(value=value), patch.dict(table, ConnectionStrings=value), \
+                        self.assertRaisesRegex(catalog.bootstrap.FabricError, "AppRequests"):
+                    catalog.sync_eventhouse(client, TARGET, {"AppRequests": path}, apply=True)
+        client.execute_schema_commands.assert_not_called()
+
     def test_aiops_all_tables_cli_previews_without_restricted_discovery(self):
         _, client = self.aiops()
         client.workspace["displayName"] = "WKS-Observability"

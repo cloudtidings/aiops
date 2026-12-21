@@ -1,6 +1,7 @@
 import { buildBundle, buildHistory } from './bundle.mjs';
 
 const MAX_MINUTES = 360;
+const SPAN_LIMIT = 80_000;
 // On-call monitors are evaluated over days of coarse buckets, not the minute-level bundle window.
 const HISTORY_DAYS = 7;
 const HISTORY_BUCKET_MINUTES = 5;
@@ -18,15 +19,19 @@ export function clampMinutes(value, fallback = 60) {
   return Math.min(Math.max(parsed, 5), MAX_MINUTES);
 }
 
+function serverRequests(lookback, combinedView) {
+  return combinedView ? `${combinedView}(${lookback})
+| where not(Finite)
+| project StartTime=Timestamp, service=Service, durationMs=DurationMs, failed=Failed, Source` : `OTELTraces
+| where StartTime > ago(${lookback}) and SpanKind == 'SPAN_KIND_SERVER'
+| extend service=${ATTRS.service}, durationMs=datetime_diff('microsecond', EndTime, StartTime) / 1000.0, failed=SpanStatus == 'STATUS_CODE_ERROR', Source='OTELTraces'`;
+}
+
 /** Per-service server-span health in 5-minute buckets over several days, for the on-call monitors. */
 async function fetchHistory({ target, historyDays = HISTORY_DAYS, query }) {
   const days = Math.min(7, Math.max(1, Number.parseInt(historyDays, 10) || HISTORY_DAYS));
   const combined = target.sources === 'combined';
-  const requests = combined ? `AiopsRequests(${days}d)
-| where not(Finite)
-| project StartTime=Timestamp, service=Service, durationMs=DurationMs, failed=Failed, Source` : `OTELTraces
-| where StartTime > ago(${days}d) and SpanKind == 'SPAN_KIND_SERVER'
-| extend service=${ATTRS.service}, durationMs=datetime_diff('microsecond', EndTime, StartTime) / 1000.0, failed=SpanStatus == 'STATUS_CODE_ERROR'`;
+  const requests = serverRequests(`${days}d`, combined ? 'AiopsRequests' : null);
   const rows = await query(
     `${requests}
 | where isnotempty(service)
@@ -44,6 +49,23 @@ async function fetchHistory({ target, historyDays = HISTORY_DAYS, query }) {
     bucketMinutes: HISTORY_BUCKET_MINUTES,
     from: new Date(Date.now() - days * 86_400_000).toISOString(),
   });
+}
+
+async function fetchRequestSummaries(target, minutes, query) {
+  const combined = target.sources === 'combined';
+  const requests = serverRequests(`${minutes}m`, combined ? 'AiopsRequestSources' : null);
+  const rows = await query(`${requests}
+| summarize t=max(StartTime), requests=count(), errors=countif(failed), p95=percentile(durationMs, 95),
+    valid=countif(isnotnull(failed) and isfinite(durationMs) and durationMs >= 0)
+    by source=Source, service=coalesce(service, 'unknown')
+| order by t desc, service asc`, target);
+  if (rows.some((row) => (row.source !== 'OTELTraces' && !(combined && row.source === 'AppRequests'))
+    || !row.service || !Number.isFinite(Date.parse(row.t)) || !Number.isSafeInteger(row.requests) || row.requests <= 0
+    || row.valid !== row.requests || !Number.isSafeInteger(row.errors) || row.errors < 0 || row.errors > row.requests
+    || !Number.isFinite(row.p95) || row.p95 < 0)) {
+    throw new Error('Incomplete request summaries. Check Eventhouse columns and values.');
+  }
+  return rows;
 }
 
 /** `history` may be passed in (a value or a promise) so a polled server can reuse a cached copy. */
@@ -69,7 +91,7 @@ async function fetchBundle({ minutes = 60, target, source = 'live', limits, hist
     cluster=tostring(ResourceAttributes['k8s.cluster.name']), namespace=tostring(ResourceAttributes['k8s.namespace.name']),
     environment=tostring(ResourceAttributes['deployment.environment.name']),
     scenario=tostring(TraceAttributes['demo.scenario']), outcome=tostring(TraceAttributes['outcome'])
-| ${combined ? 'top 80000 by startTime desc' : 'take 80000'}`;
+| ${combined ? `top ${SPAN_LIMIT} by startTime desc` : `take ${SPAN_LIMIT}`}`;
   const logInput = combined ? `AiopsLogs(${window}m)
 | where not(Finite)
 | extend SeverityText=case(SeverityNumber >= 21, 'FATAL', SeverityNumber >= 17, 'ERROR', SeverityNumber >= 13, 'WARN',
@@ -88,11 +110,13 @@ async function fetchBundle({ minutes = 60, target, source = 'live', limits, hist
     by t=bin(Timestamp, 1m), name=MetricName, unit=MetricUnit, type=MetricType, service=${ATTRS.service},
     scenario=tostring(MetricAttributes['demo.scenario']), outcome=tostring(MetricAttributes['outcome'])
 | take 100000`;
-  const [spanRows, logRows, metricRows, historyValue] = await Promise.all([
+  const [spanRows, logRows, metricRows, historyValue, sourceSummaries] = await Promise.all([
     query(spans, target),
     query(logs, target),
     query(metrics, target),
     history ?? fetchHistory({ target, historyDays, query }),
+    // Combined detail prefers OTel for matching requests, but both panels need their own copy.
+    combined ? fetchRequestSummaries(target, window, query) : undefined,
   ]);
   if (combined && (spanRows.some((row) => !['OTELTraces', 'AppRequests'].includes(row.source) || !row.service || !row.startTime
     || !Number.isFinite(row.durationMs) || row.durationMs < 0 || (row.spanKind === 'SPAN_KIND_SERVER' && !row.status))
@@ -101,9 +125,13 @@ async function fetchBundle({ minutes = 60, target, source = 'live', limits, hist
     || metricRows.some((row) => !row.name || !row.t || !Number.isFinite(row.type === 'Sum' ? row.sumValue : row.avgValue)))) {
     throw new Error('Incomplete combined telemetry evidence. Check Eventhouse columns and values.');
   }
+  // OTel-only detail already has every request unless the span query hit its limit.
+  const requestSummaries = !combined && spanRows.length >= SPAN_LIMIT
+    ? await fetchRequestSummaries(target, window, query) : sourceSummaries;
   const generatedAt = new Date().toISOString();
   return buildBundle({
     spans: spanRows,
+    requestSummaries,
     logs: logRows,
     metrics: metricRows,
     history: historyValue,
