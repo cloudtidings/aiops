@@ -82,6 +82,14 @@ if kind == "az":
         print("Registering" if os.environ.get("FAIL_PROVIDER") else "Registered")
     elif args[:3] == ["deployment", "group", "show"]:
         key = args[args.index("--query")+1].split(".")[-2]
+        if key == os.environ.get("FAIL_OUTPUT"):
+            mode = os.environ.get("FAIL_OUTPUT_MODE", "error")
+            if mode == "error":
+                print("Unusable output from a failed lookup")
+                sys.exit(7)
+            if mode == "null":
+                print("null")
+            sys.exit(0)
         print({
             "collectorIdentityClientId": "00000000-0000-0000-0000-000000000001",
             "tenantId": os.environ["AZURE_TENANT_ID"],
@@ -110,9 +118,12 @@ if kind == "az":
         print("InstrumentationKey=public-test-value")
 elif kind == "python":
     if args and args[0].endswith("bootstrap-fabric.py"):
-        print(json.dumps({"workspaceId": "00000000-0000-0000-0000-000000000005",
-                          "queryServiceUri": "https://example.kusto.fabric.microsoft.com",
-                          "databaseName": "DB-Observability"}))
+        target = {"workspaceId": "00000000-0000-0000-0000-000000000005",
+                  "queryServiceUri": "https://example.kusto.fabric.microsoft.com",
+                  "databaseName": "DB-Observability"}
+        if os.environ.get("MISSING_BOOTSTRAP_OUTPUT"):
+            del target[os.environ["MISSING_BOOTSTRAP_OUTPUT"]]
+        print(json.dumps(target))
     elif args and args[0].endswith("grant-collector-ingestion.py"):
         if os.environ.get("FAIL_GRANT"):
             sys.exit(7)
@@ -195,6 +206,21 @@ class SetupTests(unittest.TestCase):
     def test_grant_failure_stops_before_collector_runtime(self):
         result, commands = self.run_setup(FAIL_GRANT="true")
         self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any("aiops-runtime" in cmd for cmd in commands))
+
+    def test_failed_or_missing_foundation_outputs_stop_before_fabric_bootstrap(self):
+        for mode in ("error", "empty", "null"):
+            with self.subTest(mode=mode):
+                result, commands = self.run_setup(FAIL_OUTPUT="collectorIdentityClientId", FAIL_OUTPUT_MODE=mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("collectorIdentityClientId", result.stderr)
+                self.assertFalse(any(len(cmd) > 1 and cmd[1].endswith("bootstrap-fabric.py") for cmd in commands))
+
+    def test_missing_fabric_output_stops_before_ingestion_grant_and_runtime(self):
+        result, commands = self.run_setup(MISSING_BOOTSTRAP_OUTPUT="queryServiceUri")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("queryServiceUri", result.stderr)
+        self.assertFalse(any(len(cmd) > 1 and cmd[1].endswith("grant-collector-ingestion.py") for cmd in commands))
         self.assertFalse(any("aiops-runtime" in cmd for cmd in commands))
 
     def test_optional_prerequisites_fail_before_cloud_calls(self):
