@@ -191,7 +191,7 @@ class PermissionTests(unittest.TestCase):
 
     def test_profiles_checked_separately_without_reading_the_connection_secret(self):
         self.permissions = [{"actions": ["*"]}]
-        options = dict(ENABLE_AZMON_CONNECTION="true", LOG_ANALYTICS_RESOURCE_GROUP="logs",
+        options = dict(ENABLE_AZMON_CONNECTION="true", AZMON_AUTH_MODE="ServicePrincipal", LOG_ANALYTICS_RESOURCE_GROUP="logs",
                        LOG_ANALYTICS_WORKSPACE="source", FABRIC_SP_PROFILE="sp", KEY_VAULT_READER_PROFILE="reader")
         code, text = self.run_check(**options)
         self.assertEqual(code, 0, text)
@@ -227,8 +227,7 @@ class PermissionTests(unittest.TestCase):
 
     def test_missing_workspace_identity_requires_user_admin_and_scoped_assignment_rights(self):
         options = dict(ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_IDENTITY="true",
-                       AZMON_AUTH_MODE="WorkspaceIdentity", LOG_ANALYTICS_RESOURCE_GROUP="logs",
-                       LOG_ANALYTICS_WORKSPACE="source")
+                       LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
         code, text = self.run_check(**options)
         self.assertEqual(code, 1)
         self.assertIn("signed-in Azure CLI user", text)

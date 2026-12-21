@@ -26,17 +26,22 @@ Setup asks for missing IDs and shows editable defaults for the administrator
 type, resource groups, region, workspace, Eventhouse and database. Press Enter
 to keep a value in brackets. Choose a component set:
 
-- **baseline** (default): choose Grafana, Fabric dashboards, Fabric Operations
-  Agent and an optional private vault. Setup creates the collector and demo job
-  without starting the job, updating the baseline schema or enabling other integrations.
-  **Operations Agent defaults to Yes** (`ENABLE_OPS_AGENT=true`). For a new
-  workspace, choose **No** until the [monitoring tables](#integration-stages)
-  are ready. Baseline does not set up Azure Monitor mirroring.
+- **baseline** (default): set up the Azure Monitor identity, connection and
+  mirrored catalog. Choose Grafana, Fabric dashboards and Fabric Operations
+  Agent. Setup creates the collector and demo job without starting the job,
+  updating the baseline schema or enabling other integrations.
+  **Operations Agent defaults to Yes** (`ENABLE_OPS_AGENT=true`). Choose **No**
+  if the source lacks the [required monitoring tables](#integration-stages).
 - **custom**: choose each stage. Disabling AKS also disables provisioning and RUM.
 - **current**: use the same stage switches as `--apply`, including their defaults.
 
-When an Azure Monitor stage is enabled, choose **1. Service Principal**
-(default) or **2. Fabric Workspace Identity** (same tenant, no secret).
+Both baseline and full setup mirror **all current and future tables** from the
+selected Log Analytics workspace and register them in the target Eventhouse.
+Review the data exposure and capacity cost before confirming. To skip
+mirroring, use **custom** and disable all three `ENABLE_AZMON_*` stages.
+
+For Azure Monitor, press Enter for **2. Fabric Workspace Identity** (default,
+same tenant, no secret) or select **1. Service Principal**.
 For the connection stage, enter an existing UUID or leave it blank to find a
 matching visible connection or create one. Setup asks only for a secret **name**
 during configuration, never a value. Monitoring recipient input is hidden.
@@ -64,15 +69,20 @@ export WORKSPACE_NAME='WKS-Observability'
 export EVENTHOUSE_NAME='EH-Observability'
 export KUSTO_DATABASE='DB-Observability'
 export GRAFANA_ADMIN_PRINCIPAL_ID='<Entra administrator object UUID>'
+export LOG_ANALYTICS_RESOURCE_GROUP='<source resource group>'
+export LOG_ANALYTICS_WORKSPACE='<source Log Analytics workspace name>'
+export AZMON_CONNECTION_NAME='<Fabric connection name>'
+export AZMON_CATALOG_NAME='<Fabric mirrored catalog name>'
 
 # Baseline only, without starting the synthetic job. Set RUN_DEMO=true to start it.
 export RUN_DEMO=false
 export DEPLOY_KEY_VAULT=false
-export ENABLE_AZMON_IDENTITY=false ENABLE_AZMON_CONNECTION=false ENABLE_AZMON_CATALOG=false
+export AZMON_AUTH_MODE=WorkspaceIdentity
+export ENABLE_AZMON_IDENTITY=true ENABLE_AZMON_CONNECTION=true ENABLE_AZMON_CATALOG=true
 export ENABLE_AKS=false ENABLE_RUM=false ENABLE_EVENT_HUBS=false ENABLE_APPS=false
 export ENABLE_MONITORING=false ENABLE_SRE_AGENT=false ENABLE_DATA_AGENT=false
 export ENABLE_SRE_GRANTS=false UPDATE_SCHEMA=false
-export ENABLE_OPS_AGENT=false  # First run only: no monitoring tables yet. Defaults to true.
+export ENABLE_OPS_AGENT=true  # Set false if the source lacks AppRequests, AppTraces or ContainerLogV2.
 
 az login --tenant "$AZURE_TENANT_ID"
 bash setup.sh --plan
@@ -92,11 +102,17 @@ The job and AKS Python containers default to `python:3.15.3-slim`. Set
 
 ### Sign in and check permissions
 
-**A user can run setup without a service principal (SP) profile.** The
-`AZURE_DEPLOYMENT_APP_ID` is still required for the workspace Contributor grant.
-`FABRIC_SP_PROFILE` is only required for the Azure Monitor connection or catalog
-in `ServicePrincipal` mode (the full `--apply` defaults). Neither **baseline**
-nor `WorkspaceIdentity` mirroring requires that profile.
+**No service principal (SP) login is needed by default.** With
+`WorkspaceIdentity`, a signed-in user runs setup and the Fabric workspace
+identity reads Log Analytics. `AZURE_DEPLOYMENT_APP_ID` is still required for
+the independent workspace Contributor grant; it identifies the app but does
+not authenticate it.
+
+Only the Azure Monitor connection and catalog stages in `ServicePrincipal`
+mode require `FABRIC_SP_PROFILE`. It points to the Azure CLI directory signed
+in as the deployment app, so setup can verify its tenant and client ID and
+call Fabric as that app. If `AZURE_CONFIG_DIR` already selects that SP,
+`export FABRIC_SP_PROFILE="$AZURE_CONFIG_DIR"` reuses it without a second login.
 
 To sign in as a specific deployment user, select a separate Azure CLI directory
 and use [device code sign-in](https://learn.microsoft.com/cli/azure/authenticate-azure-cli-interactively).
@@ -113,8 +129,9 @@ az account show --query '{user:user.name,type:user.type,tenant:tenantId}' -o tab
 
 Use this option **instead of** the deployment user login above. In Bash (Git Bash
 on Windows), replace the three placeholders and sign in to an isolated Azure
-CLI profile. `AZURE_CONFIG_DIR` selects the identity that runs `setup.sh`;
-setting `FABRIC_SP_PROFILE` alone only selects the SP for Azure Monitor mirroring.
+CLI profile. `AZURE_CONFIG_DIR` selects the identity that runs `setup.sh`.
+An SP deployment with mirroring must explicitly select `ServicePrincipal`;
+setting `FABRIC_SP_PROFILE` alone does not change the authentication mode.
 The SP needs the [deployment permissions](#prerequisites) for your selected stages.
 
 ```bash
@@ -122,6 +139,7 @@ export AZURE_TENANT_ID='<tenant UUID>'
 export AZURE_SUBSCRIPTION_ID='<subscription UUID>'
 export AZURE_DEPLOYMENT_APP_ID='<application client UUID>'
 
+export AZMON_AUTH_MODE=ServicePrincipal
 export KEY_VAULT_READER_PROFILE="${KEY_VAULT_READER_PROFILE:-${AZURE_CONFIG_DIR:-$HOME/.azure}}"
 export FABRIC_SP_PROFILE="$HOME/.azure-aiops-sp"
 export AZURE_CONFIG_DIR="$FABRIC_SP_PROFILE"
@@ -180,21 +198,22 @@ From the repository root, run:
 bash setup.sh --interactive
 ```
 
-Choose **baseline** or **custom**. If enabling Azure Monitor mirroring, select **Service
-Principal**. The connection stage still needs a signed-in user in
+Choose **baseline** or **custom**. Keep **Service Principal** for Azure
+Monitor mirroring. The connection stage still needs a signed-in user in
 `KEY_VAULT_READER_PROFILE`, and Rayfin apps require a separate user sign-in.
 
 For **non-interactive setup**, first set all the baseline variables above,
-skip the deployment user login and use the SP profile instead. After the
-monitoring tables are ready, use `export ENABLE_OPS_AGENT=true` to reverse
-the first-run opt-out. Run `bash setup.sh --plan`
+skip the deployment user login and use the SP profile and mode above. For a
+new connection also set the [vault and secret names](#create-the-azure-monitor-connection).
+Run `bash setup.sh --plan`
 and `bash setup.sh --check-permissions` in that session. After reviewing the
 results, run `bash setup.sh --apply` to deploy without a confirmation prompt.
 
 To switch back to the saved user profile, run
 `export AZURE_CONFIG_DIR="$KEY_VAULT_READER_PROFILE"` and verify `az account show`.
-Keep `FABRIC_SP_PROFILE` set to use the SP **only for mirroring**. Workspace
-Identity mirroring requires the main login to be a user.
+Keep `AZMON_AUTH_MODE=ServicePrincipal` and `FABRIC_SP_PROFILE` to use the
+SP **only for mirroring**, or `unset AZMON_AUTH_MODE` to restore the
+Workspace Identity default.
 
 #### Permission checks
 
@@ -263,8 +282,9 @@ or a Terraform backend, including for AKS provisioning.
 
 ### Optional private Key Vault
 
-Set `DEPLOY_KEY_VAULT=true` or opt in during **baseline** or **custom** setup.
-This is off by default and incompatible with Workspace Identity mirroring.
+For Service Principal mirroring, set `DEPLOY_KEY_VAULT=true` or opt in during
+**baseline** or **custom** setup. This is off by default and incompatible
+with Workspace Identity mirroring.
 The [vault helper](../scripts/setup-key-vault.py) runs after resource group
 creation. It uses [Bicep](../infra/optional/key-vault.bicep) with
 [`@onlyIfNotExists()`](https://learn.microsoft.com/azure/azure-resource-manager/bicep/resource-declaration#onlyifnotexists)
@@ -300,9 +320,10 @@ unset stage switches except `DEPLOY_KEY_VAULT` default to `true`, **including AK
 execution and schema updates**. Configure the required inputs or explicitly
 disable unwanted stages before `--apply`. Disable RUM if you disable AKS.
 
-For a new workspace, use the baseline settings above first. Creating the
-workspace and granting access does not populate the optional tables. The
-following stages run **after** workspace access is verified:
+For a new workspace, use the baseline settings above first. Mirroring needs
+an existing Log Analytics source; creating the Fabric workspace does not
+generate source telemetry. The following stages run **after** workspace
+access is verified:
 
 - **Apps:** set `ONCALL_PRINCIPAL_ID` to an approved Entra object ID and
   `ONCALL_PRINCIPAL_TYPE` to `Group` (default) or `User`. After database
@@ -329,7 +350,7 @@ following stages run **after** workspace access is verified:
 | `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
 | `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. `FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID` must be the object ID of the existing workspace identity, verified at bootstrap. It does **not** implement Eventstream/Kafka ingestion or projections. |
 | `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Deploys both apps, configures live access, then redeploys. With the catalog enabled, installs monitoring KQL before publishing RTI AIOps in `combined` mode, even when `ENABLE_MONITORING=false`. Otherwise explicitly selects `otel`. See [the app guide](mock-apps.md). |
-| `AZMON_AUTH_MODE` | `ServicePrincipal` (default) or `WorkspaceIdentity`. Controls every enabled Azure Monitor stage, not the two independent Fabric bootstrap grants. |
+| `AZMON_AUTH_MODE` | `WorkspaceIdentity` (default) or `ServicePrincipal`. Controls every enabled Azure Monitor stage, not the two independent Fabric bootstrap grants. |
 | `ENABLE_AZMON_IDENTITY` | Grants and verifies the connection role on the selected Log Analytics workspace for the deployment SP or the Fabric workspace identity. Provisions the latter if missing. Does not create credentials. |
 | `ENABLE_AZMON_CONNECTION` | Supply `AZMON_CONNECTION_ID` to pin a connection or `AZMON_CONNECTION_NAME` to find or create one. SP mode uses `FABRIC_SP_PROFILE` and `KEY_VAULT_READER_PROFILE`, grants the reader connection **Owner**, and needs vault and secret names for creation. Workspace Identity needs none of these profiles or secrets. |
 | `ENABLE_AZMON_CATALOG` | Mirrors **all current and future tables** at the root scope and registers materialized tables in the [existing Eventhouse](#use-the-existing-eventhouse) on each run. Set `AZMON_CATALOG_NAME` and, for SP mode only, `FABRIC_SP_PROFILE`. Without the connection stage, also supply `AZMON_CONNECTION_ID` and `LOG_ANALYTICS_WORKSPACE_ID` (customer GUID). |
@@ -592,20 +613,21 @@ ingestion endpoints; do not substitute `ingestionServiceUri`.
 
 ### Identity for Azure Monitor mirroring
 
-Choose `AZMON_AUTH_MODE` before running any mirror stages. Neither option
-uses the collector's managed identity.
+Setup and the standalone helpers default to `WorkspaceIdentity`. Override it
+with `AZMON_AUTH_MODE` or the helpers' `--auth-mode`. Neither option uses the
+collector's managed identity.
 
-- **`ServicePrincipal`** (default): the main script reuses the single-tenant
-  `AZURE_DEPLOYMENT_APP_ID`. Fabric must allow the SP to call Fabric APIs
-  and, for a new connection, create connections. Use the two
-  [Azure CLI profiles](#sign-in-and-check-permissions) above.
-- **`WorkspaceIdentity`**: sign in as a **user** in the tenant shared by
+- **`WorkspaceIdentity`** (default): sign in as a **user** in the tenant shared by
   Fabric and Log Analytics. Setup uses the target Fabric workspace's identity
   as the credential. A workspace **Admin** can provision it if missing.
   Interactive setup asks separately about provisioning and the source grant.
   There is no SP profile, secret, vault or connection Owner grant for this
   path. The main script still grants the deployment app **Contributor** and
   the designated user or group **Admin** on the Fabric workspace.
+- **`ServicePrincipal`**: the main script reuses the single-tenant
+  `AZURE_DEPLOYMENT_APP_ID`. Fabric must allow the SP to call Fabric APIs
+  and, for a new connection, create connections. Use the two
+  [Azure CLI profiles](#sign-in-and-check-permissions) above.
 
 The identity stage needs permission to create a missing custom Azure role
 at the source resource-group scope and assign it on the Log Analytics workspace.
@@ -626,7 +648,7 @@ For a standalone **preview**, choose the appropriate mode and pass the
 existing Fabric workspace ID:
 
 ```bash
-export AZMON_AUTH_MODE=ServicePrincipal  # or WorkspaceIdentity
+export AZMON_AUTH_MODE=WorkspaceIdentity  # or ServicePrincipal
 export LOG_ANALYTICS_RESOURCE_GROUP='<source resource group>'
 export LOG_ANALYTICS_WORKSPACE='<source workspace name>'
 export FABRIC_WORKSPACE_ID="$(python3 -c \
@@ -755,7 +777,7 @@ This is KQL registration, not creation of the OneLake shortcut objects shown
 in the [existing Eventhouse tutorial](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial#add-the-mirrored-data-to-an-existing-eventhouse).
 No Eventstream or second telemetry ingestion pipeline is required.
 
-The catalog service principal needs connection **User** or higher, workspace
+The catalog caller (user or SP) needs connection **User** or higher, workspace
 item creation and read access, OneLake read access to the mirror and
 [Database Admin for query acceleration](https://learn.microsoft.com/en-us/kusto/management/alter-query-acceleration-policy-command?view=microsoft-fabric).
 The helper checks the database role before applying changes. It does not
@@ -767,16 +789,19 @@ Do not give readers administrative rights.
 To preview or reconcile **only this stage** after bootstrap, set the IDs from
 `fabric.local.json` and `azmon-connection.local.json` in the calling shell
 (`workspaceId`, `connectionId`, `sourceWorkspaceId` respectively). Use the
-same deployment settings and service-principal profile as setup:
+same deployment settings, authentication mode and CLI login as setup:
 
 ```bash
 catalog_args=(
   --aiops --all-tables --workspace-name "$WORKSPACE_NAME"
   --workspace-id "$FABRIC_WORKSPACE_ID" --capacity-id "$FABRIC_CAPACITY_ID"
-  --app-id "$AZURE_DEPLOYMENT_APP_ID" --tenant-id "$AZURE_TENANT_ID"
+  --auth-mode "${AZMON_AUTH_MODE:-WorkspaceIdentity}" --tenant-id "$AZURE_TENANT_ID"
   --connection-id "$AZMON_CONNECTION_ID" --source-workspace-id "$LOG_ANALYTICS_WORKSPACE_ID"
   --name "$AZMON_CATALOG_NAME" --eventhouse-target "${OUTPUT_DIR:-output}/fabric.local.json"
 )
+if [[ "${AZMON_AUTH_MODE:-}" == ServicePrincipal ]]; then
+  catalog_args+=(--app-id "$AZURE_DEPLOYMENT_APP_ID")
+fi
 python3 scripts/create-azmon-mirrored-catalog.py "${catalog_args[@]}"
 # After reviewing the target, scope and acceleration costs:
 python3 scripts/create-azmon-mirrored-catalog.py "${catalog_args[@]}" --apply

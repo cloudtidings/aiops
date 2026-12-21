@@ -71,7 +71,7 @@ the approved scope is exactly three tables.
    approved.
 
    - For an existing service-principal connection, use the
-     [catalog helper](../scripts/create-azmon-mirrored-catalog.py) **with `--aiops`**
+     [catalog helper](../scripts/create-azmon-mirrored-catalog.py) **with `--aiops --auth-mode ServicePrincipal`**
      and the [explicit IDs and name](aiops-infrastructure.md#existing-service-principal-connection).
      Use the LAW customer GUID, not its ARM ID. Preview without `--apply`
      (live, read-only discovery). Choose the narrowest selectable parent,

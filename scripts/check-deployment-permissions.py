@@ -303,7 +303,7 @@ def main(providers):
         print(f"PASS: Azure CLI {caller['type']} in the configured tenant and subscription.")
         mode = None
         if any(enabled(flag) for flag in ("ENABLE_AZMON_IDENTITY", "ENABLE_AZMON_CONNECTION", "ENABLE_AZMON_CATALOG")):
-            mode = azmon.auth_mode(os.environ.get("AZMON_AUTH_MODE", azmon.SP))
+            mode = azmon.auth_mode(os.environ.get("AZMON_AUTH_MODE", azmon.DEFAULT_AUTH_MODE))
             if mode == azmon.WORKSPACE:
                 azmon.verify_user(caller)
                 if enabled("DEPLOY_KEY_VAULT"):

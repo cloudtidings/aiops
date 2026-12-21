@@ -92,7 +92,7 @@ def list_pages(client, path):
     return items
 
 
-def find_connection(client, source_workspace_id, mode=azmon.SP):
+def find_connection(client, source_workspace_id, mode=azmon.DEFAULT_AUTH_MODE):
     connection = azmon.matching_connection(list_pages(client, "/connections"), source_workspace_id, mode)
     if not connection:
         raise bootstrap.FabricError(

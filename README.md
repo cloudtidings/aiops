@@ -110,13 +110,16 @@ After signing in, run the guided Bicep deployment in Bash (Git Bash on Windows):
 bash setup.sh --interactive
 ```
 
-Press Enter to accept the displayed defaults. For a new workspace, choose
-**baseline** and answer **No** to `ENABLE_OPS_AGENT` (default **Yes**) until
-the [monitoring tables](docs/deployment.md#integration-stages) are ready.
-Choose **custom** to select individual components. Review the summary
-and type `yes` to deploy. Pressing Enter at the final prompt cancels.
-For Azure Monitor mirroring, choose **Service Principal** (default) or
-**Fabric Workspace Identity** (same tenant, no client secret). See
+**Baseline** and full setup both mirror **all current and future tables** from
+the selected Log Analytics workspace. Both default to **Fabric Workspace
+Identity**: sign in as a user in the same tenant, without an SP profile or
+client secret. **Service Principal** remains an explicit option. Choose
+**custom** to select individual stages or omit mirroring.
+
+Press Enter to accept the displayed defaults. Answer **No** to
+`ENABLE_OPS_AGENT` (default **Yes**) if your source lacks the required
+[monitoring tables](docs/deployment.md#integration-stages). Review the summary
+and type `yes` to deploy. Pressing Enter at the final prompt cancels. See
 [sign-in and permissions](docs/deployment.md#sign-in-and-check-permissions)
 and [private Key Vault setup](docs/deployment.md#optional-private-key-vault).
 

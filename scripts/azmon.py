@@ -9,6 +9,7 @@ from azure_deployment import Error
 
 SP = "ServicePrincipal"
 WORKSPACE = "WorkspaceIdentity"
+DEFAULT_AUTH_MODE = WORKSPACE
 SOURCE_TYPE = "AzureMonitorMirroredCatalog"
 SKILL_HEADER = {"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli"}
 
@@ -21,13 +22,14 @@ def auth_mode(value):
 
 def add_auth_mode(parser):
     parser.add_argument("--auth-mode", type=auth_mode, choices=(SP, WORKSPACE),
-                        default=os.environ.get("AZMON_AUTH_MODE", SP),
-                        help="Azure Monitor credential (AZMON_AUTH_MODE, default ServicePrincipal).")
+                        default=os.environ.get("AZMON_AUTH_MODE", DEFAULT_AUTH_MODE),
+                        help="Azure Monitor credential (AZMON_AUTH_MODE, default %(default)s).")
 
 
 def verify_user(user):
     if user.get("type") != "user":
-        raise Error("WorkspaceIdentity requires a signed-in Azure CLI user in the Fabric and Log Analytics tenant.")
+        raise Error("WorkspaceIdentity requires a signed-in Azure CLI user in the Fabric and Log Analytics tenant. "
+                    "For service principal mirroring, set AZMON_AUTH_MODE=ServicePrincipal.")
 
 
 def workspace_principal(workspace, workspace_id):

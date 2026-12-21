@@ -276,12 +276,12 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual([cmd[1] for cmd in commands], ["-c", "scripts/check-deployment-permissions.py"])
 
     def test_interactive_baseline_needs_explicit_confirmation_before_running_tools(self):
-        targets = ("",) * 7
+        answers = ("",) * 7 + ("", "n", "y", "n", "", "source-logs", "logs", "", "mirror", "catalog", "y", "y")
         for confirmation in (("",), ("no",), ()):
             with self.subTest(confirmation=confirmation):
                 result, commands = self.run_setup(
-                    "--interactive", answers=targets + ("", "n", "y", "n", "n") + confirmation,
-                    LOCATION="", DEPLOY_GRAFANA="true", ENABLE_AKS="true", ENABLE_AZMON_CATALOG="true", ENABLE_OPS_AGENT="",
+                    "--interactive", answers=answers + confirmation,
+                    LOCATION="", DEPLOY_GRAFANA="true", ENABLE_AKS="true", ENABLE_OPS_AGENT="",
                 )
                 self.assertEqual(commands, [])
                 self.assertIn("LOCATION [australiaeast]", result.stderr)
@@ -290,13 +290,16 @@ class SetupTests(unittest.TestCase):
                 self.assertIn("ENABLE_AKS=false", result.stdout)
                 self.assertIn("ENABLE_OPS_AGENT=false", result.stdout)
                 self.assertNotIn("OPS_AGENT_PROFILE", result.stderr)
-                self.assertNotIn("LOG_ANALYTICS_WORKSPACE", result.stderr)
+                self.assertIn("LOG_ANALYTICS_WORKSPACE", result.stderr)
+                self.assertIn("Mirror all current and future tables", result.stdout)
+                self.assertIn("Apply this deployment?", result.stderr)
                 self.assertIn("cancelled", result.stderr)
                 self.assertEqual(result.returncode, 0 if confirmation else 1)
 
-    def test_interactive_baseline_defaults_to_ops_agent_and_accepts_a_user_profile(self):
+    def test_baseline_mirrors_with_workspace_identity_before_setting_up_ops_agent(self):
         result, commands = self.run_setup(
-            "--interactive", answers=("",) * 7 + ("baseline", "n", "n", "", "n", "ops user", "yes"),
+            "--interactive", answers=("",) * 7 + ("baseline", "n", "n", "", "", "source-logs", "logs",
+                                                 "", "mirror", "catalog", "ops user", "yes", "yes", "yes"),
             ENABLE_OPS_AGENT="", AZURE_CONFIG_DIR="deployment-profile", EXPECT_OPS_PROFILE="ops user",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -304,8 +307,16 @@ class SetupTests(unittest.TestCase):
         self.assertIn("ENABLE_OPS_AGENT=true", result.stdout)
         self.assertIn("AppRequests", result.stdout)
         self.assertIn("OPS_AGENT_PROFILE", result.stderr)
-        self.assertTrue(any("--preflight" in cmd for cmd in commands))
-        self.assertTrue(any("--install-kql" in cmd for cmd in commands))
+        self.assertIn("AZMON_AUTH_MODE=WorkspaceIdentity", result.stdout)
+        self.assertNotIn("FABRIC_SP_PROFILE", result.stderr)
+        self.assertNotIn("KEY_VAULT", result.stderr)
+        mirror = [cmd for cmd in commands if "--auth-mode" in cmd]
+        self.assertEqual([cmd[1] for cmd in mirror], ["scripts/setup-azmon-deployment-identity.py",
+                         "scripts/create-azmon-connection.py", "scripts/create-azmon-mirrored-catalog.py"])
+        self.assertIn("--all-tables", mirror[-1])
+        preflight = next(i for i, cmd in enumerate(commands) if "--preflight" in cmd)
+        self.assertLess(commands.index(mirror[-1]), preflight)
+        self.assertLess(preflight, next(i for i, cmd in enumerate(commands) if "--install-kql" in cmd))
         stages = [cmd[cmd.index("--stage") + 1] for cmd in commands if "--stage" in cmd]
         self.assertEqual(stages, ["kql", "ops-agent"])
 
@@ -315,7 +326,7 @@ class SetupTests(unittest.TestCase):
             AZURE_DEPLOYMENT_APP_ID="", FABRIC_ADMIN_PRINCIPAL_ID="", ENABLE_AZMON_CONNECTION="true",
             answers=("not-a-uuid", TENANT, CLIENT, CLIENT, DEPLOYMENT_APP, FABRIC_ADMIN,
                      "Group", "rg-platform", "rg-demo", "westus2", "Chosen Workspace", "", "MyDB",
-                     "current", "", "source-logs", "logs", "sp profile", "reader", CLIENT, "yes"),
+                     "current", "1", "source-logs", "logs", "sp profile", "reader", CLIENT, "yes"),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("AZURE_TENANT_ID must be a UUID", result.stderr)
@@ -550,13 +561,14 @@ class SetupTests(unittest.TestCase):
 
     def test_new_connection_supplies_both_ids_to_root_catalog(self):
         result, commands = self.run_setup(
-            ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_CATALOG="true",
+            ENABLE_AZMON_IDENTITY="true", ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_CATALOG="true",
             LOG_ANALYTICS_RESOURCE_GROUP="source-logs", LOG_ANALYTICS_WORKSPACE="logs",
-            AZURE_DEPLOYMENT_APP_ID=CLIENT, FABRIC_SP_PROFILE="isolated-profile",
-            KEY_VAULT_READER_PROFILE="reader", AZURE_KEY_VAULT_NAME="vault", AZURE_KEY_VAULT_SECRET_NAME="name",
             AZMON_CONNECTION_NAME="connection", AZMON_CATALOG_NAME="catalog", WORKSPACE_NAME="Custom Workspace",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        for cmd in (cmd for cmd in commands if "--auth-mode" in cmd):
+            self.assertEqual(cmd[cmd.index("--auth-mode") + 1], "WorkspaceIdentity")
+            self.assertNotIn("--app-id", cmd)
         catalog = next(cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("create-azmon-mirrored-catalog.py"))
         self.assertIn("--all-tables", catalog)
         self.assertNotIn("--scope", catalog)
@@ -568,7 +580,8 @@ class SetupTests(unittest.TestCase):
 
     def test_interactive_workspace_identity_requires_no_sp_profiles_or_vault(self):
         answers = ("",) * 7 + ("current", "bad-choice", "2", "source-logs", "logs", "", "mirror", "catalog")
-        options = dict(ENABLE_AZMON_IDENTITY="true", ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_CATALOG="true")
+        options = dict(ENABLE_AZMON_IDENTITY="true", ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_CATALOG="true",
+                       AZMON_AUTH_MODE="ServicePrincipal")
         result, commands = self.run_setup("--interactive", answers=answers + ("yes", "no"), **options)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("cancelled", result.stderr)
@@ -598,8 +611,7 @@ class SetupTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("AZMON_AUTH_MODE", result.stderr)
             self.assertEqual(commands, [])
-        options = dict(ENABLE_AZMON_CONNECTION="true", AZMON_AUTH_MODE="WorkspaceIdentity",
-                       LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
+        options = dict(ENABLE_AZMON_CONNECTION="true", LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
         result, commands = self.run_setup("--plan", **options)
         self.assertIn("AZMON_AUTH_MODE=WorkspaceIdentity", result.stdout)
         self.assertEqual(commands, [])
@@ -612,14 +624,15 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(commands, [])
 
     def test_optional_private_vault_prompts_before_confirmation_and_only_seeds_afterwards(self):
-        answers = ("",) * 7 + ("baseline", "n", "n", "n", "y", "vault-test", "sp-credential",
-                                "network-group", "existing-vnet", "private-subnet", "dns-group")
+        answers = ("",) * 7 + ("baseline", "n", "n", "n", "1", "y", "source-logs", "logs", "sp", "reader",
+                                "", "connection", "vault-test", "sp-credential", "network-group", "existing-vnet",
+                                "private-subnet", "dns-group", "catalog")
         result, commands = self.run_setup("--interactive", answers=answers + ("no",))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(commands, [])
         self.assertIn("existing-vnet / private-subnet", result.stdout)
         self.assertIn("Private DNS: dns-group", result.stdout)
-        self.assertNotIn("AZMON_AUTH_MODE", result.stderr)
+        self.assertIn("AZMON_AUTH_MODE=ServicePrincipal", result.stdout)
         result, commands = self.run_setup("--interactive", answers=answers + ("yes",))
         self.assertEqual(result.returncode, 0, result.stderr)
         deploy = next(cmd for cmd in commands if "scripts/setup-key-vault.py" in cmd)
@@ -633,6 +646,7 @@ class SetupTests(unittest.TestCase):
     def test_private_vault_protected_stdin_and_new_sp_connection(self):
         result, commands = self.run_setup(
             answers=("only-for-the-seed-helper",), DEPLOY_KEY_VAULT="true", EXPECT_VAULT_INPUT="1",
+            AZMON_AUTH_MODE="ServicePrincipal",
             KEY_VAULT_VNET_RESOURCE_GROUP="network", KEY_VAULT_VNET_NAME="vnet", KEY_VAULT_SUBNET_NAME="private",
             ENABLE_AZMON_CONNECTION="true", LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
             FABRIC_SP_PROFILE="sp", KEY_VAULT_READER_PROFILE="user", AZURE_KEY_VAULT_NAME="vault",
@@ -703,6 +717,7 @@ class SetupTests(unittest.TestCase):
     def test_optional_python_integrations_receive_selected_targets(self):
         result, commands = self.run_setup(
             ENABLE_AZMON_CATALOG="true", ENABLE_DATA_AGENT="true", ENABLE_OPS_AGENT="true",
+            AZMON_AUTH_MODE="ServicePrincipal",
             OPS_AGENT_PROFILE="user profile", EXPECT_OPS_PROFILE="user profile", AZURE_CONFIG_DIR="deployment-profile",
             RUN_DEMO="true",
             ENABLE_SRE_AGENT="true", ENABLE_SRE_GRANTS="true",

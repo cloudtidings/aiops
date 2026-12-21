@@ -33,7 +33,7 @@ DEPLOY_FABRIC_DASHBOARDS="${DEPLOY_FABRIC_DASHBOARDS:-true}"
 DEPLOY_KEY_VAULT="${DEPLOY_KEY_VAULT:-false}"
 RUN_DEMO="${RUN_DEMO:-true}"
 UPDATE_SCHEMA="${UPDATE_SCHEMA:-true}"
-export AZMON_AUTH_MODE="${AZMON_AUTH_MODE:-ServicePrincipal}"
+export AZMON_AUTH_MODE="${AZMON_AUTH_MODE:-WorkspaceIdentity}"
 ENABLE_AZMON_IDENTITY="${ENABLE_AZMON_IDENTITY:-true}"
 ENABLE_AZMON_CONNECTION="${ENABLE_AZMON_CONNECTION:-true}"
 ENABLE_AZMON_CATALOG="${ENABLE_AZMON_CATALOG:-true}"
@@ -158,7 +158,7 @@ selection=current
 choose_components() {
   local flag
   printf '\nComponents:\n' >&2
-  printf '  baseline - choose dashboards, Operations Agent and private vault; skip other integrations, job execution and schema updates\n' >&2
+  printf '  baseline - mirror Azure Monitor (all current and future tables); choose dashboards and Operations Agent\n' >&2
   printf '  custom   - choose each stage (Enter keeps its configured value)\n' >&2
   printf '  current  - use environment switches as-is (default on except private vault)\n' >&2
   while true; do
@@ -171,10 +171,16 @@ choose_components() {
     esac
   done
   for flag in "${flags[@]}"; do
-    if [[ "$selection" == baseline && "$flag" == ENABLE_OPS_AGENT ]]; then
-      printf 'Fabric Operations Agent needs Node.js 24+, a signed-in user and existing monitoring tables. Choose No for a new workspace.\n' >&2
-    elif [[ "$selection" == baseline && "$flag" != DEPLOY_* ]] ||
-         [[ "$ENABLE_AKS" == false && ( "$flag" == PROVISION_AKS || "$flag" == ENABLE_RUM ) ]]; then
+    if [[ "$selection" == baseline ]]; then
+      case "$flag" in
+        ENABLE_AZMON_IDENTITY|ENABLE_AZMON_CONNECTION|ENABLE_AZMON_CATALOG)
+          printf -v "$flag" '%s' true; continue ;;
+        DEPLOY_*) ;;
+        ENABLE_OPS_AGENT)
+          printf 'Fabric Operations Agent needs Node.js 24+ and a signed-in user. Choose No if the source lacks AppRequests, AppTraces or ContainerLogV2.\n' >&2 ;;
+        *) printf -v "$flag" '%s' false; continue ;;
+      esac
+    elif [[ "$ENABLE_AKS" == false && ( "$flag" == PROVISION_AKS || "$flag" == ENABLE_RUM ) ]]; then
       printf -v "$flag" '%s' false
       continue
     fi
@@ -455,7 +461,7 @@ monitoring_args=(--workspace "$WORKSPACE_NAME" --eventhouse "$EVENTHOUSE_NAME")
 if [[ "$install_monitoring_kql" == true && "$ENABLE_AZMON_CATALOG" == false ]]; then
   "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
     --database "$KUSTO_DATABASE" --preflight monitoring \
-    || fail "Workspace access is configured, but monitoring inputs are not ready. For a new workspace, run baseline with ENABLE_OPS_AGENT=false, then prepare the external tables. See docs/deployment.md."
+    || fail "Workspace access is configured, but monitoring inputs are not ready. Run baseline to mirror the source tables or prepare them separately. See docs/deployment.md."
 fi
 for provider in "${providers[@]}"; do
   state="$(az provider show --namespace "$provider" --query registrationState -o tsv)"

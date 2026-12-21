@@ -322,7 +322,8 @@ connection must already exist. The script does not grant permissions.
 ```powershell
 $mirror = @(
   'scripts\create-azmon-mirrored-catalog.py', '--aiops',
-  '--tenant-id', $env:AUTHORIZED_TENANT_ID, '--app-id', $env:AUTHORIZED_APP_ID,
+  '--tenant-id', $env:AUTHORIZED_TENANT_ID,
+  '--auth-mode', 'ServicePrincipal', '--app-id', $env:AUTHORIZED_APP_ID,
   '--workspace-id', $env:AIOPS_WORKSPACE_ID, '--capacity-id', $env:AIOPS_CAPACITY_ID,
   '--connection-id', $env:AIOPS_CONNECTION_ID, '--source-workspace-id', $env:AIOPS_LAW_CUSTOMER_ID,
   '--name', 'aiops-azmon'
@@ -357,8 +358,8 @@ with `AZMON_AUTH_MODE=WorkspaceIdentity`. Separately approve provisioning
 the identity as workspace Admin and granting the [connection creation role](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor#create-connection-permissions)
 at the LAW scope. Reader alone is not sufficient.
 
-For the restricted preview above, replace `'--app-id', $env:AUTHORIZED_APP_ID`
-with `'--auth-mode', 'WorkspaceIdentity'` and use the verified workspace
+For the restricted preview above, replace the `--auth-mode` line (including
+`--app-id`) with `'--auth-mode', 'WorkspaceIdentity',` and use the verified workspace
 identity connection ID. Keep `--aiops`, the explicit IDs and the same exact
 three-table approval gate. Do **not** use `--all-tables` or the main setup
 catalog stage for this restricted deployment.

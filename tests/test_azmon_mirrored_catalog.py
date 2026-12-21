@@ -122,7 +122,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_aiops_cli_requires_explicit_targets_before_auth_and_previews_only_three_tables(self):
         _, client = self.aiops()
-        argv = ["catalog", "--aiops", "--workspace-id", WORKSPACE, "--capacity-id", CAPACITY,
+        argv = ["catalog", "--aiops", "--auth-mode", "ServicePrincipal", "--workspace-id", WORKSPACE, "--capacity-id", CAPACITY,
                 "--tenant-id", WORKSPACE, "--app-id", ITEM, "--connection-id", CONNECTION,
                 "--source-workspace-id", SOURCE, "--name", "mirror"]
         with patch.dict(os.environ, {"FABRIC_WORKSPACE_ID": SOURCE, "AZMON_CONNECTION_ID": ITEM,
@@ -383,7 +383,7 @@ class CatalogTests(unittest.TestCase):
         _, client = self.aiops()
         client.workspace["displayName"] = "WKS-Observability"
         client.discovery = [{"name": "OtherTable"}]
-        argv = ["catalog", "--aiops", "--all-tables", "--workspace-name", "WKS-Observability",
+        argv = ["catalog", "--aiops", "--auth-mode", "ServicePrincipal", "--all-tables", "--workspace-name", "WKS-Observability",
                 "--workspace-id", WORKSPACE, "--capacity-id", CAPACITY, "--tenant-id", WORKSPACE,
                 "--app-id", ITEM, "--connection-id", CONNECTION, "--source-workspace-id", SOURCE,
                 "--name", "mirror"]
@@ -551,25 +551,25 @@ class CatalogTests(unittest.TestCase):
             connection(),
         ]
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(catalog.find_connection(Client(connections=candidates), SOURCE), CONNECTION)
+            self.assertEqual(catalog.find_connection(Client(connections=candidates), SOURCE, "ServicePrincipal"), CONNECTION)
         with self.assertRaisesRegex(catalog.bootstrap.FabricError, "may not exist"):
-            catalog.find_connection(Client(connections=candidates[:-1]), SOURCE)
+            catalog.find_connection(Client(connections=candidates[:-1]), SOURCE, "ServicePrincipal")
         with self.assertRaisesRegex(catalog.bootstrap.FabricError, "Multiple matching"):
-            catalog.find_connection(Client(connections=[connection(), connection(other)]), SOURCE)
+            catalog.find_connection(Client(connections=[connection(), connection(other)]), SOURCE, "ServicePrincipal")
 
-    def test_workspace_mode_uses_the_user_and_only_the_matching_connection(self):
+    def test_default_workspace_mode_uses_the_user_and_only_the_matching_connection(self):
         args, client = self.aiops()
         client.workspace["workspaceIdentity"] = {"applicationId": ITEM, "servicePrincipalId": DATABASE}
         client.connection = connection(credential="WorkspaceIdentity", role="User")
         client.connections = [connection(DATABASE), client.connection, connection(ITEM, credential="OAuth2")]
-        argv = ["catalog", "--aiops", "--auth-mode", "WorkspaceIdentity", "--workspace-id", WORKSPACE,
+        argv = ["catalog", "--aiops", "--workspace-id", WORKSPACE,
                 "--capacity-id", CAPACITY, "--tenant-id", SOURCE, "--connection-id", CONNECTION,
                 "--source-workspace-id", SOURCE, "--name", "mirror", "--apply"]
         with patch.dict(os.environ, {"AZURE_CONFIG_DIR": "user", "FABRIC_SP_PROFILE": "unused-sp"}, clear=True), \
                 patch.object(sys, "argv", argv), patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
                 patch.object(catalog.bootstrap, "azure_json", return_value={"user": {"type": "user"}, "tenantId": SOURCE}), \
                 contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(catalog.find_connection(client, SOURCE, "WorkspaceIdentity"), CONNECTION)
+            self.assertEqual(catalog.find_connection(client, SOURCE), CONNECTION)
             self.assertEqual(catalog.main(), 0)
             self.assertEqual(os.environ["AZURE_CONFIG_DIR"], "user")
         self.assertEqual(len(client.creates), 1)
@@ -591,7 +591,8 @@ class CatalogTests(unittest.TestCase):
                 "--workspace-id", WORKSPACE, "--output-to-stderr"]
         stale = "55555555-5555-4555-8555-555555555555"
         with patch.object(sys, "argv", argv), \
-                patch.dict(os.environ, {"AZMON_CONNECTION_ID": stale, "LOG_ANALYTICS_WORKSPACE_ID": stale}, clear=True), \
+                patch.dict(os.environ, {"AZMON_AUTH_MODE": "ServicePrincipal", "AZMON_CONNECTION_ID": stale,
+                                        "LOG_ANALYTICS_WORKSPACE_ID": stale}, clear=True), \
                 patch.object(catalog, "verify_identity"), \
                 patch.object(catalog, "resolve_source_workspace", return_value=SOURCE) as resolve, \
                 patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
@@ -611,7 +612,7 @@ class CatalogTests(unittest.TestCase):
                 "--resource-group", "other-rg", "--subscription", "subscription",
                 "--workspace-id", WORKSPACE, "--apply"]
         with patch.object(sys, "argv", argv), \
-                patch.dict(os.environ, {}, clear=True), \
+                patch.dict(os.environ, {"AZMON_AUTH_MODE": "ServicePrincipal"}, clear=True), \
                 patch.object(catalog, "verify_identity"), \
                 patch.object(catalog, "resolve_source_workspace", return_value=SOURCE), \
                 patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
@@ -628,7 +629,7 @@ class CatalogTests(unittest.TestCase):
                 "--resource-group", "rg", "--subscription", "sub",
                 "--workspace-id", WORKSPACE, "--connection-id", CONNECTION]
         with patch.object(sys, "argv", argv), \
-                patch.dict(os.environ, {}, clear=True), \
+                patch.dict(os.environ, {"AZMON_AUTH_MODE": "ServicePrincipal"}, clear=True), \
                 patch.object(catalog, "verify_identity"), \
                 patch.object(catalog, "resolve_source_workspace", return_value=SOURCE), \
                 patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
@@ -672,7 +673,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_signin_progress_is_printed_before_identity_check(self):
         with patch.object(sys, "argv", ["create-azmon-mirrored-catalog.py"]), \
-                patch.dict(os.environ, {}, clear=True), \
+                patch.dict(os.environ, {"AZMON_AUTH_MODE": "ServicePrincipal"}, clear=True), \
                 patch.object(catalog, "verify_identity", side_effect=catalog.bootstrap.FabricError("Sign-in failed")), \
                 contextlib.redirect_stdout(io.StringIO()) as output, \
                 contextlib.redirect_stderr(io.StringIO()) as error:
@@ -688,7 +689,7 @@ class CatalogTests(unittest.TestCase):
                 "--workspace-id", WORKSPACE, "--connection-id", CONNECTION,
                 "--source-workspace-id", SOURCE, "--name", "mirror"]
         with patch.object(sys, "argv", argv), \
-                patch.dict(os.environ, {}, clear=True), \
+                patch.dict(os.environ, {"AZMON_AUTH_MODE": "ServicePrincipal"}, clear=True), \
                 patch.object(catalog, "verify_identity"), \
                 patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
                 contextlib.redirect_stdout(io.StringIO()) as output, \
@@ -701,7 +702,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_output_to_stderr_preserves_errors(self):
         with patch.object(sys, "argv", ["create-azmon-mirrored-catalog.py", "--output-to-stderr"]), \
-                patch.dict(os.environ, {}, clear=True), \
+                patch.dict(os.environ, {"AZMON_AUTH_MODE": "ServicePrincipal"}, clear=True), \
                 patch.object(catalog, "verify_identity", side_effect=catalog.bootstrap.FabricError("Sign-in failed")), \
                 contextlib.redirect_stdout(io.StringIO()) as output, \
                 contextlib.redirect_stderr(io.StringIO()) as error:
