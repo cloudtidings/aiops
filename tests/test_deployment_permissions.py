@@ -26,6 +26,10 @@ WORKSPACE = "00000000-0000-0000-0000-000000000007"
 IDENTITY = "00000000-0000-0000-0000-000000000008"
 CONNECTION = "00000000-0000-0000-0000-000000000009"
 ROOT = f"/subscriptions/{SUB}"
+DEMO = ROOT + "/resourceGroups/demo"
+CONTRIBUTOR = "b24988ac-6180-42a0-ab88-20f7382dd24c"
+DEMO_GRANT = {"principalId": SP, "scope": DEMO,
+              "roleDefinitionId": ROOT + "/providers/Microsoft.Authorization/roleDefinitions/" + CONTRIBUTOR}
 SOURCE_GROUP = ROOT + "/resourceGroups/logs"
 SOURCE = SOURCE_GROUP + "/providers/Microsoft.OperationalInsights/workspaces/source"
 CONNECTORS = "/connections/supportedConnectionTypes?showAllCreationMethods=true"
@@ -47,6 +51,9 @@ class PermissionTests(unittest.TestCase):
         self.permissions = [{"actions": ["*"], "notActions": ["Microsoft.Authorization/*/Write"]}]
         self.registrations = "Registered"
         self.new_group = False
+        self.new_demo = False
+        self.demo_grants = [DEMO_GRANT]
+        self.resources = []
         self.caller_type = "servicePrincipal"
         self.active_tenant = TENANT
         self.workspace = dict(WS)
@@ -88,7 +95,13 @@ class PermissionTests(unittest.TestCase):
             return [{"roleType": "CustomRole", "id": ROOT + "/providers/Microsoft.Authorization/roleDefinitions/" + APP,
                      "permissions": [{"actions": list(check.identity.ACTIONS)}], "assignableScopes": [SOURCE_GROUP]}]
         if args[:3] == ("role", "assignment", "list"):
-            self.assertEqual(args[args.index("--scope") + 1], SOURCE)
+            scope = args[args.index("--scope") + 1]
+            if scope in (ROOT, DEMO):
+                self.assertEqual(args[args.index("--assignee-object-id") + 1], SP)
+                if "--role" not in args:
+                    self.assertIn("--include-inherited", args)
+                return self.demo_grants
+            self.assertEqual(scope, SOURCE)
             self.assertEqual(args[args.index("--assignee-object-id") + 1], self.role_principal)
             return [{"principalId": self.role_principal, "scope": SOURCE,
                      "roleDefinitionId": args[args.index("--role") + 1]}] if self.assignment else []
@@ -101,11 +114,11 @@ class PermissionTests(unittest.TestCase):
         if path.endswith("/providers/Microsoft.Authorization/permissions"):
             return {"value": self.permissions}
         if path.endswith("/resources"):
-            return {"value": []}
+            return {"value": self.resources}
         if path.endswith("/workspaces/source"):
             return {"properties": {"customerId": WORKSPACE}}
-        if optional and path in (ROOT + "/resourceGroups/monitoring", ROOT + "/resourceGroups/demo"):
-            return None if self.new_group else {"id": path}
+        if path in (ROOT + "/resourceGroups/monitoring", DEMO):
+            return None if self.new_group or (path == DEMO and self.new_demo) else {"id": path}
         raise AssertionError(path)
 
     def fabric_get(self, method, path):
@@ -166,7 +179,9 @@ class PermissionTests(unittest.TestCase):
         self.assertEqual(code, 0, text)
 
     def test_new_groups_and_providers_check_inherited_actions_without_registering(self):
+        self.caller_type = "user"
         self.new_group = True
+        self.demo_grants = []
         self.registrations = "NotRegistered"
         self.permissions = [{"actions": ["*/read"]}]
         code, text = self.run_check()
@@ -174,6 +189,70 @@ class PermissionTests(unittest.TestCase):
         self.assertIn("Microsoft.App/register/action", text)
         self.assertIn("resourceGroups/write", text)
         self.assertIn("Microsoft.App/jobs/write", text)
+        self.assertIn("Microsoft.Authorization/roleAssignments/write", text)
+
+    def test_missing_demo_group_checks_inheritance_before_planning_a_grant(self):
+        self.new_demo = True
+        self.demo_grants = [dict(DEMO_GRANT, scope=ROOT)]
+        code, text = self.run_check()
+        self.assertEqual(code, 0, text)
+        self.assertIn(f"Create resource group {DEMO}", text)
+        self.assertNotIn("roleAssignments/write", text)
+        self.demo_grants = []
+        code, text = self.run_check()
+        self.assertEqual(code, 1, text)
+        self.assertIn(f"Grant Azure Contributor on {DEMO}", text)
+        self.assertIn(f"Missing at {ROOT}: Microsoft.Authorization/roleAssignments/write", text)
+
+    def test_demo_grant_requires_group_rights_even_if_cluster_grants_are_possible(self):
+        self.demo_grants = [dict(DEMO_GRANT, principalId=ADMIN), dict(DEMO_GRANT, scope=SOURCE_GROUP)]
+        self.resources = [{"type": "Microsoft.ContainerService/managedClusters"}]
+        code, text = self.run_check(ENABLE_AKS="true", PROVISION_AKS="true")
+        self.assertEqual(code, 1, text)
+        self.assertIn(f"Missing at {DEMO}: Microsoft.Authorization/roleAssignments/write", text)
+
+    def test_planned_contributor_covers_demo_writes_only_for_the_matching_deployment_sp(self):
+        self.demo_grants = []
+        self.permissions = [{"actions": ["*"], "notActions": ["Microsoft.App/jobs/write"]}]
+        code, text = self.run_check()
+        self.assertEqual(code, 0, text)
+        self.caller_type = "user"
+        code, text = self.run_check()
+        self.assertEqual(code, 1, text)
+        self.assertIn(f"Missing at {DEMO}: Microsoft.App/jobs/write", text)
+
+    def apply_demo_grant(self, readback):
+        def cli(*args, profile=None):
+            if args[:3] == ("role", "assignment", "create"):
+                self.cli_calls.append((args, profile))
+                self.demo_grants = readback
+                return DEMO_GRANT
+            return self.cli(*args, profile=profile)
+
+        with patch.dict(os.environ, self.env, clear=True), patch.object(azure.bootstrap, "azure_json", cli), \
+                patch.object(azure.ArmReader, "_read", self.arm_get), patch("time.sleep"), redirect_stdout(io.StringIO()):
+            check.demo_access.ensure_access(azure.ArmReader())
+
+    def test_demo_grant_uses_object_id_and_is_not_repeated_or_added_over_inherited_owner(self):
+        self.demo_grants = []
+        self.apply_demo_grant([DEMO_GRANT])
+        self.apply_demo_grant([DEMO_GRANT])
+        self.demo_grants = [dict(DEMO_GRANT, scope=ROOT, roleDefinitionId=ROOT +
+                                 "/providers/Microsoft.Authorization/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635")]
+        self.apply_demo_grant([DEMO_GRANT])
+        create, = [args for args, _ in self.cli_calls if args[:3] == ("role", "assignment", "create")]
+        for option, value in (("--assignee-object-id", SP), ("--assignee-principal-type", "ServicePrincipal"),
+                              ("--scope", DEMO), ("--subscription", SUB), ("--role", CONTRIBUTOR)):
+            self.assertEqual(create[create.index(option) + 1], value)
+
+    def test_demo_grant_requires_exact_readback_and_does_not_override_conditions(self):
+        self.demo_grants = [dict(DEMO_GRANT, condition="restricted")]
+        with self.assertRaisesRegex(azure.Error, "conditional"):
+            self.apply_demo_grant([DEMO_GRANT])
+        self.assertFalse(any("create" in args for args, _ in self.cli_calls))
+        self.demo_grants = []
+        with self.assertRaisesRegex(azure.Error, "not confirmed"):
+            self.apply_demo_grant([dict(DEMO_GRANT, scope=SOURCE_GROUP)])
 
     def test_unreadable_or_conditional_grants_are_not_reported_as_verified(self):
         for grants in ([{"actions": ["*"], "condition": "scope-dependent"}], [{"actions": "*"}]):
@@ -306,7 +385,7 @@ class PermissionTests(unittest.TestCase):
         code, text = self.run_check(**options)
         self.assertEqual(code, 0, text)
         self.assertIn("Existing Azure Monitor WorkspaceIdentity connection", text)
-        self.assertFalse(any("role" in args for args, _ in self.cli_calls))
+        self.assertFalse(any("role" in args and DEMO not in args for args, _ in self.cli_calls))
         self.connection["credentialDetails"]["credentialType"] = "ServicePrincipal"
         code, text = self.run_check(**options)
         self.assertEqual(code, 1)

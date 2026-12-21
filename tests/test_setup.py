@@ -157,6 +157,9 @@ elif kind in ("python", "python3.15", "python3"):
     if args and args[0].endswith("check-deployment-permissions.py"):
         if os.environ.get("FAIL_PERMISSIONS"):
             sys.exit("BLOCKED: missing roleAssignments/write")
+    elif args and args[0].endswith("setup-demo-access.py"):
+        if os.environ.get("FAIL_DEMO_ACCESS"):
+            sys.exit("Demo group Contributor not confirmed")
     elif args and args[0].endswith("bootstrap-fabric.py"):
         target = {"workspaceId": "00000000-0000-0000-0000-000000000005",
                   "queryServiceUri": "https://example.kusto.fabric.microsoft.com",
@@ -257,6 +260,8 @@ class SetupTests(unittest.TestCase):
     def test_plan_is_offline(self):
         result, commands = self.run_setup("--plan", AZURE_DEPLOYMENT_APP_ID="", FABRIC_ADMIN_PRINCIPAL_ID="")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Azure Contributor", result.stdout)
+        self.assertIn("rg-observability-demo-apps", result.stdout)
         self.assertEqual(commands, [])
 
     def test_standalone_permission_check_runs_only_the_reader_without_deployment_inputs(self):
@@ -429,12 +434,20 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 first_deploy = next(i for i, cmd in enumerate(commands)
                                     if cmd[:4] == ["az", "deployment", "group", "create"])
+                grant, = [i for i, cmd in enumerate(commands) if cmd[1:] == ["scripts/setup-demo-access.py", "--apply"]]
+                self.assertLess(grant, first_deploy)
                 creates = [cmd for cmd in commands if cmd[:3] == ["az", "group", "create"]]
                 self.assertCountEqual([cmd[cmd.index("--name") + 1] for cmd in creates],
                                       [name for name in groups if name not in existing])
                 for cmd in creates:
                     self.assertEqual(cmd[cmd.index("--location") + 1], "westus2")
-                    self.assertLess(commands.index(cmd), first_deploy)
+                    self.assertLess(commands.index(cmd), grant)
+
+    def test_unconfirmed_demo_access_stops_before_bicep(self):
+        result, commands = self.run_setup(FAIL_DEMO_ACCESS="true", ALREADY_REGISTERED="true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Demo group Contributor not confirmed", result.stderr)
+        self.assertFalse(any(cmd[:3] == ["az", "deployment", "group"] for cmd in commands))
 
     def test_failed_or_invalid_group_lookup_stops_before_creation(self):
         for response in ("error", "", "unknown"):
