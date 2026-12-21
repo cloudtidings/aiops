@@ -31,6 +31,12 @@ def account(profile=None):
             or selected.get("tenantId", "").lower() != os.environ["AZURE_TENANT_ID"].lower()
             or (not profile and selected.get("id", "").lower() != subscription)):
         raise Error("Azure CLI cloud, tenant or subscription mismatch. Check the selected login.")
+    if not profile:
+        # Entra commands use the active tenant, not the subscription selected for ARM.
+        active = bootstrap.azure_json("account", "show")
+        if not isinstance(active, dict) or active.get("tenantId", "").lower() != selected["tenantId"].lower():
+            raise Error('Azure CLI active tenant mismatch. Run az account set --subscription "$AZURE_SUBSCRIPTION_ID" '
+                        'in the deployment profile and retry.')
     return selected["user"]
 
 
@@ -73,6 +79,8 @@ class ArmReader:
         return self.root + "/resourceGroups/" + resource_name(name)
 
     def cli(self, *args):
+        if args[0] == "ad":
+            return bootstrap.azure_json(*args, profile=self.profile)
         return bootstrap.azure_json(*args, "--subscription", self.subscription, profile=self.profile)
 
     def _read(self, url, path, optional=False):

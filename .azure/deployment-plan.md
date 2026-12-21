@@ -1,6 +1,6 @@
 # Azure deployment plan: access, private Key Vault and mirror authentication
 
-> **Status:** Validated offline; not deployed
+> **Status:** Approved for offline demo access changes; not deployed
 
 Prepared: 2026-12-21
 
@@ -57,7 +57,7 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
   before `--apply` writes and after interactive confirmation. Report
   unverified permissions separately and stop on blockers. Do not elevate
   the deployment account or read any secret value in preflight.
-- Demo group access (proposed): keep the configured subscription and region
+- Demo group access: keep the configured subscription and region
   as inputs. Check the active tenant before Entra lookups; use subscription
   arguments only on Azure resource commands. Create `DEMO_RESOURCE_GROUP`
   if missing, then ensure and verify Azure Contributor for the deployment
@@ -91,6 +91,10 @@ subscription. Check live limits, available IPs and permissions before applying.
 
 ## Research summary
 
+- [Azure RBAC assignments](https://learn.microsoft.com/azure/role-based-access-control/role-assignments-cli)
+  use the service principal object ID, not the application ID. The built-in
+  [Contributor role](https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/privileged#contributor)
+  does not grant role assignment rights.
 - [Database roles](https://learn.microsoft.com/kusto/management/manage-database-security-roles?view=microsoft-fabric)
   must precede [table roles](https://learn.microsoft.com/kusto/management/manage-table-security-roles?view=microsoft-fabric).
   Use additive commands and read back the intended principal and role.
