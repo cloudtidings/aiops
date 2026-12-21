@@ -329,6 +329,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         grants = next(i for i, cmd in enumerate(commands) if "grants" in cmd)
         publish = max(i for i, cmd in enumerate(commands) if "rti-aiops-app" in cmd)
+        self.assertEqual(commands[publish][commands[publish].index("--tenant") + 1], TENANT)
         seed, = [cmd for cmd in commands if "scripts/setup-sre-ledger.py" in cmd]
         self.assertLess(max(publish, grants), commands.index(seed))
         self.assertIn("--apply", seed)

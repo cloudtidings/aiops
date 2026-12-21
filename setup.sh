@@ -754,14 +754,16 @@ if [[ "$ENABLE_APPS" == true ]]; then
   # Rayfin must create real hosting URLs before the SPA registration can be configured.
   (cd apps; npm ci --ignore-scripts; npm ci --ignore-scripts --prefix rti-oncall/packages/functions; \
     npm ci --ignore-scripts --prefix rti-aiops/packages/functions)
+  rayfin_target=(--workspace-id "$FABRIC_WORKSPACE_ID")
+  if [[ "$ENABLE_SRE_GRANTS" == true ]]; then rayfin_target+=(--tenant "$AZURE_TENANT_ID"); fi
   for app in rti-oncall rti-aiops; do
     item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
-    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up --workspace-id "$FABRIC_WORKSPACE_ID" --item-name "$item")
+    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up "${rayfin_target[@]}" --item-name "$item")
   done
   "$PYTHON" scripts/configure-mock-live.py --apps rti-oncall rti-aiops --aiops-sources "$aiops_sources"
   for app in rti-oncall rti-aiops; do
     item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
-    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up --workspace-id "$FABRIC_WORKSPACE_ID" --item-name "$item")
+    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up "${rayfin_target[@]}" --item-name "$item")
   done
 fi
 if [[ "$ENABLE_MONITORING" == true ]]; then

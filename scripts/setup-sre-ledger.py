@@ -31,7 +31,7 @@ def active_item(workspace_id, tenant_id):
         raise Error("Cannot verify the active Rayfin deployment. Deploy rti-aiops-app first.") from exc
     if (entry.get("itemName") != "rti-aiops-app"
             or str(entry.get("fabricWorkspaceId")).lower() != workspace_id
-            or str(entry.get("fabricTenantId", tenant_id)).lower() != tenant_id):
+            or str(entry.get("fabricTenantId")).lower() != tenant_id):
         raise Error("The active Rayfin item is not rti-aiops-app in the selected workspace and tenant.")
     return item_id
 
@@ -69,6 +69,18 @@ def set_secret(name, value):
         raise Error(f"Rayfin did not confirm setting {name}.")
 
 
+def ledger_object_id(client_id):
+    app = bootstrap.azure_json("ad", "app", "show", "--id", client_id,
+                               "--query", "{id:id,appId:appId,signInAudience:signInAudience}")
+    if (not isinstance(app, dict) or str(app.get("appId")).lower() != client_id
+            or app.get("signInAudience") != "AzureADMyOrg"):
+        raise Error("SRE_LEDGER_CLIENT_ID must identify the selected tenant's single-tenant ledger registration.")
+    try:
+        return str(uuid.UUID(str(app.get("id"))))
+    except ValueError as exc:
+        raise Error("Entra did not return a valid ledger application object ID.") from exc
+
+
 def password_request(object_id, action, body):
     token = bootstrap.azure_cli_token(GRAPH + "/", subscription=os.environ["AZURE_SUBSCRIPTION_ID"])
     request = urllib.request.Request(
@@ -102,19 +114,12 @@ def seed(workspace_id, client_id):
         print("Rayfin ledger settings already present. Kept all three without reading values or rotating credentials.")
         return
 
-    if SECRET not in names:
-        app = bootstrap.azure_json("ad", "app", "show", "--id", client_id,
-                                   "--query", "{id:id,appId:appId,signInAudience:signInAudience}")
-        if (not isinstance(app, dict) or str(app.get("appId")).lower() != client_id
-                or app.get("signInAudience") != "AzureADMyOrg"):
-            raise Error("SRE_LEDGER_CLIENT_ID must identify the selected tenant's single-tenant ledger registration.")
-        object_id = str(uuid.UUID(str(app.get("id"))))
-
+    object_id = ledger_object_id(client_id) if SECRET not in names else None
     for name, value in settings.items():
         if name not in names:
             set_secret(name, value)
 
-    if SECRET not in names:
+    if object_id:
         start = datetime.now(timezone.utc).replace(microsecond=0)
         end = start + timedelta(days=365)
         credential = password_request(object_id, "addPassword", {"passwordCredential": {
@@ -127,11 +132,14 @@ def seed(workspace_id, client_id):
             raise Error("No valid credential ID returned. Inspect SRE_LEDGER_RAYFIN in Entra before retrying.") from exc
         try:
             value = credential.get("secretText")
-            if not isinstance(value, str) or not value.strip() or any(c in value for c in "\r\n\0"):
+            if not isinstance(value, str) or not 8 <= len(value.strip()) <= 1024 or any(c in value for c in "\r\n\0"):
                 raise Error("Graph returned no usable ledger secret.")
             if active_item(workspace_id, tenant_id) != item_id:
                 raise Error("The active Rayfin item changed during ledger setup.")
             set_secret(SECRET, value)
+            confirmed = secret_names()
+            if SECRET not in confirmed:
+                raise Error("Rayfin did not list the new ledger secret after upload.")
         except (Error, KeyboardInterrupt) as exc:
             try:
                 password_request(object_id, "removePassword", {"keyId": key_id})
@@ -139,8 +147,10 @@ def seed(workspace_id, client_id):
                 raise Error(f"Ledger upload failed. Revoke the new Entra credential {key_id} manually. {cleanup}") from exc
             raise Error(f"New ledger credential revoked. Check Rayfin before retrying. {exc}") from exc
         print(f"Created the ledger credential; rotate before {end.date()} UTC.")
+    else:
+        confirmed = secret_names()
 
-    if not (settings.keys() | {SECRET}) <= secret_names():
+    if not (settings.keys() | {SECRET}) <= confirmed:
         raise Error("Rayfin did not confirm all three ledger settings. Check the item and Entra before retrying.")
     print("Verified the three Rayfin ledger setting names on rti-aiops-app. Existing values were retained.")
 

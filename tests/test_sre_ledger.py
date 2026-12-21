@@ -56,7 +56,7 @@ class LedgerTests(unittest.TestCase):
         self.assertNotIn("--subscription", args)
         return self.registration
 
-    def graph(self, request, timeout):
+    def graph(self, request, **_):
         self.assertEqual(request.get_method(), "POST")
         base = f"https://graph.microsoft.com/v1.0/applications/{OBJECT}/"
         self.assertTrue(request.full_url.startswith(base))
@@ -89,7 +89,8 @@ class LedgerTests(unittest.TestCase):
             if self.fail_on == name:
                 return subprocess.CompletedProcess(command, 1, VALUE, VALUE)
             self.writes.append((name, options["input"]))
-            self.names.add(name)
+            if name != "SRE_LEDGER_CLIENT_SECRET" or self.fail_on != "readback":
+                self.names.add(name)
             result = {"name": name}
         return subprocess.CompletedProcess(command, 0, json.dumps({"status": "success", **result}).encode())
 
@@ -132,9 +133,12 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(self.requests, [])
 
     def test_secret_write_failure_revokes_only_the_new_key_and_redacts_command_output(self):
-        self.fail_on = "SRE_LEDGER_CLIENT_SECRET"
-        with self.assertRaisesRegex(azure.Error, "revoked") as failure:
-            self.run_seed()
-        self.assertEqual([action for action, _ in self.requests], ["addPassword", "removePassword"])
-        self.assertEqual(self.requests[1][1], {"keyId": KEY})
-        self.assertNotIn(VALUE.decode(), str(failure.exception) + self.output.getvalue())
+        for cause in ("SRE_LEDGER_CLIENT_SECRET", "readback"):
+            self.fail_on = cause
+            self.requests.clear()
+            with self.subTest(cause=cause):
+                with self.assertRaisesRegex(azure.Error, "revoked") as failure:
+                    self.run_seed()
+                self.assertEqual([action for action, _ in self.requests], ["addPassword", "removePassword"])
+                self.assertEqual(self.requests[1][1], {"keyId": KEY})
+                self.assertNotIn(VALUE.decode(), str(failure.exception) + self.output.getvalue())
