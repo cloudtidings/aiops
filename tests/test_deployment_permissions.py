@@ -1,6 +1,7 @@
 """Exercise the live preflight against read-only ARM, Fabric and CLI fakes."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import base64
 import importlib
 import io
 import json
@@ -66,8 +67,9 @@ class PermissionTests(unittest.TestCase):
     def cli(self, *args, profile=None):
         self.cli_calls.append((args, profile))
         if args[:2] == ("account", "show"):
-            user = {"type": "user"} if profile == "reader" else {"type": self.caller_type, "name": APP}
-            return {"tenantId": TENANT, "id": SUB, "user": user, "environmentName": "AzureCloud"}
+            user = {"type": "user"} if profile in ("reader", "ops", "other-tenant") else {"type": self.caller_type, "name": APP}
+            tenant = APP if profile == "other-tenant" else TENANT
+            return {"tenantId": tenant, "id": SUB, "user": user, "environmentName": "AzureCloud"}
         if args[:3] == ("ad", "sp", "list"):
             return [{"appId": APP, "id": SP}]
         if args[:3] == ("ad", "signed-in-user", "show"):
@@ -197,9 +199,31 @@ class PermissionTests(unittest.TestCase):
         self.assertEqual({profile for _, profile in self.cli_calls}, {None, "reader", "sp"})
         options["KEY_VAULT_READER_PROFILE"] = "sp"
         self.assertEqual(self.run_check(**options)[0], 1)
-        code, text = self.run_check(ENABLE_OPS_AGENT="true")
-        self.assertEqual(code, 1)
-        self.assertIn("requires a signed-in user", text)
+
+    def test_ops_agent_requires_a_user_in_the_selected_tenant_not_an_implicit_reader(self):
+        for profile in ("", "sp", "other-tenant"):
+            with self.subTest(profile=profile):
+                code, text = self.run_check(ENABLE_OPS_AGENT="true", OPS_AGENT_PROFILE=profile,
+                                            KEY_VAULT_READER_PROFILE="reader")
+                self.assertEqual(code, 1, text)
+                self.assertIn("OPS_AGENT_PROFILE", text)
+                self.assertIn("tenant" if profile == "other-tenant" else "requires a signed-in user", text)
+        self.assertNotIn("reader", {profile for _, profile in self.cli_calls})
+        self.assertEqual(self.run_check(OPS_AGENT_PROFILE="other-tenant")[0], 0)
+
+    def test_ops_agent_checks_delegated_access_with_a_separate_or_current_user(self):
+        claims = base64.urlsafe_b64encode(b'{"scp":"Item.ReadWrite.All"}').decode()
+        self.client.token_provider = Mock(return_value=f"test.{claims}.signature")
+        code, text = self.run_check(ENABLE_OPS_AGENT="true", OPS_AGENT_PROFILE="ops")
+        self.assertEqual(code, 0, text)
+        self.assertEqual([args for args, profile in self.cli_calls if profile], [("account", "show")])
+        self.assertIn((("account", "show"), "ops"), self.cli_calls)
+        self.caller_type = "user"
+        self.assertEqual(self.run_check(ENABLE_OPS_AGENT="true")[0], 0)
+        self.client.token_provider.return_value = "not-a-delegated-token"
+        code, text = self.run_check(ENABLE_OPS_AGENT="true", OPS_AGENT_PROFILE="ops")
+        self.assertEqual(code, 1, text)
+        self.assertIn("signed-in user", text)
 
     def test_missing_workspace_identity_requires_user_admin_and_scoped_assignment_rights(self):
         options = dict(ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_IDENTITY="true",

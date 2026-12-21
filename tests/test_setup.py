@@ -83,6 +83,11 @@ from pathlib import Path
 kind, *args = sys.argv[1:]
 with open(os.environ["COMMAND_LOG"], "a") as stream:
     stream.write(json.dumps([kind, *args]) + "\n")
+if os.environ.get("EXPECT_OPS_PROFILE"):
+    if "scripts/check-deployment-permissions.py" in args:
+        assert os.environ["OPS_AGENT_PROFILE"] == os.environ["EXPECT_OPS_PROFILE"]
+    expected = os.environ["EXPECT_OPS_PROFILE"] if "ops-agent" in args else "deployment-profile"
+    assert os.environ.get("AZURE_CONFIG_DIR") == expected, (kind, args)
 if kind == "az":
     if args[:2] == ["account", "show"]:
         print(os.environ["AZURE_TENANT_ID"])
@@ -217,7 +222,8 @@ class SetupTests(unittest.TestCase):
             log = folder / "commands.jsonl"
             env = {key: val for key, val in os.environ.items()
                    if not key.startswith(("ENABLE_", "DEPLOY_", "AZURE_", "FABRIC_", "RUN_DEMO", "UPDATE_SCHEMA",
-                                          "AZMON_", "KEY_VAULT_", "LOG_ANALYTICS_", "WORKSPACE_", "KUSTO_", "ONCALL_"))}
+                                          "AZMON_", "KEY_VAULT_", "LOG_ANALYTICS_", "WORKSPACE_", "KUSTO_", "ONCALL_",
+                                          "OPS_AGENT_"))}
             env.update(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=CLIENT,
                        AZURE_DEPLOYMENT_APP_ID=DEPLOYMENT_APP, FABRIC_ADMIN_PRINCIPAL_ID=FABRIC_ADMIN,
                        FABRIC_CAPACITY_ID=CLIENT, RESOURCE_GROUP="monitoring",
@@ -274,17 +280,34 @@ class SetupTests(unittest.TestCase):
         for confirmation in (("",), ("no",), ()):
             with self.subTest(confirmation=confirmation):
                 result, commands = self.run_setup(
-                    "--interactive", answers=targets + ("", "n", "y", "n") + confirmation,
-                    LOCATION="", DEPLOY_GRAFANA="true", ENABLE_AKS="true", ENABLE_AZMON_CATALOG="true",
+                    "--interactive", answers=targets + ("", "n", "y", "n", "n") + confirmation,
+                    LOCATION="", DEPLOY_GRAFANA="true", ENABLE_AKS="true", ENABLE_AZMON_CATALOG="true", ENABLE_OPS_AGENT="",
                 )
                 self.assertEqual(commands, [])
                 self.assertIn("LOCATION [australiaeast]", result.stderr)
                 self.assertIn("WORKSPACE_NAME [WKS-Observability]", result.stderr)
                 self.assertIn("DEPLOY_GRAFANA=false", result.stdout)
                 self.assertIn("ENABLE_AKS=false", result.stdout)
+                self.assertIn("ENABLE_OPS_AGENT=false", result.stdout)
+                self.assertNotIn("OPS_AGENT_PROFILE", result.stderr)
                 self.assertNotIn("LOG_ANALYTICS_WORKSPACE", result.stderr)
                 self.assertIn("cancelled", result.stderr)
                 self.assertEqual(result.returncode, 0 if confirmation else 1)
+
+    def test_interactive_baseline_defaults_to_ops_agent_and_accepts_a_user_profile(self):
+        result, commands = self.run_setup(
+            "--interactive", answers=("",) * 7 + ("baseline", "n", "n", "", "n", "ops user", "yes"),
+            ENABLE_OPS_AGENT="", AZURE_CONFIG_DIR="deployment-profile", EXPECT_OPS_PROFILE="ops user",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ENABLE_OPS_AGENT [Y/n]", result.stderr)
+        self.assertIn("ENABLE_OPS_AGENT=true", result.stdout)
+        self.assertIn("AppRequests", result.stdout)
+        self.assertIn("OPS_AGENT_PROFILE", result.stderr)
+        self.assertTrue(any("--preflight" in cmd for cmd in commands))
+        self.assertTrue(any("--install-kql" in cmd for cmd in commands))
+        stages = [cmd[cmd.index("--stage") + 1] for cmd in commands if "--stage" in cmd]
+        self.assertEqual(stages, ["kql", "ops-agent"])
 
     def test_interactive_validates_ids_and_passes_confirmed_settings_to_deployment(self):
         result, commands = self.run_setup(
@@ -589,7 +612,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(commands, [])
 
     def test_optional_private_vault_prompts_before_confirmation_and_only_seeds_afterwards(self):
-        answers = ("",) * 7 + ("baseline", "n", "n", "y", "vault-test", "sp-credential",
+        answers = ("",) * 7 + ("baseline", "n", "n", "n", "y", "vault-test", "sp-credential",
                                 "network-group", "existing-vnet", "private-subnet", "dns-group")
         result, commands = self.run_setup("--interactive", answers=answers + ("no",))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -680,6 +703,8 @@ class SetupTests(unittest.TestCase):
     def test_optional_python_integrations_receive_selected_targets(self):
         result, commands = self.run_setup(
             ENABLE_AZMON_CATALOG="true", ENABLE_DATA_AGENT="true", ENABLE_OPS_AGENT="true",
+            OPS_AGENT_PROFILE="user profile", EXPECT_OPS_PROFILE="user profile", AZURE_CONFIG_DIR="deployment-profile",
+            RUN_DEMO="true",
             ENABLE_SRE_AGENT="true", ENABLE_SRE_GRANTS="true",
             LOG_ANALYTICS_RESOURCE_GROUP="source-logs", LOG_ANALYTICS_WORKSPACE="logs",
             AZURE_DEPLOYMENT_APP_ID=CLIENT, FABRIC_SP_PROFILE="isolated-profile",
@@ -700,8 +725,10 @@ class SetupTests(unittest.TestCase):
         sre = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("setup-sre-agent.py")]
         self.assertEqual([cmd[cmd.index("--stage") + 1] for cmd in sre],
                          ["kql", "grants", "data-agent", "ops-agent"])
+        self.assertEqual(commands[-1][:4], ["az", "containerapp", "job", "start"])
         for cmd in sre:
             self.assertEqual(cmd[cmd.index("--database") + 1], "DB-Observability")
+            self.assertEqual(cmd[cmd.index("--workspace-id") + 1], "00000000-0000-0000-0000-000000000005")
 
 
 if __name__ == "__main__":

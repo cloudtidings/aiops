@@ -56,8 +56,8 @@ Deployment scripts and the finite producer use the Python standard library.
 The [validation workflow](.github/workflows/validate.yml) tests the scripts on
 Python 3.10 and 3.15.3. Demo containers default to `python:3.15.3-slim`; only
 the [AKS shop](docs/aks-demo.md) needs the locked OpenTelemetry packages.
-The baseline Azure demonstration does **not** require Docker, Node.js,
-Kubernetes, or an image build.
+The baseline Azure demonstration does **not** require Docker, Kubernetes,
+or an image build. Include Node.js 24+ if deploying the Fabric Operations Agent.
 
 ### Azure and Fabric Access
 
@@ -110,8 +110,10 @@ After signing in, run the guided Bicep deployment in Bash (Git Bash on Windows):
 bash setup.sh --interactive
 ```
 
-Press Enter to accept the displayed defaults. Choose **baseline** for a new
-workspace or **custom** to select individual components. Review the summary
+Press Enter to accept the displayed defaults. For a new workspace, choose
+**baseline** and answer **No** to `ENABLE_OPS_AGENT` (default **Yes**) until
+the [monitoring tables](docs/deployment.md#integration-stages) are ready.
+Choose **custom** to select individual components. Review the summary
 and type `yes` to deploy. Pressing Enter at the final prompt cancels.
 For Azure Monitor mirroring, choose **Service Principal** (default) or
 **Fabric Workspace Identity** (same tenant, no client secret). See
@@ -194,7 +196,8 @@ rather than assuming the baseline `Observability` name works unchanged.
 
 The [Azure SRE Agent runbook](docs/sre-agent.md) stages a review-only hand-off
 from RTI AIOps pages to an Azure SRE Agent, plus a Fabric Data Agent and
-Operations Agent over the same KQL database. Nothing there is deployed by default.
+Operations Agent over the same KQL database. The main script selects Operations
+Agent by default but leaves it stopped for portal review.
 
 ---
 

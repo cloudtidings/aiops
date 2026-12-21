@@ -354,6 +354,8 @@ def resolve(client, args):
         return item['id']
 
     workspace = lookup('/workspaces', args.workspace)
+    if args.workspace_id and workspace.lower() != args.workspace_id:
+        raise Error('The workspace name does not match the requested workspace ID.')
     base = '/workspaces/' + workspace
     eventhouse = lookup(base + '/eventhouses', args.eventhouse)
     database = lookup(base + '/kqlDatabases', args.database)
@@ -738,6 +740,7 @@ def build_parser():
     parser.add_argument('--apply', action='store_true', help='perform the stage; without it every stage is an offline dry run')
     parser.add_argument('--live', action='store_true', help='smoke only: run read-only live checks')
     parser.add_argument('--workspace', default='AIops Workspace')
+    parser.add_argument('--workspace-id', type=bootstrap.uuid_argument, help='Require this ID for the named workspace.')
     parser.add_argument('--eventhouse', default='AIops')
     parser.add_argument('--database', default='AIops')
     parser.add_argument('--app', default='rti-aiops-app')

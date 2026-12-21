@@ -277,6 +277,24 @@ def check_monitor(checks, arm, principal, mode):
     return reader
 
 
+def check_ops_agent(checks, caller):
+    profile = os.environ.get("OPS_AGENT_PROFILE")
+    source = "OPS_AGENT_PROFILE" if profile else "deployment login"
+    sre = load_script("setup-sre-agent")
+    try:
+        user = account(profile) if profile else caller
+        if user.get("type") != "user":
+            raise Error("ENABLE_OPS_AGENT requires a signed-in user. Set OPS_AGENT_PROFILE to a user Azure CLI "
+                        "directory in the configured tenant or set ENABLE_OPS_AGENT=false.")
+        sre.require_delegated_user(fabric_client(profile))
+    except (Error, sre.Error) as exc:
+        checks.block(f"Operations Agent ({source}): {exc}")
+        return
+    print(f"PASS: Operations Agent has a delegated user login in the configured tenant ({source}).")
+    if profile:
+        checks.unknown("Operations Agent user's access to the target workspace and KQL database.")
+
+
 def main(providers):
     checks = Checks()
     try:
@@ -291,8 +309,8 @@ def main(providers):
                 if enabled("DEPLOY_KEY_VAULT"):
                     raise Error("WorkspaceIdentity cannot be combined with private SP secret deployment.")
             print("Azure Monitor mirroring credential: " + mode)
-        if enabled("ENABLE_OPS_AGENT") and caller["type"] != "user":
-            checks.block("ENABLE_OPS_AGENT requires a signed-in user. Disable it for service-principal deployment.")
+        if enabled("ENABLE_OPS_AGENT"):
+            check_ops_agent(checks, caller)
         if enabled("ENABLE_APPS"):
             checks.unknown("Rayfin requires its own user login. Graph permission to configure the SPA is not tested.")
         checks.unknown("Tenant-level Fabric policies, Azure Policy, deny assignments and actual writes are not tested.")

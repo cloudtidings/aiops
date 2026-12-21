@@ -26,9 +26,12 @@ Setup asks for missing IDs and shows editable defaults for the administrator
 type, resource groups, region, workspace, Eventhouse and database. Press Enter
 to keep a value in brackets. Choose a component set:
 
-- **baseline** (default, recommended for a new workspace): choose whether to
-  deploy Grafana, Fabric dashboards and an optional private vault. Create the collector and demo job
-  without starting the job, updating an existing schema or enabling integrations.
+- **baseline** (default): choose Grafana, Fabric dashboards, Fabric Operations
+  Agent and an optional private vault. Setup creates the collector and demo job
+  without starting the job, updating the baseline schema or enabling other integrations.
+  **Operations Agent defaults to Yes** (`ENABLE_OPS_AGENT=true`). For a new
+  workspace, choose **No** until the [monitoring tables](#integration-stages)
+  are ready. Baseline does not set up Azure Monitor mirroring.
 - **custom**: choose each stage. Disabling AKS also disables provisioning and RUM.
 - **current**: use the same stage switches as `--apply`, including their defaults.
 
@@ -45,7 +48,7 @@ any Azure or Fabric calls. After confirmation, the same deployment steps and
 permissions as `--apply` apply.
 
 For non-interactive use, set environment variables instead. Missing required
-inputs stop `--apply`. This example selects the baseline:
+inputs stop `--apply`. This example selects the baseline for a **new workspace**:
 
 ```bash
 export AZURE_TENANT_ID='<tenant UUID>'
@@ -68,7 +71,8 @@ export DEPLOY_KEY_VAULT=false
 export ENABLE_AZMON_IDENTITY=false ENABLE_AZMON_CONNECTION=false ENABLE_AZMON_CATALOG=false
 export ENABLE_AKS=false ENABLE_RUM=false ENABLE_EVENT_HUBS=false ENABLE_APPS=false
 export ENABLE_MONITORING=false ENABLE_SRE_AGENT=false ENABLE_DATA_AGENT=false
-export ENABLE_OPS_AGENT=false ENABLE_SRE_GRANTS=false UPDATE_SCHEMA=false
+export ENABLE_SRE_GRANTS=false UPDATE_SCHEMA=false
+export ENABLE_OPS_AGENT=false  # First run only: no monitoring tables yet. Defaults to true.
 
 az login --tenant "$AZURE_TENANT_ID"
 bash setup.sh --plan
@@ -88,9 +92,26 @@ The job and AKS Python containers default to `python:3.15.3-slim`. Set
 
 ### Sign in and check permissions
 
+**A user can run setup without a service principal (SP) profile.** The
+`AZURE_DEPLOYMENT_APP_ID` is still required for the workspace Contributor grant.
+`FABRIC_SP_PROFILE` is only required for the Azure Monitor connection or catalog
+in `ServicePrincipal` mode (the full `--apply` defaults). Neither **baseline**
+nor `WorkspaceIdentity` mirroring requires that profile.
+
+To sign in as a specific deployment user, select a separate Azure CLI directory
+and use [device code sign-in](https://learn.microsoft.com/cli/azure/authenticate-azure-cli-interactively).
+Open the displayed link in a private browser window, choose **Use another
+account** if prompted, sign in as the intended user and verify the result:
+
+```bash
+export AZURE_CONFIG_DIR="$HOME/.azure-aiops-user"
+az login --tenant "$AZURE_TENANT_ID" --use-device-code
+az account show --query '{user:user.name,type:user.type,tenant:tenantId}' -o table
+```
+
 #### Run setup from a service principal profile
 
-Use this option **instead of** the user `az login` above. In Bash (Git Bash
+Use this option **instead of** the deployment user login above. In Bash (Git Bash
 on Windows), replace the three placeholders and sign in to an isolated Azure
 CLI profile. `AZURE_CONFIG_DIR` selects the identity that runs `setup.sh`;
 setting `FABRIC_SP_PROFILE` alone only selects the SP for Azure Monitor mirroring.
@@ -134,21 +155,39 @@ For [certificate sign-in](https://learn.microsoft.com/cli/azure/authenticate-azu
 replace the parenthesized block with `az login --service-principal --username "$AZURE_DEPLOYMENT_APP_ID" --tenant "$AZURE_TENANT_ID" --certificate "$SP_PEM" --output none`
 using a protected PEM containing the private key and certificate.
 
-After verifying the login, run this from the repository root in **the same
-Bash session**:
+For **Operations Agent** (enabled by default), select a separate Azure CLI
+directory signed in as a user in the same tenant. The user needs permission to
+create or update the agent in the target workspace and read the KQL database.
+Skip this step if you disable the agent. To choose a specific user without
+changing the deployment login, run in the same Bash session:
 
 ```bash
-export ENABLE_OPS_AGENT=false
+export OPS_AGENT_PROFILE="$HOME/.azure-aiops-ops-user"
+AZURE_CONFIG_DIR="$OPS_AGENT_PROFILE" az login --tenant "$AZURE_TENANT_ID" \
+  --use-device-code --allow-no-subscriptions --output none
+AZURE_CONFIG_DIR="$OPS_AGENT_PROFILE" az account show \
+  --query '{user:user.name,type:user.type,tenant:tenantId}' -o table
+```
+
+Verify `type` is `user` and the user and tenant are correct. Setup checks
+the profile and delegated Fabric token before writes. Only the Operations
+Agent stage runs under this user; the KQL, grants and Data Agent stages still
+use the deployment login. Setup never selects the Key Vault reader implicitly.
+
+From the repository root, run:
+
+```bash
 bash setup.sh --interactive
 ```
 
-Choose **baseline** or **custom**. Leave Operations Agent disabled because
-it requires a user. If enabling Azure Monitor mirroring, select **Service
+Choose **baseline** or **custom**. If enabling Azure Monitor mirroring, select **Service
 Principal**. The connection stage still needs a signed-in user in
 `KEY_VAULT_READER_PROFILE`, and Rayfin apps require a separate user sign-in.
 
 For **non-interactive setup**, first set all the baseline variables above,
-skip the user login and use the SP profile instead. Run `bash setup.sh --plan`
+skip the deployment user login and use the SP profile instead. After the
+monitoring tables are ready, use `export ENABLE_OPS_AGENT=true` to reverse
+the first-run opt-out. Run `bash setup.sh --plan`
 and `bash setup.sh --check-permissions` in that session. After reviewing the
 results, run `bash setup.sh --apply` to deploy without a confirmation prompt.
 
@@ -173,7 +212,7 @@ After preflight, **every deployment** creates
 workspace. Set `WORKSPACE_ID` only to pin an existing workspace. An ID, name
 or capacity mismatch stops setup; it never replaces or moves that workspace.
 Setup pins the verified workspace ID for app and monitoring checks, Eventhouse
-and database provisioning, and RUM schema updates.
+and database provisioning, RUM schema updates and Fabric agent deployment.
 
 Both workspace grants are required, even with Azure Monitor disabled:
 
@@ -296,7 +335,8 @@ following stages run **after** workspace access is verified:
 | `ENABLE_AZMON_CATALOG` | Mirrors **all current and future tables** at the root scope and registers materialized tables in the [existing Eventhouse](#use-the-existing-eventhouse) on each run. Set `AZMON_CATALOG_NAME` and, for SP mode only, `FABRIC_SP_PROFILE`. Without the connection stage, also supply `AZMON_CONNECTION_ID` and `LOG_ANALYTICS_WORKSPACE_ID` (customer GUID). |
 | `ENABLE_MONITORING` | Installs monitoring KQL and reconciles **stopped** rules. Requires Node.js 24+ and approved `AIOPS_EMAIL` and `AIOPS_TEAMS` recipients. Delivery canary and enabling notifications remain separate approvals. |
 | `ENABLE_SRE_AGENT` | Provisions and verifies the Azure SRE Agent in the monitoring group. Requires `SRE_REVIEWED_SHA256` from the existing provisioner's plan and `SRE_APPROVED_REGION`; the SRE portal gates remain separate. |
-| `ENABLE_DATA_AGENT`, `ENABLE_OPS_AGENT` | Install prerequisite monitoring/SRE KQL and deploy the requested Fabric agents. Operations Agent stays stopped pending portal review. |
+| `ENABLE_DATA_AGENT`, `ENABLE_OPS_AGENT` | Install prerequisite monitoring/SRE KQL and deploy the requested Fabric agents. Require Node.js 24+ and the monitoring tables above. Operations Agent defaults to `true` and stays [stopped pending portal review](sre-agent.md#6-operations-agent). |
+| `OPS_AGENT_PROFILE` | Azure CLI directory for the Operations Agent user, not a username. Leave blank to use the current user. Required when the deployment login is a service principal and `ENABLE_OPS_AGENT=true`. |
 | `ENABLE_SRE_GRANTS` | Installs prerequisite KQL and applies explicit ledger/reader grants. Requires `SRE_LEDGER_CLIENT_ID` and `SRE_AGENT_IDENTITY_CLIENT_ID`. |
 
 All Azure Monitor stages require `AZURE_DEPLOYMENT_APP_ID`,

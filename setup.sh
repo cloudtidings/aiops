@@ -158,7 +158,7 @@ selection=current
 choose_components() {
   local flag
   printf '\nComponents:\n' >&2
-  printf '  baseline - new workspace: choose dashboards and optional private vault; skip integrations, job execution and schema updates\n' >&2
+  printf '  baseline - choose dashboards, Operations Agent and private vault; skip other integrations, job execution and schema updates\n' >&2
   printf '  custom   - choose each stage (Enter keeps its configured value)\n' >&2
   printf '  current  - use environment switches as-is (default on except private vault)\n' >&2
   while true; do
@@ -171,12 +171,14 @@ choose_components() {
     esac
   done
   for flag in "${flags[@]}"; do
-    if [[ "$selection" == baseline && "$flag" != DEPLOY_* ]] ||
-       [[ "$ENABLE_AKS" == false && ( "$flag" == PROVISION_AKS || "$flag" == ENABLE_RUM ) ]]; then
+    if [[ "$selection" == baseline && "$flag" == ENABLE_OPS_AGENT ]]; then
+      printf 'Fabric Operations Agent needs Node.js 24+, a signed-in user and existing monitoring tables. Choose No for a new workspace.\n' >&2
+    elif [[ "$selection" == baseline && "$flag" != DEPLOY_* ]] ||
+         [[ "$ENABLE_AKS" == false && ( "$flag" == PROVISION_AKS || "$flag" == ENABLE_RUM ) ]]; then
       printf -v "$flag" '%s' false
-    else
-      prompt_switch "$flag"
+      continue
     fi
+    prompt_switch "$flag"
   done
 }
 
@@ -275,6 +277,10 @@ show_plan() {
   if [[ "$install_monitoring_kql" == true ]]; then
     printf 'Monitoring KQL requires queryable external tables: AppRequests, AppTraces, ContainerLogV2.\n'
   fi
+  if [[ "$ENABLE_OPS_AGENT" == true ]]; then
+    printf 'Operations Agent: deploy stopped using %s. Requires Node.js 24+ and a signed-in Fabric user.\n' \
+      "${OPS_AGENT_PROFILE:-the current Azure CLI login}"
+  fi
   if [[ "$aiops_sources" == combined ]]; then
     printf 'Install monitoring KQL before publishing RTI AIOps with combined Azure Monitor and OTel inputs.\n'
   elif [[ "$ENABLE_APPS" == true ]]; then
@@ -370,6 +376,10 @@ if [[ "$ENABLE_SRE_AGENT" == true && "$mode" != --check-permissions ]]; then
   require SRE_REVIEWED_SHA256 'digest of the reviewed SRE Agent plan'
   require SRE_APPROVED_REGION 'type the region only after approving residency, model and cost'
 fi
+if [[ "$ENABLE_OPS_AGENT" == true && "$mode" == --interactive && -z "${OPS_AGENT_PROFILE:-}" ]]; then
+  ask 'OPS_AGENT_PROFILE (Azure CLI user directory for Operations Agent only; required for a service principal deployment, Enter for the current user)'
+  export OPS_AGENT_PROFILE="$REPLY"
+fi
 if [[ "$ENABLE_SRE_GRANTS" == true && "$mode" != --check-permissions ]]; then
   require SRE_LEDGER_CLIENT_ID
   require SRE_AGENT_IDENTITY_CLIENT_ID
@@ -445,7 +455,7 @@ monitoring_args=(--workspace "$WORKSPACE_NAME" --eventhouse "$EVENTHOUSE_NAME")
 if [[ "$install_monitoring_kql" == true && "$ENABLE_AZMON_CATALOG" == false ]]; then
   "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
     --database "$KUSTO_DATABASE" --preflight monitoring \
-    || fail "Workspace access is configured, but Fabric prerequisites are not ready. Run the baseline first; see docs/deployment.md."
+    || fail "Workspace access is configured, but monitoring inputs are not ready. For a new workspace, run baseline with ENABLE_OPS_AGENT=false, then prepare the external tables. See docs/deployment.md."
 fi
 for provider in "${providers[@]}"; do
   state="$(az provider show --namespace "$provider" --query registrationState -o tsv)"
@@ -700,7 +710,7 @@ if [[ "$ENABLE_SRE_AGENT" == true ]]; then
     --reviewed-sha256 "$SRE_REVIEWED_SHA256" --approve-region "$SRE_APPROVED_REGION"
   "$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage verify --live
 fi
-sre_setup_args=("${monitoring_args[@]}" --resource-group "$RESOURCE_GROUP" \
+sre_setup_args=("${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" --resource-group "$RESOURCE_GROUP" \
   --sre-agent "$SRE_AGENT_NAME" --tenant-id "$AZURE_TENANT_ID")
 if [[ "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
   "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage kql --apply
@@ -713,7 +723,10 @@ if [[ "$ENABLE_DATA_AGENT" == true ]]; then
   "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage data-agent --apply
 fi
 if [[ "$ENABLE_OPS_AGENT" == true ]]; then
-  "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage ops-agent --apply
+  (
+    if [[ -n "${OPS_AGENT_PROFILE:-}" ]]; then export AZURE_CONFIG_DIR="$OPS_AGENT_PROFILE"; fi
+    "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage ops-agent --apply
+  )
   printf 'Operations Agent deployed STOPPED. Knowledge source, playbook and start remain portal gates.\n'
 fi
 if [[ "$RUN_DEMO" == true ]]; then

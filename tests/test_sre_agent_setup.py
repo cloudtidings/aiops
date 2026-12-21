@@ -327,6 +327,15 @@ class OpsAgentStageTests(unittest.TestCase):
                 self.apply(client)
             self.assertEqual(client.writes, [])
 
+    def test_user_profile_cannot_target_a_different_workspace_with_the_same_name(self):
+        client = FakeFabric()
+        with self.assertRaisesRegex(s.Error, 'workspace ID'):
+            run_main('--stage', 'ops-agent', '--workspace-id', str(uuid.uuid4()), '--apply', client=client)
+        self.assertEqual(client.writes, [])
+        code, output = run_main('--stage', 'ops-agent', '--workspace-id', WS, '--apply', client=client)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(client.writes, ['create'])
+
     def test_creates_stopped_then_is_idempotent_and_never_stops_a_running_agent_silently(self):
         client = FakeFabric()
         self.assertIn('portal gate', self.apply(client))
