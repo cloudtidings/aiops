@@ -167,13 +167,27 @@ def check_vault(checks, arm, group_exists, vault_registered, reader):
 
 def check_workspace(checks, client, principal, mode):
     env = os.environ
+    broker = enabled("ENABLE_EVENT_HUBS")
     args = argparse.Namespace(
         workspace_id=env.get("WORKSPACE_ID"), workspace_name=env["WORKSPACE_NAME"],
         capacity_id=env["FABRIC_CAPACITY_ID"],
-        workspace_identity_principal_id=env["FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID"]
-        if enabled("ENABLE_EVENT_HUBS") else None,
+        workspace_identity_principal_id=env.get("FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID") if broker else None,
     )
     workspace_id = bootstrap.find_workspace_id(client, args)
+    mirror_principal = None
+    if workspace_id:
+        workspace = bootstrap.verify_workspace(client, workspace_id, args)
+        if broker or mode == azmon.WORKSPACE:
+            mirror_principal = bootstrap.workspace_principal(workspace, workspace_id)
+    provision = mode == azmon.WORKSPACE and not mirror_principal and enabled("ENABLE_AZMON_IDENTITY")
+    if broker:
+        if mirror_principal:
+            print(f"PASS: Event Hubs receiver is the Fabric workspace identity ({mirror_principal}).")
+        elif provision:
+            print("PLAN: Event Hubs will use the workspace identity provisioned by Azure Monitor setup.")
+        else:
+            raise Error("Event Hubs needs a Fabric workspace identity. Use AZMON_AUTH_MODE=WorkspaceIdentity with "
+                        "ENABLE_AZMON_IDENTITY=true to provision it, or set ENABLE_EVENT_HUBS=false.")
     if not workspace_id:
         capacities = [c for c in client.list_all("/capacities") if c["id"].lower() == args.capacity_id.lower()]
         if len(capacities) != 1 or capacities[0].get("state") != "Active":
@@ -183,9 +197,6 @@ def check_workspace(checks, client, principal, mode):
                        "workspace roles and Database Admin can only be checked after creation.")
         return
 
-    workspace = bootstrap.verify_workspace(client, workspace_id, args)
-    mirror_principal = azmon.workspace_principal(workspace, workspace_id) if mode == azmon.WORKSPACE else None
-    provision = mode == azmon.WORKSPACE and not mirror_principal and enabled("ENABLE_AZMON_IDENTITY")
     base = "/workspaces/" + workspace_id
     try:
         changes, _, _ = bootstrap.workspace_role_plan(

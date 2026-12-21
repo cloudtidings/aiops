@@ -4,7 +4,7 @@ import argparse
 import os
 import uuid
 
-from azure_deployment import Error
+from azure_deployment import Error, bootstrap
 
 
 SP = "ServicePrincipal"
@@ -12,6 +12,7 @@ WORKSPACE = "WorkspaceIdentity"
 DEFAULT_AUTH_MODE = WORKSPACE
 SOURCE_TYPE = "AzureMonitorMirroredCatalog"
 SKILL_HEADER = {"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli"}
+workspace_principal = bootstrap.workspace_principal
 
 
 def auth_mode(value):
@@ -30,20 +31,6 @@ def verify_user(user):
     if user.get("type") != "user":
         raise Error("WorkspaceIdentity requires a signed-in Azure CLI user in the Fabric and Log Analytics tenant. "
                     "For service principal mirroring, set AZMON_AUTH_MODE=ServicePrincipal.")
-
-
-def workspace_principal(workspace, workspace_id):
-    if workspace.get("id", "").lower() != workspace_id.lower():
-        raise Error("Fabric returned a different workspace for the requested identity.")
-    identity = workspace.get("workspaceIdentity")
-    if identity is None:
-        return None
-    try:
-        principal = str(uuid.UUID(str(identity["servicePrincipalId"])))
-        uuid.UUID(str(identity["applicationId"]))
-    except (KeyError, TypeError, ValueError) as exc:
-        raise Error("Incomplete Fabric workspace identity. Check provisioning before retrying.") from exc
-    return principal
 
 
 def connection_matches(item, source_id, mode):

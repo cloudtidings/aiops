@@ -476,8 +476,23 @@ def find_workspace_id(client, args):
     if workspace:
         return workspace["id"]
     if getattr(args, "workspace_identity_principal_id", None):
-        raise FabricError("Event Hubs requires an existing Fabric workspace identity. Bootstrap with ENABLE_EVENT_HUBS=false first.")
+        raise FabricError("No matching workspace for the pinned Event Hubs receiver. For a new workspace, "
+                          "unset FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID and enable Workspace Identity setup.")
     return None
+
+
+def workspace_principal(workspace, workspace_id):
+    if workspace.get("id", "").lower() != workspace_id.lower():
+        raise FabricError("Fabric returned a different workspace for the requested identity.")
+    identity = workspace.get("workspaceIdentity")
+    if identity is None:
+        return None
+    try:
+        principal = str(uuid.UUID(str(identity["servicePrincipalId"])))
+        uuid.UUID(str(identity["applicationId"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FabricError("Incomplete Fabric workspace identity. Check provisioning before retrying.") from exc
+    return principal
 
 
 def verify_workspace(client, workspace_id, args):
@@ -489,9 +504,14 @@ def verify_workspace(client, workspace_id, args):
         raise FabricError("Existing workspace is not on the requested capacity. Assign it deliberately in Fabric or choose a new workspace; this script never migrates a workspace.")
     identity_id = getattr(args, "workspace_identity_principal_id", None)
     if identity_id:
-        identity = workspace.get("workspaceIdentity") or {}
-        if (identity.get("servicePrincipalId") or "").lower() != identity_id.lower():
-            raise FabricError("The Fabric workspace identity is missing or does not match the Event Hubs receiver principal ID.")
+        principal = workspace_principal(workspace, workspace_id)
+        if not principal:
+            raise FabricError("The selected workspace has no workspace identity. Unset FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID "
+                              "and use AZMON_AUTH_MODE=WorkspaceIdentity with ENABLE_AZMON_IDENTITY=true to provision it.")
+        if principal != identity_id.lower():
+            raise FabricError("FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID does not match the selected workspace identity. "
+                              f"Event Hubs needs its service principal object ID ({principal}), not an application ID. "
+                              "Check the workspace and correct the ID or unset it for automatic discovery.")
     return workspace
 
 
@@ -599,6 +619,8 @@ def parse_args():
     mode.add_argument("--list-capacities", action="store_true", help="List accessible Fabric capacities and exit; makes no changes.")
     mode.add_argument("--workspace-only", action="store_true",
                       help="Create or reuse the workspace, verify both role grants and print only the workspace ID.")
+    mode.add_argument("--event-hubs-receiver", action="store_true",
+                      help="Read the verified workspace identity object ID for Event Hubs without making changes.")
     parser.add_argument("--capacity-id", type=uuid_argument, help="Fabric capacity UUID, not the Azure ARM ID.")
     parser.add_argument("--workspace-id", type=uuid_argument, help="Use this existing dedicated demo workspace instead of finding one by name.")
     parser.add_argument("--workspace-name", help="Workspace display name; checked against --workspace-id if both are supplied.")
@@ -618,9 +640,11 @@ def parse_args():
         args.workspace_name = "fabric-rti-observability"
     if not args.list_capacities and not args.capacity_id:
         parser.error("--capacity-id is required unless --list-capacities is specified")
+    if args.event_hubs_receiver and not args.workspace_id:
+        parser.error("--event-hubs-receiver requires --workspace-id")
     if args.workspace_only or args.deployment_app_id or args.admin_principal_id:
-        if args.list_capacities or not (args.deployment_app_id and args.admin_principal_id):
-            parser.error("Workspace access requires both --deployment-app-id and --admin-principal-id, without --list-capacities")
+        if args.list_capacities or args.event_hubs_receiver or not (args.deployment_app_id and args.admin_principal_id):
+            parser.error("Workspace grants require both --deployment-app-id and --admin-principal-id outside read-only modes")
     for name in (args.eventhouse_name, args.database_name):
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
             parser.error("Eventhouse and database names may contain only letters, digits, underscores, periods and hyphens")
@@ -629,7 +653,8 @@ def parse_args():
 
 def main():
     args = parse_args()
-    client = FabricClient(request_headers={"x-ms-fabric-skill": "eventhouse-cli"})
+    skill = "azmon-mirroredcatalogs-operations-cli" if args.event_hubs_receiver else "eventhouse-cli"
+    client = FabricClient(request_headers={"x-ms-fabric-skill": skill})
     try:
         if args.list_capacities:
             capacities = client.list_all("/capacities")
@@ -637,6 +662,13 @@ def main():
             return 0
         if args.workspace_only:
             print(ensure_workspace(client, args))
+            return 0
+        if args.event_hubs_receiver:
+            workspace = verify_workspace(client, args.workspace_id, args)
+            principal = workspace_principal(workspace, args.workspace_id)
+            if not principal:
+                raise FabricError("No Fabric workspace identity available for the Event Hubs receiver after setup.")
+            print(principal)
             return 0
         schema = args.schema_file.read_text()
         result = bootstrap(client, args, schema)

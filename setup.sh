@@ -247,7 +247,11 @@ show_plan() {
   for flag in "${flags[@]}"; do
     printf '%s=%s\n' "$flag" "${!flag}"
   done
-  printf 'PROVISION_AKS is used only with ENABLE_AKS=true. Event Hubs creates only the broker foundation.\n'
+  printf 'PROVISION_AKS is used only with ENABLE_AKS=true.\n'
+  if [[ "$ENABLE_EVENT_HUBS" == true ]]; then
+    printf 'Event Hubs (broker only): verify the Fabric workspace identity for Data Receiver on the hub (%s).\n' \
+      "${FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID:-automatic discovery}"
+  fi
   if [[ "$ENABLE_APPS" == true ]]; then
     printf 'Apps: prepare on-call tables; grant %s %s Database Viewer on %s and Table Ingestor on OnCallRoster only.\n' \
       "$ONCALL_PRINCIPAL_TYPE" "${ONCALL_PRINCIPAL_ID:-<ONCALL_PRINCIPAL_ID>}" "$KUSTO_DATABASE"
@@ -329,7 +333,10 @@ if [[ "$ENABLE_AKS" == true && "$mode" != --check-permissions ]]; then
   fi
 fi
 [[ "$ENABLE_RUM" == false || "$ENABLE_AKS" == true ]] || fail "ENABLE_RUM requires ENABLE_AKS and its workload identity."
-if [[ "$ENABLE_EVENT_HUBS" == true ]]; then require FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID; fi
+if [[ "$ENABLE_EVENT_HUBS" == true && -n "${FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID:-}" ]]; then
+  [[ "$FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID" =~ $uuid_pattern ]] \
+    || fail "FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID must be an object UUID. Unset it for automatic discovery."
+fi
 if [[ "$azmon_enabled" == true ]]; then
   for name in LOG_ANALYTICS_RESOURCE_GROUP LOG_ANALYTICS_WORKSPACE; do require "$name"; done
 fi
@@ -445,6 +452,9 @@ tenant="$(az account show --query tenantId -o tsv)"
 az bicep version
 
 workspace_args=(--capacity-id "$FABRIC_CAPACITY_ID" --workspace-name "$WORKSPACE_NAME" --eventhouse-name "$EVENTHOUSE_NAME")
+if [[ "$ENABLE_EVENT_HUBS" == true && -n "${FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID:-}" ]]; then
+  workspace_args+=(--workspace-identity-principal-id "$FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID")
+fi
 workspace_id_args=()
 if [[ -n "${WORKSPACE_ID:-}" ]]; then workspace_id_args+=(--workspace-id "$WORKSPACE_ID"); fi
 FABRIC_WORKSPACE_ID="$("$PYTHON" scripts/bootstrap-fabric.py --workspace-only "${workspace_args[@]}" \
@@ -455,9 +465,6 @@ FABRIC_WORKSPACE_ID="${FABRIC_WORKSPACE_ID%$'\r'}"
 [[ "$FABRIC_WORKSPACE_ID" =~ $uuid_pattern ]] || fail "Fabric workspace setup returned an invalid workspace ID."
 printf 'Verified Fabric workspace access for %s.\n' "$WORKSPACE_NAME"
 workspace_args+=(--workspace-id "$FABRIC_WORKSPACE_ID")
-if [[ "$ENABLE_EVENT_HUBS" == true ]]; then
-  workspace_args+=(--workspace-identity-principal-id "$FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID")
-fi
 monitoring_args=(--workspace "$WORKSPACE_NAME" --eventhouse "$EVENTHOUSE_NAME")
 if [[ "$install_monitoring_kql" == true && "$ENABLE_AZMON_CATALOG" == false ]]; then
   "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
@@ -682,10 +689,14 @@ if [[ "$ENABLE_RUM" == true ]]; then
     --database-name "$KUSTO_DATABASE" --subjects rum > "$OUTPUT_DIR/rum-dashboards.local.json"
 fi
 if [[ "$ENABLE_EVENT_HUBS" == true ]]; then
+  receiver_id="$("$PYTHON" scripts/bootstrap-fabric.py --event-hubs-receiver "${workspace_args[@]}")" \
+    || fail "Cannot verify the Fabric workspace identity. Event Hubs deployment stopped."
+  receiver_id="${receiver_id%$'\r'}"
+  [[ "$receiver_id" =~ $uuid_pattern ]] || fail "Invalid Event Hubs receiver object ID returned by Fabric."
   az deployment group create --name aiops-event-hubs --resource-group "$RESOURCE_GROUP" \
     --template-file infra/optional/event-hubs.bicep --parameters \
     "collectorPrincipalId=$COLLECTOR_PRINCIPAL_ID" \
-    "fabricWorkspaceIdentityPrincipalId=$FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID" --output none
+    "fabricWorkspaceIdentityPrincipalId=$receiver_id" --output none
   printf 'Broker foundation deployed. Eventstream, Kafka exporter and projections still require separate implementation.\n'
 fi
 
