@@ -18,6 +18,7 @@ Validate locally only. Do not record secrets or actual resource identifiers here
 ## 3. Components
 
 - `setup.sh`: Bash orchestration, interactive choices and Azure CLI.
+- `scripts/check-deployment-permissions.py`: read-only deployment preflight.
 - `scripts/deploy-aiops-monitoring.py` and `fabric/oncall.kql`: Fabric KQL
   schema, checks and role assignments.
 - `infra/optional/`: standalone resource-group Bicep templates.
@@ -49,6 +50,10 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
   grants the configured reader user Key Vault Secrets User on that secret.
   Reading the secret for the connection requires private connectivity and DNS.
 - Document using a separate Azure CLI service-principal profile for setup.
+- Check Azure actions and Fabric roles in standalone `--check-permissions`,
+  before `--apply` writes and after interactive confirmation. Report
+  unverified permissions separately and stop on blockers. Do not elevate
+  the deployment account or read any secret value in preflight.
 
 ## 6. Provisioning limits
 
@@ -82,6 +87,8 @@ subscription. Check live limits, available IPs and permissions before applying.
 - [x] Confirm requirements, offline context and deployment approach.
 - [x] Verify Azure contracts and finalize the resource inventory.
 - [x] Confirm plan: both stages, Group by default or an individual User.
+- [x] Add and test on-call schema preparation and verified grants.
+- [ ] Add standalone and automatic read-only permission checks.
 - [ ] Implement the optional deployment and document its inputs.
 - [ ] Check private networking, secret handling and least-privilege access.
 - [ ] Run offline checks.
