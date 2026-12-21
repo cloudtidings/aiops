@@ -197,8 +197,8 @@ def checked_kusto_tables(payload):
     return tables
 
 
-def kusto_rows(client, uri, database, text, mgmt=False):
-    """Read the primary result from a query or a .show command."""
+def kusto_table(client, uri, database, text, mgmt=False):
+    """Read the complete primary result, retaining Kusto column types."""
     url = kusto_management_url(uri)
     body = {"db": database, "csl": text}
     if mgmt:
@@ -222,17 +222,30 @@ def kusto_rows(client, uri, database, text, mgmt=False):
     if not tables or tables[0].get("TableName") in (
             "QueryStatus", "QueryCompletionInformation", "TableOfContents", "ExtendedProperties"):
         raise FabricError("Kusto returned no complete result table.")
-    names = [column["ColumnName"] for column in tables[0]["Columns"]]
+    return tables[0]
+
+
+def kusto_rows(client, uri, database, text, mgmt=False):
+    """Read the primary result from a query or a .show command."""
+    table = kusto_table(client, uri, database, text, mgmt=mgmt)
+    names = [column["ColumnName"] for column in table["Columns"]]
     if not names or len(set(names)) != len(names):
         raise FabricError("Missing or duplicate Kusto result columns.")
-    return [dict(zip(names, row)) for row in tables[0]["Rows"]]
+    return [dict(zip(names, row)) for row in table["Rows"]]
+
+
+def database_role_expression(role):
+    # Fabric can qualify a role with the item ID returned by current_database(), not the display name.
+    return (f'iff(Role =~ strcat("Database ", current_database(), " {role}"), '
+            f'"Database {role}", Role)')
 
 
 def has_database_admin(client, uri, database):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", database):
         raise FabricError("Invalid database name for the role check.")
-    roles = kusto_rows(client, uri, database,
-                       f".show database ['{database}'] principal roles | project Role", mgmt=True)
+    query = (f".show database ['{database}'] principal roles\n"
+             f"| project Role = {database_role_expression('Admin')}")
+    roles = kusto_rows(client, uri, database, query, mgmt=True)
     admin_roles = {"Database Admin", f"Database {database} Admin", "DatabaseAdmin", "AllDatabasesAdmin",
                    "All Databases Admin"}
     return any(row.get("Role") in admin_roles for row in roles)

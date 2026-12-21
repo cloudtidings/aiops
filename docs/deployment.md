@@ -321,7 +321,16 @@ After workspace access and resource group setup, deployment proceeds through
 the Azure foundation, Eventhouse and database bootstrap, verified Database
 Ingestor grant, collector runtime, separate job, and dashboards.
 [`grant-collector-ingestion.py`](../scripts/grant-collector-ingestion.py)
-verifies the exact application principal before the collector can start.
+checks the collector's exact application and tenant IDs before granting access.
+It reuses a verified grant on retry. If the grant is missing, it adds it and
+checks again. An inconclusive check stops setup before the collector can start.
+
+Fabric may report `Database <item-ID> Ingestor` instead of using the database
+display name. Setup recognizes the selected database's internal ID from
+`current_database()` when checking Ingestor, Viewer and Admin roles. If an
+earlier run stopped at collector verification, rerun setup with the same
+settings. No broader role is needed.
+
 The script reads resource IDs and endpoints from deployment outputs instead of
 hard-coding them. Results and optional AKS state are in the ignored `output/`
 directory; `OUTPUT_DIR` can override it except when deploying the apps.

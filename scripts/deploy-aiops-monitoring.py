@@ -196,10 +196,10 @@ def setup_oncall(client, uri, args):
     prefix = 'aadgroup' if args.oncall_principal_type == 'Group' else 'aaduser'
     principal = f'{prefix}={args.setup_oncall};{args.tenant_id}'
 
-    def ensure_role(scope, role, label, named_label):
+    def ensure_role(scope, role, label, named_label, role_expression='Role'):
         # Kusto can display a UPN instead of the supplied user UUID in PrincipalFQN.
         query = (f'.show {scope} principals\n'
-                 f'| where Role in~ ("{label}", "{named_label}")\n'
+                 f'| where {role_expression} in~ ("{label}", "{named_label}")\n'
                  f'| where tostring(PrincipalObjectId) =~ "{args.setup_oncall}"\n'
                  f'| where PrincipalFQN startswith "{prefix}="\n| count')
 
@@ -214,7 +214,8 @@ def setup_oncall(client, uri, args):
             if not assigned():
                 raise Error(f'Fabric did not confirm {named_label} for the on-call principal. Check permissions and retry.')
 
-    ensure_role(f"database ['{database}']", 'viewers', 'Database Viewer', f'Database {database} Viewer')
+    ensure_role(f"database ['{database}']", 'viewers', 'Database Viewer', f'Database {database} Viewer',
+                bootstrap.database_role_expression('Viewer'))
     ensure_role('table OnCallRoster', 'ingestors', 'Table Ingestor', 'Table OnCallRoster Ingestor')
     print('Verified on-call Database Viewer and OnCallRoster Table Ingestor access.')
 
