@@ -109,6 +109,10 @@ if kind == "az":
             "grafanaResourceName": "grafana",
             "platformLogAnalyticsWorkspaceId": "/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.OperationalInsights/workspaces/logs",
             "aksClusterName": "demo-aks-observability",
+            "eventHubNamespaceName": "rum-test",
+            "eventHubName": "browser-rum",
+            "consumerGroupName": "fabric-rum",
+            "applicationInsightsResourceName": "rum-insights",
         }[key])
     elif args[:3] == ["deployment", "group", "what-if"]:
         if "--no-pretty-print" not in args:
@@ -128,9 +132,9 @@ if kind == "az":
         database = os.environ["KUSTO_DATABASE"]
         assert selector["query"] == selector["current"]["text"] == selector["current"]["value"] == database
     elif args[:3] == ["eventhubs", "eventhub", "show"]:
-        print("/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.EventHub/namespaces/rum/eventhubs/browser-rum")
+        print("/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.EventHub/namespaces/rum-test/eventhubs/browser-rum")
     elif args[:3] == ["monitor", "app-insights", "component"]:
-        print("InstrumentationKey=public-test-value")
+        print("InstrumentationKey=00000000-0000-0000-0000-000000000000;")
 elif kind in ("python", "python3.15", "python3"):
     if args and args[0].endswith("bootstrap-fabric.py"):
         target = {"workspaceId": "00000000-0000-0000-0000-000000000005",
@@ -271,9 +275,9 @@ class SetupTests(unittest.TestCase):
         plan = next(cmd for cmd in commands if cmd[:4] == ["az", "deployment", "group", "what-if"])
         self.assertIn("--no-pretty-print", plan)
         bootstrap, rum = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("bootstrap-fabric.py")]
-        self.assertEqual(bootstrap[bootstrap.index("--workspace-identity-principal-id") + 1], TENANT)
         for cmd in (bootstrap, rum):
             self.assertEqual(cmd[cmd.index("--workspace-name") + 1], "Custom Workspace")
+            self.assertEqual(cmd[cmd.index("--workspace-identity-principal-id") + 1], TENANT)
         broker = next(cmd for cmd in commands if "infra/optional/event-hubs.bicep" in cmd)
         self.assertIn(f"fabricWorkspaceIdentityPrincipalId={TENANT}", broker)
         deployment = next(cmd for cmd in commands if cmd[:4] == ["az", "deployment", "group", "create"]
