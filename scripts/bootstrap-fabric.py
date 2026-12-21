@@ -572,6 +572,25 @@ def ensure_workspace(client, args):
     return workspace_id
 
 
+def find_database(client, path, args, eventhouse_created):
+    use_default = args.database_name.casefold() == args.eventhouse_name.casefold()
+    # Fabric's default child can appear in the listing after Eventhouse creation completes.
+    delays = (0, 5, 10, 15) if use_default and eventhouse_created else (0,)
+    for delay in delays:
+        if delay:
+            client.sleep(delay)
+        database = unique_named(client.list_all(path), args.database_name, case_sensitive=False)
+        if database is not None:
+            return database
+    if use_default:
+        raise FabricError(
+            f"The default KQL database {args.database_name!r} is not visible. "
+            "Check provisioning, permissions and the database name before retrying. "
+            "If the database was renamed, specify its current name with --database-name."
+        )
+    return None
+
+
 def bootstrap(client, args, schema):
     schema_commands = split_schema_commands(schema)
     # Seed a newly created database with one supported item-definition command.
@@ -595,9 +614,7 @@ def bootstrap(client, args, schema):
             "creationPayload": {"minimumConsumptionUnits": 0},
         }, result=True)
 
-    databases = client.list_all(base + "/kqlDatabases")
-    database = unique_named(databases, args.database_name, case_sensitive=False)
-    definition = database_definition(eventhouse["id"], initial_table)
+    database = find_database(client, base + "/kqlDatabases", args, eventhouse_created)
     updated_existing_database = False
     database_created = database is None
     apply_schema = eventhouse_created or database_created
@@ -606,7 +623,7 @@ def bootstrap(client, args, schema):
         database = client.mutate("POST", base + "/kqlDatabases", {
             "displayName": args.database_name,
             "description": "Synthetic OpenTelemetry demonstration data.",
-            "definition": definition,
+            "definition": database_definition(eventhouse["id"], initial_table),
         }, result=True)
     else:
         _, _, database = client.request("GET", base + "/kqlDatabases/" + database["id"])
@@ -669,12 +686,14 @@ def parse_args():
     parser.add_argument("--admin-principal-type", choices=("User", "Group"), default="User")
     parser.add_argument("--workspace-identity-principal-id", type=uuid_argument,
                         help="Require this existing workspace identity object ID for Event Hubs.")
-    parser.add_argument("--eventhouse-name", default="observability")
-    parser.add_argument("--database-name", default="Observability")
+    parser.add_argument("--eventhouse-name", default="Observability")
+    parser.add_argument("--database-name", help="Defaults to the Eventhouse name. Specify a different name for a separate KQL database.")
     parser.add_argument("--schema-file", type=Path, default=REPO_ROOT / "fabric/schema.kql")
     parser.add_argument("--update-schema", action="store_true", help="Apply the versioned schema definition to an existing database. Review schema and retention commands first.")
     parser.add_argument("--grafana-principal-id", type=uuid_argument, help="Optional Grafana managed identity OBJECT ID. Grants Viewer on the dedicated workspace.")
     args = parser.parse_args()
+    if args.database_name is None:
+        args.database_name = args.eventhouse_name
     if args.workspace_name is None and not args.workspace_id:
         args.workspace_name = "fabric-rti-observability"
     if not args.list_capacities and not args.capacity_id:

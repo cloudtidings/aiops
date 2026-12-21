@@ -20,8 +20,7 @@ export FABRIC_ADMIN_PRINCIPAL_ID="${FABRIC_ADMIN_PRINCIPAL_ID:-}"
 export FABRIC_ADMIN_PRINCIPAL_TYPE="${FABRIC_ADMIN_PRINCIPAL_TYPE:-User}"
 export ONCALL_PRINCIPAL_TYPE="${ONCALL_PRINCIPAL_TYPE:-Group}"
 export WORKSPACE_NAME="${WORKSPACE_NAME:-WKS-Observability}"
-export EVENTHOUSE_NAME="${EVENTHOUSE_NAME:-EH-Observability}"
-export KUSTO_DATABASE="${KUSTO_DATABASE:-DB-Observability}"
+export EVENTHOUSE_NAME="${EVENTHOUSE_NAME:-Observability}"
 FOUNDATION_DEPLOYMENT="${FOUNDATION_DEPLOYMENT:-observability}"
 RUNTIME_DEPLOYMENT="${RUNTIME_DEPLOYMENT:-observability}"
 DEMO_DEPLOYMENT="${DEMO_DEPLOYMENT:-observability-demo}"
@@ -209,15 +208,19 @@ if [[ "$mode" != --plan ]]; then
   if [[ "$mode" == --interactive ]]; then
     if [[ -n "${WORKSPACE_ID:-}" ]]; then require WORKSPACE_ID; fi
     prompt_default FABRIC_ADMIN_PRINCIPAL_TYPE 'User or Group'
-    for name in RESOURCE_GROUP DEMO_RESOURCE_GROUP LOCATION WORKSPACE_NAME EVENTHOUSE_NAME KUSTO_DATABASE; do
+    for name in RESOURCE_GROUP DEMO_RESOURCE_GROUP LOCATION WORKSPACE_NAME EVENTHOUSE_NAME; do
       prompt_default "$name"
     done
-    choose_components
   fi
   [[ "$FABRIC_ADMIN_PRINCIPAL_TYPE" == User || "$FABRIC_ADMIN_PRINCIPAL_TYPE" == Group ]] \
     || fail "FABRIC_ADMIN_PRINCIPAL_TYPE must be User or Group."
   [[ -z "${WORKSPACE_ID:-}" || "$WORKSPACE_ID" =~ $uuid_pattern ]] || fail "WORKSPACE_ID must be a UUID."
   [[ "${RESOURCE_GROUP,,}" != "${DEMO_RESOURCE_GROUP,,}" ]] || fail "Monitoring and demo resource groups must be different."
+fi
+export KUSTO_DATABASE="${KUSTO_DATABASE:-$EVENTHOUSE_NAME}"
+if [[ "$mode" == --interactive ]]; then
+  prompt_default KUSTO_DATABASE
+  choose_components
 fi
 azmon_enabled=false
 if [[ "$ENABLE_AZMON_IDENTITY" == true || "$ENABLE_AZMON_CONNECTION" == true || "$ENABLE_AZMON_CATALOG" == true ]]; then
@@ -272,6 +275,7 @@ show_plan() {
   printf 'Demo job and AKS resource group: %s\n' "$DEMO_RESOURCE_GROUP"
   printf 'Demo access: grant Azure Contributor to %s on that group only if missing.\n' "${AZURE_DEPLOYMENT_APP_ID:-<AZURE_DEPLOYMENT_APP_ID>}"
   printf 'Fabric: create or reuse %s; verify Contributor for AZURE_DEPLOYMENT_APP_ID and Admin for FABRIC_ADMIN_PRINCIPAL_ID (%s) before integration checks.\n' "$WORKSPACE_NAME" "$FABRIC_ADMIN_PRINCIPAL_TYPE"
+  printf 'Fabric capacity: %s; Eventhouse / database: %s / %s\n' "${FABRIC_CAPACITY_ID:-<FABRIC_CAPACITY_ID>}" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
   printf 'Baseline: local dependencies -> read-only permission check -> workspace access -> register providers -> create missing resource groups -> verify demo access -> Azure foundation -> Eventhouse and database -> verified ingestor grant -> collector -> separate demo job\n'
   for flag in "${flags[@]}"; do
     printf '%s=%s\n' "$flag" "${!flag}"
@@ -493,7 +497,6 @@ confirm() {
 }
 if [[ "$mode" == --interactive ]]; then
   printf '\nDeployment summary\nTenant: %s\n' "$AZURE_TENANT_ID"
-  printf 'Fabric capacity: %s; Eventhouse / database: %s / %s\n' "$FABRIC_CAPACITY_ID" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
   if [[ -n "${WORKSPACE_ID:-}" ]]; then printf 'Pinned workspace: %s\n' "$WORKSPACE_ID"; fi
   printf 'Workspace Contributor app: %s; Admin (%s): %s\n' "$AZURE_DEPLOYMENT_APP_ID" "$FABRIC_ADMIN_PRINCIPAL_TYPE" "$FABRIC_ADMIN_PRINCIPAL_ID"
   show_plan

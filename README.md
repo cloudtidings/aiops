@@ -148,7 +148,8 @@ Choose the [Bicep deployment guide](docs/deployment.md) or
 [Terraform deployment guide](docs/terraform-deployment.md). Follow its order:
 
 1. Create the collector identity and optionally Managed Grafana or a new capacity.
-2. Bootstrap the dedicated Fabric workspace, Eventhouse, and KQL database.
+2. Bootstrap the dedicated Fabric workspace and the `Observability` Eventhouse
+   with its default `Observability` KQL database.
 3. Grant the collector identity database ingestor access.
 4. Enable the cloud collector and bounded synthetic job.
 

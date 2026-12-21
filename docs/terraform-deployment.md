@@ -191,8 +191,7 @@ mkdir -p output
 python3 scripts/bootstrap-fabric.py \
   --capacity-id "$FABRIC_CAPACITY_ID" \
   --workspace-name fabric-rti-terraform-observability \
-  --eventhouse-name observability \
-  --database-name Observability \
+  --eventhouse-name Observability \
   --grafana-principal-id "$GRAFANA_PRINCIPAL_ID" \
   > output/fabric.local.json
 ```
@@ -201,9 +200,9 @@ If Grafana was left disabled, omit `--grafana-principal-id`. Its output is empty
 until an instance is enabled. The optional `fabric_capacity_arm_id` Terraform
 output is an **ARM ID**, not the Fabric capacity UUID accepted by this script.
 
-Use a dedicated workspace for the Grafana Viewer grant. The bootstrap creates or
-reuses the workspace, Eventhouse, and database and applies the shared schema for
-a new database/Eventhouse. Review [bootstrap reuse and schema
+Use a dedicated workspace for the Grafana Viewer grant. The bootstrap uses the
+`Observability` Eventhouse and its same-named default KQL database and applies
+the shared schema for a new Eventhouse. Review [bootstrap reuse and schema
 updates](deployment.md#3-bootstrap-the-fabric-workspace-and-database) before
 reusing existing items.
 

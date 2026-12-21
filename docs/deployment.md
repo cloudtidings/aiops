@@ -68,8 +68,8 @@ export RESOURCE_GROUP='rg-observability'
 export DEMO_RESOURCE_GROUP='rg-observability-demo-apps'
 export LOCATION='australiaeast'
 export WORKSPACE_NAME='WKS-Observability'
-export EVENTHOUSE_NAME='EH-Observability'
-export KUSTO_DATABASE='DB-Observability'
+export EVENTHOUSE_NAME='Observability'
+export KUSTO_DATABASE='Observability'
 export GRAFANA_ADMIN_PRINCIPAL_ID='<Entra administrator object UUID>'
 export LOG_ANALYTICS_RESOURCE_GROUP='<source resource group>'
 export LOG_ANALYTICS_WORKSPACE='<source Log Analytics workspace name>'
@@ -319,11 +319,15 @@ and use the same subscription and workload region. Fabric items remain in the
 dedicated Fabric workspace.
 
 Fabric [creates a default KQL database](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/create-eventhouse#create-an-eventhouse)
-with the Eventhouse name (`EH-Observability`). The installer defaults to a
-separate `DB-Observability` database for the collector and dashboards. On a
-**new deployment**, set `KUSTO_DATABASE` to the same name as `EVENTHOUSE_NAME`
-to reuse the default database. On an existing deployment, keep the original
-target: changing the name does not migrate data or grants.
+with the Eventhouse name. Setup uses `Observability` for both. Leave
+`KUSTO_DATABASE` unset to follow a custom `EVENTHOUSE_NAME`, including a name
+entered interactively. Only specify a different database name if you want to
+create or reuse a separate database.
+
+**Existing deployments:** check the Eventhouse and database in `--plan`
+before applying. To keep the existing target, set both variables to the
+original names. Changing the names can create a new Eventhouse; it does not
+rename, migrate or delete existing resources, data or grants.
 
 After workspace access and resource group setup, deployment proceeds through
 the Azure foundation, Eventhouse and database bootstrap, verified Database
@@ -696,14 +700,16 @@ mkdir -p output
 python3 scripts/bootstrap-fabric.py \
   --capacity-id "$FABRIC_CAPACITY_ID" \
   --workspace-name fabric-rti-observability \
-  --eventhouse-name observability \
-  --database-name Observability \
+  --eventhouse-name Observability \
   --grafana-principal-id "$GRAFANA_PRINCIPAL_ID" \
   > output/fabric.local.json
 ```
 
-The script creates or reuses the named resources and applies
-[`fabric/schema.kql`](../fabric/schema.kql) when creating the database. That
+The script uses the Eventhouse's default KQL database unless you provide a
+different `--database-name`. For a new Eventhouse, it retries discovery for
+up to 30 seconds and stops rather than creating a replacement if the default
+database is not visible. It applies [`fabric/schema.kql`](../fabric/schema.kql)
+when creating the Eventhouse or a separate database. That
 definition creates the three raw tables, retention and streaming-ingestion
 policies, materialized views and serving functions. Grafana receives **Viewer on
 the dedicated workspace**. Do not use a shared workspace for this default grant.
