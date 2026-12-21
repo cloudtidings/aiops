@@ -401,7 +401,7 @@ DEPLOY_SPEC = importlib.util.spec_from_file_location(
 deploy = importlib.util.module_from_spec(DEPLOY_SPEC)
 DEPLOY_SPEC.loader.exec_module(deploy)
 TEMPLATES = {
-    subject: json.loads((MODULE_PATH.parents[1] / f"fabric/dashboards/{subject}.json").read_text())
+    subject: json.loads((MODULE_PATH.parents[1] / f"fabric/dashboards/{subject}.json").read_text(encoding="utf-8"))
     for subject in deploy.SUBJECTS
 }
 
@@ -475,7 +475,7 @@ class DashboardDeployTests(unittest.TestCase):
     def test_rum_only_deployment_preserves_the_baseline_dashboards(self):
         client = DashboardClient([{"id": subject, "displayName": deploy.TITLES[subject]}
                                   for subject in deploy.SUBJECTS])
-        template = json.loads((MODULE_PATH.parents[1] / "fabric/dashboards/rum.json").read_text())
+        template = json.loads((MODULE_PATH.parents[1] / "fabric/dashboards/rum.json").read_text(encoding="utf-8"))
         results = deploy.deploy(client, self.arguments(**{"--workspace-name": "demo", "--subjects": "rum"}),
                                 {"rum": template})
         self.assertEqual([result["subject"] for result in results], ["rum"])

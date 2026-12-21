@@ -137,9 +137,9 @@ unless you set `RUN_DEMO=false`.
 
 ```shell
 az containerapp job start \
-  --name "$DEMO_JOB_NAME" --resource-group "$RESOURCE_GROUP"
+  --name "$DEMO_JOB_NAME" --resource-group "${DEMO_RESOURCE_GROUP:-$RESOURCE_GROUP}"
 az containerapp job execution list \
-  --name "$DEMO_JOB_NAME" --resource-group "$RESOURCE_GROUP" -o table
+  --name "$DEMO_JOB_NAME" --resource-group "${DEMO_RESOURCE_GROUP:-$RESOURCE_GROUP}" -o table
 ```
 
 The manual job sends 60 requests, simulates an error every fifth request, and
@@ -295,7 +295,7 @@ See the [RUM guide](docs/rum.md) for both the target and current paths.
 - **Collectors (`collector/`, `k8s/otel-demo/`)**: OTLP receivers, demo-contract
   filtering, attribute transformation, batching, and Eventhouse export.
 - **Azure infrastructure (`infra/`)**: identities, optional capacity, Grafana,
-  collector/job hosting, platform diagnostics, and Terraform-only AKS.
+  collector/job hosting, platform diagnostics, and optional AKS.
 - **Fabric bootstrap (`scripts/`)**: workspace, Eventhouse, database/schema,
   Grafana Viewer grant, and optional native dashboard publishing.
 - **Browser RUM (`k8s/otel-demo/`, `fabric/rum-mirror.kql`)**: opt-in

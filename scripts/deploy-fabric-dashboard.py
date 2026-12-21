@@ -135,7 +135,7 @@ def main():
     args = parse_args()
     try:
         subjects = ("rum",) if args.subjects == "rum" else SUBJECTS
-        templates = {subject: json.loads((args.definitions_dir / f"{subject}.json").read_text())
+        templates = {subject: json.loads((args.definitions_dir / f"{subject}.json").read_text(encoding="utf-8"))
                      for subject in subjects}
         result = deploy(fabric.FabricClient(), args, templates)
         print(json.dumps(result, indent=2))

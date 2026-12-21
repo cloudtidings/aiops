@@ -372,7 +372,7 @@ class RealTimeDashboardTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dashboards = {
-            subject: json.loads((ROOT / "fabric" / "dashboards" / f"{subject}.json").read_text())
+            subject: json.loads((ROOT / "fabric" / "dashboards" / f"{subject}.json").read_text(encoding="utf-8"))
             for subject in ("metrics", "logs", "traces")
         }
 
@@ -407,7 +407,7 @@ class RealTimeDashboardTests(unittest.TestCase):
                     self.assertEqual(query["dataSource"], {"kind": "inline", "dataSourceId": source["id"]})
 
     def test_rum_dashboard_has_bounded_native_queries_and_does_not_imply_live_ingestion(self):
-        dashboard = json.loads((ROOT / "fabric/dashboards/rum.json").read_text())
+        dashboard = json.loads((ROOT / "fabric/dashboards/rum.json").read_text(encoding="utf-8"))
         queries = self.queries_for(dashboard)
         self.assertIn("Synthetic", dashboard["title"])
         self.assertIn("ingestion is not verified", dashboard["tiles"][0]["markdownText"])
@@ -422,7 +422,7 @@ class RealTimeDashboardTests(unittest.TestCase):
                 self.assertRegex(text, r"\| top (10|50) by")
 
     def test_rum_dashboard_exposes_supported_additional_signals(self):
-        dashboard = json.loads((ROOT / "fabric/dashboards/rum.json").read_text())
+        dashboard = json.loads((ROOT / "fabric/dashboards/rum.json").read_text(encoding="utf-8"))
         tiles = {tile["title"]: tile for tile in dashboard["tiles"]}
         expected = {
             "User journey funnel",

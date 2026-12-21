@@ -18,7 +18,7 @@ spec.loader.exec_module(rum)
 
 class RumAssetTests(unittest.TestCase):
     def test_dashboard_describes_mixed_historical_and_new_values(self):
-        dashboard = json.loads((ROOT / "fabric/dashboards/rum.json").read_text())
+        dashboard = json.loads((ROOT / "fabric/dashboards/rum.json").read_text(encoding="utf-8"))
         tiles = {tile.get("title"): tile for tile in dashboard["tiles"]}
         self.assertIn("historical", tiles["Interaction latency (mixed INP methods)"]["description"])
         self.assertIn("mix", tiles["Browser performance (ms)"]["description"])
