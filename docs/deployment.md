@@ -12,8 +12,9 @@ Azure resource.
 
 [`setup.sh`](../setup.sh) orchestrates the baseline and optional integrations.
 Run it with Bash (Git Bash on Windows), not `source`. It uses the existing
-Azure CLI login and individual Python deployment tools. It does not create
-credentials or sign you in.
+Azure CLI login and individual Python deployment tools. It does not sign you
+in. When deploying both apps and SRE grants, it can create a missing
+[ledger credential](#sre-ledger-credentials).
 
 For a guided deployment, [run setup from a service principal profile](#run-setup-from-a-service-principal-profile)
 or sign in to the target tenant with your user account and run:
@@ -413,7 +414,7 @@ access is verified:
 | `ENABLE_SRE_AGENT` | Provisions and verifies the Azure SRE Agent in the monitoring group. Interactive setup retrieves the plan digest and region for [your approval](#sre-agent-approval-and-identity). The SRE portal gates remain separate. |
 | `ENABLE_DATA_AGENT`, `ENABLE_OPS_AGENT` | Install prerequisite monitoring/SRE KQL and deploy the requested Fabric agents. Require Node.js 24+ and the monitoring tables above. Operations Agent defaults to `true` and stays [stopped pending portal review](sre-agent.md#6-operations-agent). |
 | `OPS_AGENT_PROFILE` | Azure CLI directory for the Operations Agent user, not a username. Leave blank to use the current user. Required when the deployment login is a service principal and `ENABLE_OPS_AGENT=true`. |
-| `ENABLE_SRE_GRANTS` | Installs prerequisite KQL and grants ledger writer and agent reader access. Supply the [ledger app's client ID](sre-agent.md#register-the-sre-ledger-writer) in `SRE_LEDGER_CLIENT_ID`. Setup discovers `SRE_AGENT_IDENTITY_CLIENT_ID` when provisioning the agent. |
+| `ENABLE_SRE_GRANTS` | Installs prerequisite KQL and grants ledger writer and agent reader access. Supply the [ledger app's client ID](sre-agent.md#register-the-sre-ledger-writer) in `SRE_LEDGER_CLIENT_ID`. Setup discovers `SRE_AGENT_IDENTITY_CLIENT_ID` when provisioning the agent. With `ENABLE_APPS=true`, it also [sets up the ledger credentials](#sre-ledger-credentials). |
 
 All Azure Monitor stages require `AZURE_DEPLOYMENT_APP_ID`,
 `LOG_ANALYTICS_RESOURCE_GROUP` and `LOG_ANALYTICS_WORKSPACE`. The connection
@@ -441,6 +442,30 @@ prints its **client ID** as `SRE_AGENT_IDENTITY_CLIENT_ID`. Leave it unset
 for automatic discovery. With `ENABLE_SRE_GRANTS=true`, setup uses this ID for
 database Viewer and stops before grants if a supplied ID differs. If provisioning
 is disabled, supply the existing agent identity's client ID yourself.
+
+#### SRE ledger credentials
+
+With **both** `ENABLE_APPS=true` and `ENABLE_SRE_GRANTS=true`, setup runs
+[the ledger helper](../scripts/setup-sre-ledger.py) after deploying `rti-aiops-app`
+and applying the database grants. Use the client ID of a dedicated single-tenant
+app, not the deployment app. Do not supply a secret value.
+
+Setup checks the active Rayfin deployment and lists secret names. It fills
+missing `SRE_TENANT_ID` from `AZURE_TENANT_ID` and `SRE_LEDGER_CLIENT_ID` from
+the installer input. Only if `SRE_LEDGER_CLIENT_SECRET` is absent does it append
+a **365-day** Entra secret named `SRE_LEDGER_RAYFIN` and send its value directly
+to Rayfin over standard input. It never resets existing Entra passwords.
+
+The Rayfin login needs permission to list and set secrets. The Azure CLI
+identity needs [permission to manage credentials on the ledger registration](https://learn.microsoft.com/graph/api/application-addpassword#permissions)
+when creating a password, and tenant policy must allow its lifetime. These
+writes are not tested by `--check-permissions`.
+
+Reruns keep existing values. Rayfin exposes names, not values, so setup cannot
+check existing credentials or rotate them at expiry. Rotate before the reported
+date. If upload fails, setup attempts to revoke only the new password. Check
+Entra and Rayfin for partial changes before retrying. The [remaining SRE secrets
+and Review-mode verification](sre-agent.md#4-rayfin-app-and-secrets) stay manual.
 
 #### AKS provisioning
 

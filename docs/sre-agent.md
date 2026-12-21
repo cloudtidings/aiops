@@ -316,7 +316,9 @@ Deliberately **not** created by the script, and so manual gates:
   portal in step 3.
 - **The HTTP trigger** and its Review run mode (data plane, not ARM), the Kusto
   tools, and the Application Insights log configuration of the agent (optional).
-- **The trigger caller role, the Entra applications and every secret.**
+- **The trigger caller role, the Entra applications and secrets.** The separate
+  [main installer](deployment.md#sre-ledger-credentials) handles the ledger
+  credential when deploying the apps and SRE grants together.
 
 Then print the remaining reviewed commands:
 
@@ -335,9 +337,9 @@ and never creates a credential. In order:
    the custom role. Pass `--threads-write-kind dataAction` if it is a data
    action.
 3. Register two Entra applications: the **trigger caller** and the [ledger
-   writer](#register-the-sre-ledger-writer). Create each client secret yourself. Assign the caller the custom
-   role and `SRE Agent Reader` on the agent. Verify that role name exists in your
-   tenant first. Do not assign `SRE Agent User`.
+   writer](#register-the-sre-ledger-writer). Create the caller secret yourself.
+   Assign the caller the custom role and `SRE Agent Reader` on the agent. Verify
+   that role name exists in your tenant first. Do not assign `SRE Agent User`.
 
 #### Register the SRE ledger writer
 
@@ -363,12 +365,17 @@ uses the ledger app's credentials at runtime.
    Setup grants database **Viewer** and **Table Ingestor** on `SreAgentInvestigations`
    only. Do not grant Azure Contributor, SRE Agent roles or Microsoft Graph
    application permissions to the ledger app.
-5. The installer needs **no ledger secret**. After deploying `rti-aiops-app`,
-   select **Certificates & secrets > Client secrets > New client secret** on
-   the ledger registration. Choose a short expiry and select **Add**. Enter the
-   **Value**, not the secret ID, directly into the [Rayfin masked prompt](#4-rayfin-app-and-secrets)
-   for `SRE_LEDGER_CLIENT_SECRET`. Set `SRE_LEDGER_CLIENT_ID` and `SRE_TENANT_ID`
-   in Rayfin too. Never put the secret in a command line or repository file.
+5. With `ENABLE_APPS=true` and `ENABLE_SRE_GRANTS=true`, [setup.sh](deployment.md#sre-ledger-credentials)
+   fills in the three missing Rayfin settings after deployment. It creates a
+   365-day Entra secret only if `SRE_LEDGER_CLIENT_SECRET` is missing. Existing
+   values are kept, not rotated. No manual copying is needed.
+
+   **Manual alternative:** After deploying `rti-aiops-app`, select **Certificates
+   & secrets > Client secrets > New client secret** on the ledger registration.
+   Choose an expiry and select **Add**. Enter the **Value**, not the secret ID,
+   at the [Rayfin masked prompt](#4-rayfin-app-and-secrets) for `SRE_LEDGER_CLIENT_SECRET`.
+   Set `SRE_LEDGER_CLIENT_ID` and `SRE_TENANT_ID` in Rayfin too. Never put the
+   secret in a command line or repository file.
 
 ### 2. Eventhouse schema and grants (database admin)
 
@@ -444,7 +451,9 @@ each starts with a `prompt-version` comment that the script checks.
 ### 4. Rayfin app and secrets
 
 Build, test and deploy as for the rest of the app
-(see [Fabric apps](mock-apps.md)), then set the secrets with the printed commands.
+(see [Fabric apps](mock-apps.md)), then set the remaining secrets with the
+printed commands. If the [installer configured the ledger](deployment.md#sre-ledger-credentials),
+skip `SRE_TENANT_ID`, `SRE_LEDGER_CLIENT_ID` and `SRE_LEDGER_CLIENT_SECRET`.
 The first deployment creates the item **`rti-aiops-app`** with
 `up -n --workspace-id <id> --item-name rti-aiops-app` and then the same without
 `-n`, from `apps/rti-aiops` only; stop if the dry run names `rti-oncall`.

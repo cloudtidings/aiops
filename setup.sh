@@ -284,6 +284,10 @@ show_plan() {
   if [[ "$ENABLE_APPS" == true ]]; then
     printf 'Apps: prepare on-call tables; grant %s %s Database Viewer on %s and Table Ingestor on OnCallRoster only.\n' \
       "$ONCALL_PRINCIPAL_TYPE" "${ONCALL_PRINCIPAL_ID:-<ONCALL_PRINCIPAL_ID>}" "$KUSTO_DATABASE"
+    if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
+      printf 'SRE ledger: fill missing SRE_TENANT_ID and SRE_LEDGER_CLIENT_ID in rti-aiops-app. If SRE_LEDGER_CLIENT_SECRET is missing, add a 365-day credential to Entra app %s and store it in Rayfin. Keep existing values.\n' \
+        "${SRE_LEDGER_CLIENT_ID:-<SRE_LEDGER_CLIENT_ID>}"
+    fi
   fi
   if [[ "$azmon_enabled" == true ]]; then
     printf 'Azure Monitor: AZMON_AUTH_MODE=%s; Log Analytics: %s / %s.\n' \
@@ -427,6 +431,10 @@ if [[ "$ENABLE_OPS_AGENT" == true && "$mode" == --interactive && -z "${OPS_AGENT
 fi
 if [[ "$ENABLE_SRE_GRANTS" == true && "$mode" != --check-permissions ]]; then
   require SRE_LEDGER_CLIENT_ID 'Application (client) ID of the dedicated Entra ledger writer app'
+  [[ "$SRE_LEDGER_CLIENT_ID" =~ $uuid_pattern ]] || fail "SRE_LEDGER_CLIENT_ID must be a UUID."
+  if [[ "$ENABLE_APPS" == true && "${SRE_LEDGER_CLIENT_ID,,}" == "${AZURE_DEPLOYMENT_APP_ID,,}" ]]; then
+    fail "SRE_LEDGER_CLIENT_ID must be a dedicated ledger app, not AZURE_DEPLOYMENT_APP_ID."
+  fi
   if [[ "$ENABLE_SRE_AGENT" == false ]]; then
     require SRE_AGENT_IDENTITY_CLIENT_ID 'Client ID of the existing SRE Agent managed identity'
   fi
@@ -780,8 +788,15 @@ if [[ "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SR
   "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage kql --apply
 fi
 if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
+  if [[ "$ENABLE_APPS" == true && "${SRE_LEDGER_CLIENT_ID,,}" == "${SRE_AGENT_IDENTITY_CLIENT_ID,,}" ]]; then
+    fail "SRE_LEDGER_CLIENT_ID must not be the SRE Agent's read-only managed identity."
+  fi
   "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage grants --apply \
     --ledger-client-id "$SRE_LEDGER_CLIENT_ID" --agent-identity-client-id "$SRE_AGENT_IDENTITY_CLIENT_ID"
+  if [[ "$ENABLE_APPS" == true ]]; then
+    "$PYTHON" scripts/setup-sre-ledger.py --apply --workspace-id "$FABRIC_WORKSPACE_ID" \
+      --ledger-client-id "$SRE_LEDGER_CLIENT_ID" </dev/null
+  fi
 fi
 if [[ "$ENABLE_DATA_AGENT" == true ]]; then
   "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage data-agent --apply

@@ -22,6 +22,7 @@ DEPLOYMENT_APP = "00000000-0000-0000-0000-000000000008"
 FABRIC_ADMIN = "00000000-0000-0000-0000-000000000009"
 RECEIVER = "00000000-0000-0000-0000-00000000000a"
 SRE_IDENTITY = "00000000-0000-0000-0000-00000000000b"
+LEDGER_APP = "00000000-0000-0000-0000-00000000000c"
 TARGET = {"databaseName": "DB-Observability", "queryServiceUri": "https://example.kusto.fabric.microsoft.com"}
 
 
@@ -312,6 +313,36 @@ class SetupTests(unittest.TestCase):
         self.assertLess(commands.index(verify), commands.index(grants))
         self.assertEqual(grants[grants.index("--agent-identity-client-id") + 1], SRE_IDENTITY)
         self.assertEqual(grants[grants.index("--ledger-client-id") + 1], CLIENT)
+        self.assertFalse(any("scripts/setup-sre-ledger.py" in cmd for cmd in commands))
+
+    def test_ledger_seeding_is_offline_until_confirmed_and_follows_app_deployment_and_grants(self):
+        options = dict(ENABLE_APPS="true", ENABLE_SRE_GRANTS="true", ONCALL_PRINCIPAL_ID=CLIENT,
+                       SRE_AGENT_IDENTITY_CLIENT_ID=SRE_IDENTITY)
+        plan, commands = self.run_setup("--plan", **options)
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertIn("365-day", plan.stdout)
+        self.assertIn("SRE_LEDGER_CLIENT_SECRET", plan.stdout)
+        self.assertEqual(commands, [])
+
+        result, commands = self.run_setup(
+            "--interactive", answers=("",) * 7 + ("current", "", LEDGER_APP, "yes"), **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        grants = next(i for i, cmd in enumerate(commands) if "grants" in cmd)
+        publish = max(i for i, cmd in enumerate(commands) if "rti-aiops-app" in cmd)
+        seed, = [cmd for cmd in commands if "scripts/setup-sre-ledger.py" in cmd]
+        self.assertLess(max(publish, grants), commands.index(seed))
+        self.assertIn("--apply", seed)
+        self.assertEqual(seed[seed.index("--ledger-client-id") + 1], LEDGER_APP)
+        self.assertEqual(seed[seed.index("--workspace-id") + 1], "00000000-0000-0000-0000-000000000005")
+
+    def test_ledger_seeding_rejects_the_deployment_app_before_cloud_calls(self):
+        result, commands = self.run_setup(
+            ENABLE_APPS="true", ENABLE_SRE_GRANTS="true", ONCALL_PRINCIPAL_ID=CLIENT,
+            SRE_LEDGER_CLIENT_ID=DEPLOYMENT_APP, SRE_AGENT_IDENTITY_CLIENT_ID=SRE_IDENTITY)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SRE_LEDGER_CLIENT_ID", result.stderr)
+        self.assertFalse(any(cmd[0] in ("az", "npx") or "scripts/check-deployment-permissions.py" in cmd
+                             for cmd in commands))
 
     def test_declining_sre_review_or_final_confirmation_only_runs_the_offline_plan(self):
         for choices in (("",), ("yes", "no")):
@@ -362,7 +393,7 @@ class SetupTests(unittest.TestCase):
     def test_standalone_permission_check_runs_only_the_reader_without_deployment_inputs(self):
         result, commands = self.run_setup("--check-permissions", ENABLE_APPS="true", ENABLE_MONITORING="true",
                                           ENABLE_AKS="true", ENABLE_RUM="true", ENABLE_EVENT_HUBS="true",
-                                          DEPLOY_GRAFANA="true", ENABLE_SRE_AGENT="true")
+                                          DEPLOY_GRAFANA="true", ENABLE_SRE_AGENT="true", ENABLE_SRE_GRANTS="true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([cmd[1] for cmd in commands], ["-c", "scripts/check-deployment-permissions.py"])
         self.assertIn("Microsoft.ContainerService", commands[-1])
@@ -811,6 +842,7 @@ class SetupTests(unittest.TestCase):
                     AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(any("scripts/setup-sre-ledger.py" in cmd for cmd in commands))
                 configure = next(cmd for cmd in commands if "scripts/configure-mock-live.py" in cmd)
                 self.assertEqual(configure[configure.index("--aiops-sources") + 1], sources)
                 bootstrap = next(i for i, cmd in enumerate(commands)

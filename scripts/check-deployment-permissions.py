@@ -341,6 +341,9 @@ def main(providers):
             check_ops_agent(checks, caller)
         if enabled("ENABLE_APPS"):
             checks.unknown("Rayfin requires its own user login. Graph permission to configure the SPA is not tested.")
+            if enabled("ENABLE_SRE_GRANTS"):
+                checks.unknown("Rayfin secret list/set access and Microsoft Graph addPassword permission on the "
+                               "ledger registration if the client secret is missing.")
         checks.unknown("Tenant-level Fabric policies, Azure Policy, deny assignments and actual writes are not tested.")
         principal = arm.deployment_principal()
         print("PASS: Deployment service principal resolved in Entra.")

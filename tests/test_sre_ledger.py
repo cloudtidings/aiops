@@ -1,0 +1,140 @@
+"""Exercise the installer's Entra-to-Rayfin handoff without credentials or live services."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta
+import importlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+    azure = importlib.import_module("azure_deployment")
+    ledger = azure.load_script("setup-sre-ledger")
+
+TENANT, SUB, WORKSPACE, ITEM, CLIENT, OBJECT, DEPLOYER, KEY = (
+    f"00000000-0000-0000-0000-{i:012d}" for i in range(1, 9))
+VALUE = b"dummy-only-for-stdin~!$&="
+
+
+class LedgerTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.app = Path(folder.name) / "rti-aiops"
+        (self.app / "rayfin").mkdir(parents=True)
+        self.target = {"fabricWorkspaceId": WORKSPACE, "fabricTenantId": TENANT,
+                       "fabricItemId": ITEM, "itemName": "rti-aiops-app"}
+        self.registration = {"appId": CLIENT, "id": OBJECT, "signInAudience": "AzureADMyOrg"}
+        self.names = {"SRE_OPERATORS"}
+        self.writes = []
+        self.requests = []
+        self.fail_on = None
+        self.output = io.StringIO()
+
+    def run_seed(self):
+        (self.app / "rayfin/.deployments.json").write_text(json.dumps({
+            "active": "demo", "deployments": {"demo": self.target},
+        }))
+        env = dict(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=SUB, AZURE_DEPLOYMENT_APP_ID=DEPLOYER)
+        with patch.dict(os.environ, env, clear=True), patch.object(ledger, "APP", self.app), \
+                patch.object(ledger, "account"), patch.object(azure.bootstrap, "azure_json", self.azure_cli), \
+                patch.object(azure.bootstrap, "azure_cli_token", return_value="fake-token"), \
+                patch("urllib.request.build_opener") as opener, patch("shutil.which", return_value="npx"), \
+                patch("subprocess.run", self.rayfin), redirect_stdout(self.output), redirect_stderr(self.output):
+            opener.return_value.open.side_effect = self.graph
+            ledger.seed(WORKSPACE, CLIENT)
+
+    def azure_cli(self, *args):
+        self.assertEqual(args[:5], ("ad", "app", "show", "--id", CLIENT))
+        self.assertNotIn("--subscription", args)
+        return self.registration
+
+    def graph(self, request, timeout):
+        self.assertEqual(request.get_method(), "POST")
+        base = f"https://graph.microsoft.com/v1.0/applications/{OBJECT}/"
+        self.assertTrue(request.full_url.startswith(base))
+        action = request.full_url[len(base):]
+        self.requests.append((action, json.loads(request.data)))
+        if action == "addPassword":
+            response = io.BytesIO(json.dumps({"keyId": KEY, "secretText": VALUE.decode()}).encode())
+            response.status = 200
+        else:
+            self.assertEqual(action, "removePassword")
+            response = io.BytesIO()
+            response.status = 204
+        return response
+
+    def rayfin(self, command, **options):
+        self.assertEqual(options["cwd"], self.app)
+        self.assertTrue(options["capture_output"])
+        self.assertNotIn(VALUE.decode(), repr((command, options["env"])))
+        self.assertIn("@microsoft/rayfin-cli@2.1.0", command)
+        self.assertIn("--json", command)
+        args = command[command.index("secret") + 1:]
+        if args == ["list"]:
+            result = {"count": len(self.names), "secrets": [{"name": n} for n in self.names]}
+            if self.fail_on == "list":
+                result["secrets"] = None
+        else:
+            action, name, source = args
+            self.assertEqual((action, source), ("set", "--stdin"))
+            self.assertNotIn(name, self.names)
+            if self.fail_on == name:
+                return subprocess.CompletedProcess(command, 1, VALUE, VALUE)
+            self.writes.append((name, options["input"]))
+            self.names.add(name)
+            result = {"name": name}
+        return subprocess.CompletedProcess(command, 0, json.dumps({"status": "success", **result}).encode())
+
+    def test_initial_seeding_then_rerun_does_not_rotate_or_overwrite(self):
+        self.run_seed()
+        self.run_seed()
+        self.assertEqual(self.writes, [
+            ("SRE_TENANT_ID", TENANT.encode()), ("SRE_LEDGER_CLIENT_ID", CLIENT.encode()),
+            ("SRE_LEDGER_CLIENT_SECRET", VALUE),
+        ])
+        (action, payload), = self.requests
+        self.assertEqual(action, "addPassword")
+        credential = payload["passwordCredential"]
+        self.assertEqual(credential["displayName"], "SRE_LEDGER_RAYFIN")
+        start, end = (datetime.strptime(credential[k], "%Y-%m-%dT%H:%M:%SZ")
+                      for k in ("startDateTime", "endDateTime"))
+        self.assertEqual(end - start, timedelta(days=365))
+        self.assertNotIn(VALUE.decode(), self.output.getvalue())
+
+    def test_only_fills_missing_id_when_rayfin_already_has_the_credential(self):
+        self.names.update(("SRE_LEDGER_CLIENT_SECRET", "SRE_TENANT_ID"))
+        self.run_seed()
+        self.assertEqual(self.writes, [("SRE_LEDGER_CLIENT_ID", CLIENT.encode())])
+        self.assertEqual(self.requests, [])
+
+    def test_wrong_item_workspace_tenant_or_app_stops_before_any_writes(self):
+        for target, changes in ((self.target, {"itemName": "rti-oncall"}), (self.target, {"fabricWorkspaceId": SUB}),
+                                (self.target, {"fabricTenantId": SUB}), (self.registration, {"appId": DEPLOYER}),
+                                (self.registration, {"signInAudience": "AzureADMultipleOrgs"})):
+            with self.subTest(change=changes), patch.dict(target, changes), self.assertRaises(azure.Error):
+                self.run_seed()
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.requests, [])
+
+    def test_invalid_list_or_failed_id_upload_never_issues_a_password(self):
+        for failure in ("list", "SRE_TENANT_ID"):
+            self.fail_on = failure
+            with self.subTest(failure=failure), self.assertRaises(azure.Error):
+                self.run_seed()
+        self.assertEqual(self.requests, [])
+
+    def test_secret_write_failure_revokes_only_the_new_key_and_redacts_command_output(self):
+        self.fail_on = "SRE_LEDGER_CLIENT_SECRET"
+        with self.assertRaisesRegex(azure.Error, "revoked") as failure:
+            self.run_seed()
+        self.assertEqual([action for action, _ in self.requests], ["addPassword", "removePassword"])
+        self.assertEqual(self.requests[1][1], {"keyId": KEY})
+        self.assertNotIn(VALUE.decode(), str(failure.exception) + self.output.getvalue())

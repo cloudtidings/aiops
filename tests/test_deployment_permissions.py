@@ -47,7 +47,7 @@ class PermissionTests(unittest.TestCase):
                         FABRIC_ADMIN_PRINCIPAL_ID=ADMIN, FABRIC_ADMIN_PRINCIPAL_TYPE="User",
                         WORKSPACE_NAME="Monitoring", KUSTO_DATABASE="Telemetry", EVENTHOUSE_NAME="Test")
         for flag in ("DEPLOY_GRAFANA", "DEPLOY_KEY_VAULT", "ENABLE_AKS", "ENABLE_EVENT_HUBS", "ENABLE_RUM",
-                     "ENABLE_SRE_AGENT", "ENABLE_OPS_AGENT", "ENABLE_APPS", "RUN_DEMO", "ENABLE_AZMON_IDENTITY",
+                     "ENABLE_SRE_AGENT", "ENABLE_SRE_GRANTS", "ENABLE_OPS_AGENT", "ENABLE_APPS", "RUN_DEMO", "ENABLE_AZMON_IDENTITY",
                      "ENABLE_AZMON_CONNECTION", "ENABLE_AZMON_CATALOG"):
             self.env[flag] = "false"
         self.permissions = [{"actions": ["*"], "notActions": ["Microsoft.Authorization/*/Write"]}]
@@ -401,6 +401,13 @@ class PermissionTests(unittest.TestCase):
         self.assertEqual({profile for _, profile in self.cli_calls}, {None, "reader", "sp"})
         options["KEY_VAULT_READER_PROFILE"] = "sp"
         self.assertEqual(self.run_check(**options)[0], 1)
+
+    def test_ledger_write_permissions_are_unverified_and_never_exercised(self):
+        code, text = self.run_check(ENABLE_APPS="true", ENABLE_SRE_GRANTS="true")
+        self.assertEqual(code, 0, text)
+        self.assertIn("UNVERIFIED: Rayfin secret", text)
+        self.assertIn("addPassword", text)
+        self.assertNotIn("addPassword", self.run_check(ENABLE_APPS="true")[1])
 
     def test_ops_agent_requires_a_user_in_the_selected_tenant_not_an_implicit_reader(self):
         for profile in ("", "sp", "other-tenant"):
