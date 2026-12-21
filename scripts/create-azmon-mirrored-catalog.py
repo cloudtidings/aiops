@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create or reuse an Azure Monitor mirrored catalog using an Azure CLI login."""
+"""Create or reuse an Azure Monitor mirror and optionally register it in an existing Eventhouse."""
 
 import argparse
 import base64
@@ -9,10 +9,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
+import urllib.request
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -24,6 +27,8 @@ SPEC.loader.exec_module(bootstrap)
 SKILL_HEADER = {"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli"}
 SOURCE_TYPE = "AzureMonitorMirroredCatalog"
 AIOPS_TABLES = ("AppRequests", "AppTraces", "ContainerLogV2")
+ONELAKE = "onelake.dfs.fabric.microsoft.com"
+TABLE_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,1023}")
 SCHEMA = (
     "https://developer.microsoft.com/json-schemas/fabric/item/mirroredCatalog/"
     "definition/mirroredCatalogDefinition/1.0.0/schema.json"
@@ -89,7 +94,7 @@ def list_pages(client, path):
             raise bootstrap.FabricError("Fabric returned a repeated pagination URL.")
         seen.add(url)
         _, _, page = client.request("GET", url)
-        if not isinstance(page.get("value"), list):
+        if not isinstance(page, dict) or not isinstance(page.get("value"), list):
             raise bootstrap.FabricError("Fabric returned an invalid list response.")
         items.extend(page["value"])
         continuation = page.get("continuationUri")
@@ -280,9 +285,217 @@ def verify_aiops_catalog(client, path, catalog_id, args, mounted):
         raise bootstrap.FabricError("Catalog definition does not match the exact AIOps binding. No automatic repair.")
 
 
+def verify_eventhouse_target(client, workspace_id, target):
+    fields = ("workspaceId", "eventhouseId", "databaseItemId", "databaseName", "queryServiceUri")
+    if not isinstance(target, dict) or not all(isinstance(target.get(key), str) and target[key] for key in fields):
+        raise bootstrap.FabricError("Expected the Eventhouse target JSON from bootstrap-fabric.py.")
+    try:
+        database_id = bootstrap.uuid_argument(target["databaseItemId"])
+        eventhouse_id = bootstrap.uuid_argument(target["eventhouseId"])
+    except argparse.ArgumentTypeError as exc:
+        raise bootstrap.FabricError("Invalid database or Eventhouse ID in the bootstrap output.") from exc
+    uri = target["queryServiceUri"]
+    bootstrap.kusto_management_url(uri)
+    if (target["workspaceId"].lower() != workspace_id or not re.fullmatch(r"[A-Za-z0-9_.-]+", target["databaseName"])
+            or urllib.parse.urlsplit(uri).path not in ("", "/")):
+        raise bootstrap.FabricError("Unexpected Eventhouse workspace, database name or query endpoint.")
+    _, _, item = client.request("GET", f"/workspaces/{workspace_id}/kqlDatabases/{database_id}")
+    properties = item.get("properties") or {}
+    if (str(item.get("id")).lower() != database_id or str(item.get("workspaceId")).lower() != workspace_id
+            or item.get("displayName") != target["databaseName"]
+            or str(properties.get("parentEventhouseItemId")).lower() != eventhouse_id
+            or properties.get("databaseType", "ReadWrite") != "ReadWrite"
+            or str(properties.get("queryServiceUri")).rstrip("/") != uri.rstrip("/")):
+        raise bootstrap.FabricError("The writable KQL database and parent Eventhouse must match the bootstrap output.")
+
+
+def onelake_directories(client, workspace_id, directory):
+    """List only immediate directories, following DFS continuation tokens on the same host."""
+    params = {"resource": "filesystem", "recursive": "false", "directory": directory}
+    headers = {"Authorization": "Bearer " + bootstrap.azure_cli_token("https://storage.azure.com/"),
+               "x-ms-version": "2023-08-03", "Accept": "application/json"}
+    seen, children = set(), set()
+    while True:
+        url = f"https://{ONELAKE}/{workspace_id}?" + urllib.parse.urlencode(params)
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with client.opener.open(request, timeout=60) as response:
+                page = json.load(response)
+                token = response.headers.get("x-ms-continuation")
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code == 404:
+                return set()  # The mirror may not have materialized this directory yet.
+            raise bootstrap.FabricError(f"Cannot list the mirrored OneLake tables (HTTP {exc.code}). Check read access.") from exc
+        except (OSError, ValueError) as exc:
+            raise bootstrap.FabricError("Could not read the mirrored OneLake directory listing.") from exc
+        if not isinstance(page, dict) or not isinstance(page.get("paths"), list):
+            raise bootstrap.FabricError("Invalid OneLake directory listing.")
+        for entry in page["paths"]:
+            if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+                raise bootstrap.FabricError("Invalid OneLake path.")
+            if str(entry.get("isDirectory")).lower() == "true":
+                parent, _, name = entry["name"].rpartition("/")
+                if parent != directory or not name:
+                    raise bootstrap.FabricError("Unexpected OneLake path outside the requested directory.")
+                children.add(name)
+        if not token:
+            return children
+        if token in seen:
+            raise bootstrap.FabricError("OneLake returned a repeated continuation token.")
+        seen.add(token)
+        params["continuation"] = token
+
+
+def root_tables(client, workspace_path, connection_id):
+    query = urllib.parse.urlencode({"connectionId": connection_id, "scope": ""})
+    return list_pages(client, workspace_path + "/catalogmirroring/tables?" + query)
+
+
+def tables_by_name(rows):
+    tables = {}
+    seen = set()
+    for row in rows:
+        name = row.get("name") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not TABLE_PART.fullmatch(name) or name.casefold() in seen:
+            raise bootstrap.FabricError("Invalid or ambiguous mirrored table name. Check discovery and namespaces.")
+        seen.add(name.casefold())
+        tables[name] = row
+    return tables
+
+
+def mirror_paths(client, workspace_id, connection_id, catalog_id, apply=False):
+    workspace = f"/workspaces/{workspace_id}"
+    catalog = f"{workspace}/mirroredCatalogs/{catalog_id}"
+    root = f"{catalog_id}/Tables"
+    deadline = client.clock() + 900
+    while True:
+        _, _, status = client.request("GET", catalog + "/mirroringStatus")
+        if status.get("status") != "Running" or status.get("error"):
+            raise bootstrap.FabricError("Catalog mirroring is not running. Check its status and connection.")
+        expected = tables_by_name(root_tables(client, workspace, connection_id))
+        mirrored = tables_by_name(list_pages(client, catalog + "/tablesMirroringStatus"))
+        for name, row in mirrored.items():
+            if row.get("status") != "Running" or row.get("error"):
+                raise bootstrap.FabricError(f"Mirroring is not running for {name}. Check the table status.")
+            if not isinstance(row.get("schemaName"), str) or not TABLE_PART.fullmatch(row["schemaName"]):
+                raise bootstrap.FabricError(f"Missing or invalid mirrored schema for {name}.")
+
+        pending = expected.keys() ^ mirrored.keys()
+        if expected and not pending:
+            schemas = onelake_directories(client, workspace_id, root)
+            directories = {schema: onelake_directories(client, workspace_id, f"{root}/{schema}")
+                           for schema in {row["schemaName"] for row in mirrored.values()} if schema in schemas}
+            paths = {name: f"{root}/{row['schemaName']}/{name}" for name, row in mirrored.items()
+                     if name in directories.get(row["schemaName"], ())}
+            pending = expected.keys() - paths.keys()
+            if not pending:
+                return paths
+
+        remaining = deadline - client.clock()
+        message = "Mirror discovery, status and OneLake paths are not aligned: " + (
+            ", ".join(sorted(pending)) or "no tables discovered")
+        if not apply or remaining <= 0:
+            raise bootstrap.FabricError(message + ". Check the catalog sync and rerun; no partial registration.")
+        print(message + ". Waiting for materialization...", flush=True)
+        client.sleep(min(30, remaining))
+
+
+def metadata_object(value, name):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError as exc:
+            raise bootstrap.FabricError(f"Unreadable external table metadata for {name}.") from exc
+    if not isinstance(value, dict):
+        raise bootstrap.FabricError(f"Cannot verify external table metadata for {name}.")
+    return value
+
+
+def registration_state(client, target, locations):
+    def show(command):
+        return bootstrap.kusto_rows(client, target["queryServiceUri"], target["databaseName"], command, mgmt=True)
+
+    names = {name.casefold(): name for name in locations}
+    entities = show(".show databases entities | where DatabaseName == current_database() | project EntityName, EntityType")
+    occupied = set()
+    for row in entities:
+        name = row["EntityName"]
+        if name.casefold() in names:
+            if name not in locations or row["EntityType"] != "ExternalTable":
+                raise bootstrap.FabricError(f"Conflicting database entity: {name}. Refusing to replace it.")
+            occupied.add(name)
+
+    existing = {}
+    for row in show(".show external tables | project TableName, TableType, Properties"):
+        name = row["TableName"]
+        if name.casefold() not in names:
+            continue
+        props = metadata_object(row.get("Properties"), name)
+        if (name not in locations or name in existing or str(row.get("TableType")).lower() != "delta"
+                or props.get("StorageConnectionStrings") != [locations[name]]):
+            raise bootstrap.FabricError(f"Cannot verify the exact mirrored Delta source for {name}. Refusing to change it.")
+        existing[name] = {}
+    missing = occupied - existing.keys()
+    if missing:
+        raise bootstrap.FabricError("Cannot verify existing external tables: " + ", ".join(sorted(missing)))
+
+    for row in show(".show external tables details"):
+        name = row["TableName"]
+        if name not in existing:
+            continue
+        if row.get("QueryAccelerationPolicy"):
+            existing[name] = metadata_object(row["QueryAccelerationPolicy"], name)
+        if existing[name].get("IsEnabled") is True and row.get("QueryAccelerationState"):
+            state = metadata_object(row["QueryAccelerationState"], name)
+            if str(state.get("IsHealthy")).lower() == "false":
+                raise bootstrap.FabricError(f"Query acceleration is unhealthy for {name}. Check the index refresh.")
+    return existing
+
+
+def sync_eventhouse(client, target, paths, apply=False):
+    uri, database = target["queryServiceUri"], target["databaseName"]
+    workspace = target["workspaceId"]
+    locations = {name: f"abfss://{workspace}@{ONELAKE}/{path};impersonate" for name, path in paths.items()}
+    existing = registration_state(client, target, locations)
+    print(f"Eventhouse {target['eventhouseId']} / {database}: external Delta tables (schema from Delta log)")
+    print("Table | OneLake path | Action | Acceleration enabled")
+    commands = []
+    for name in sorted(paths):
+        policy = existing.get(name)
+        action = "reuse"
+        if policy is None:
+            action = "create"
+            commands.append(f".create external table ['{name}'] kind=delta (h@'{locations[name]}')")
+        if not policy or policy.get("IsEnabled") is not True:
+            if policy is not None:
+                action = "enable acceleration"
+            settings = {"IsEnabled": True}
+            if not policy or not (policy.get("Hot") or policy.get("MinHot")):
+                settings["Hot"] = "1.00:00:00"
+            verb = ".alter-merge" if policy else ".alter"
+            commands.append(f"{verb} external table ['{name}'] policy query_acceleration '{json.dumps(settings)}'")
+        print(f"{name} | {paths[name]} | {action} | Yes")
+    if not apply:
+        print("Preview complete: no Eventhouse changes. Rerun with --apply after review.")
+        return
+    if commands:
+        client.execute_schema_commands(uri, database, commands)
+        existing = registration_state(client, target, locations)
+    for name in sorted(paths):
+        if existing.get(name, {}).get("IsEnabled") is not True:
+            raise bootstrap.FabricError(f"Missing external table or query acceleration not enabled for {name}.")
+        try:
+            rows = bootstrap.kusto_rows(client, uri, database, f"external_table('{name}') | take 1 | count")
+        except bootstrap.FabricError as exc:
+            raise bootstrap.FabricError(f"Cannot read {name}: {exc}") from exc
+        if (len(rows) != 1 or type(rows[0].get("Count")) is not int or rows[0]["Count"] not in (0, 1)):
+            raise bootstrap.FabricError(f"Invalid read check for {name}.")
+        print(f"{name}: acceleration enabled, {'data observed' if rows[0]['Count'] else 'no-data'}", flush=True)
+
+
 def deploy(args, client):
     production = getattr(args, "aiops", False)
-    restricted = production and not getattr(args, "all_tables", False)
     expected_workspace = getattr(args, "workspace_name", None) or ("AIops Workspace" if production else None)
     workspace_path = f"/workspaces/{args.workspace_id}"
     print("Checking Fabric workspace...", flush=True)
@@ -304,6 +517,30 @@ def deploy(args, client):
             or connection.get("myRole") not in ("User", "UserWithReshare", "Owner")):
         raise bootstrap.FabricError("The connection does not match the source, credential, or required access.")
 
+    target = None
+    if getattr(args, "eventhouse_target", None):
+        target = json.loads(args.eventhouse_target.read_text(encoding="utf-8"))
+        verify_eventhouse_target(client, args.workspace_id, target)
+        database = target["databaseName"]
+        print(f"Target: Eventhouse {target['eventhouseId']} / {database}. Register all mirrored tables with acceleration.")
+        if args.apply:
+            roles = bootstrap.kusto_rows(client, target["queryServiceUri"], database,
+                                         f".show database ['{database}'] principal roles | project Role", mgmt=True)
+            admin_roles = {"Database Admin", f"Database {database} Admin", "DatabaseAdmin", "AllDatabasesAdmin",
+                           "All Databases Admin"}
+            if not any(row.get("Role") in admin_roles for row in roles):
+                raise bootstrap.FabricError("Database Admin is required to enable query acceleration. Check the deployment identity.")
+
+    catalog_id = ensure_catalog(args, client, workspace, connection)
+    if target and catalog_id:
+        paths = mirror_paths(client, args.workspace_id, args.connection_id, catalog_id, args.apply)
+        sync_eventhouse(client, target, paths, args.apply)
+
+
+def ensure_catalog(args, client, workspace, connection):
+    production = getattr(args, "aiops", False)
+    restricted = production and not getattr(args, "all_tables", False)
+    workspace_path = f"/workspaces/{args.workspace_id}"
     mounted = None
     if restricted:
         mounted = discover_aiops(client, workspace_path, args.connection_id, args.scope)
@@ -340,7 +577,7 @@ def deploy(args, client):
     if matching:
         print(f"Success: existing mirrored catalog verified: {matching[0]['displayName']} ({matching[0]['id']})",
               flush=True)
-        return
+        return bootstrap.uuid_argument(matching[0]["id"])
 
     if not restricted:
         print("Discovering source tables...", flush=True)
@@ -350,8 +587,7 @@ def deploy(args, client):
                 if scope.get("fullyQualifiedScope") == [] and scope.get("isSelectable") == "Selectable"]
         if len(root) != 1:
             raise bootstrap.FabricError("The connection does not expose a selectable root scope.")
-        tables_query = urllib.parse.urlencode({"connectionId": args.connection_id, "scope": ""})
-        tables = list_pages(client, workspace_path + "/catalogmirroring/tables?" + tables_query)
+        tables = root_tables(client, workspace_path, args.connection_id)
         if not tables or any(not table.get("name") for table in tables):
             raise bootstrap.FabricError("No valid source tables were discovered; no catalog was created.")
         print(json.dumps({
@@ -386,6 +622,7 @@ def deploy(args, client):
             raise bootstrap.FabricError("The created catalog could not be verified; inspect it before retrying.")
     print(f"Success: mirrored catalog created and verified: {args.name} ({catalog_id})", flush=True)
     print("New source data may take about 15 minutes to become queryable. The Operations Agent was not enabled.")
+    return catalog_id
 
 
 def main():
@@ -395,6 +632,8 @@ def main():
                              "unless --all-tables is supplied.")
     parser.add_argument("--all-tables", action="store_true",
                         help="With --aiops, mirror the root scope: all current and future tables.")
+    parser.add_argument("--eventhouse-target", type=Path,
+                        help="With --aiops --all-tables, preview or apply accelerated Delta registrations in this bootstrap JSON target.")
     parser.add_argument("--capacity-id", type=bootstrap.uuid_argument, help="Approved AIOps capacity UUID.")
     parser.add_argument("--workspace-name",
                         help="Expected Fabric workspace display name. Defaults to AIops Workspace with --aiops.")
@@ -429,6 +668,8 @@ def main():
         parser.error("--workspace-name must not be blank.")
     if args.all_tables and (not args.aiops or args.scope):
         parser.error("--all-tables requires --aiops and cannot be combined with --scope.")
+    if args.eventhouse_target and not args.all_tables:
+        parser.error("--eventhouse-target requires --aiops --all-tables.")
     if args.aiops:
         if not (args.workspace_id and args.capacity_id and args.app_id and args.tenant_id
                 and args.connection_id and args.source_workspace_id and args.name and args.name.strip()):
@@ -449,7 +690,7 @@ def main():
             if not args.aiops:
                 resolve_target(args, client)
             deploy(args, client)
-    except (bootstrap.FabricError, argparse.ArgumentTypeError, KeyError, ValueError) as exc:
+    except (bootstrap.FabricError, argparse.ArgumentTypeError, KeyError, ValueError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return 0

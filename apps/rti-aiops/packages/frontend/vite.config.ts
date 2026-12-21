@@ -23,5 +23,9 @@ export default defineConfig({
   define: { __FABRIC_TARGET__: JSON.stringify(fabricTarget()) },
   resolve: { alias: { '@telemetry': telemetry, '@oncall': oncall }, dedupe: ['react', 'react-dom'] },
   server: { port: 5184, strictPort: true, proxy: { '/api': 'http://127.0.0.1:8787' } },
-  build: { outDir: 'dist', chunkSizeWarningLimit: 1000 },
+  build: {
+    outDir: 'dist',
+    chunkSizeWarningLimit: 1000,
+    rolldownOptions: { input: ['index.html', 'preview.html'] },
+  },
 });

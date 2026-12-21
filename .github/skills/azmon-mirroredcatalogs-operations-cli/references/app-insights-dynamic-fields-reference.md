@@ -3,7 +3,7 @@
 **Critical:** many telemetry-to-business JOIN keys are **not** top-level columns.
 In Application Insights / Azure Monitor tables, business identifiers are often
 nested inside dynamic JSON-like columns. Schema verification MUST include
-dynamic-field inspection — never rely on top-level schema alone.
+dynamic-field inspection - never rely on top-level schema alone.
 
 ## Common dynamic / object columns to inspect
 
@@ -29,7 +29,7 @@ dynamic-field inspection — never rely on top-level schema alone.
 Before falling back to time-window correlation, inspect dynamic fields in the
 following order:
 
-Inspect these tables wherever they are queryable in the target KQL database —
+Inspect these tables wherever they are queryable in the target KQL database -
 **including telemetry that is already present as a native table**, not only the
 shortcuts created in Stage 11. A business join key (e.g. `AppEvents.Properties`)
 may already exist in the Eventhouse independently of the mirrored-catalog
@@ -84,7 +84,7 @@ During schema verification (Stage 12):
 
 ## KQL patterns
 
-> **Query convention.** Mirrored telemetry tables are **external tables** — query
+> **Query convention.** Mirrored telemetry tables are **external tables** - query
 > them via `external_table('<name>')` (they do not appear in `.show tables`).
 > Business tables that live as **managed** tables in an Eventhouse are
 > queried by their bare name. The examples below wrap telemetry accordingly.
@@ -142,7 +142,7 @@ external_table('AppEvents')
 ### Diagnose a zero-match filter before concluding "no data"
 
 If a dynamic-field filter or join returns **0 rows**, confirm the value's real
-type and distinct values before assuming the data is absent — a type/casing
+type and distinct values before assuming the data is absent - a type/casing
 mismatch is the most common cause:
 
 ```kusto

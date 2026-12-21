@@ -64,6 +64,29 @@ updating its source. To create the optional fallback snapshot from Eventhouse,
 run `npm run snapshot` from `apps`; without it, both a live-query failure and a
 missing snapshot leave the dashboard without data.
 
+## Try the RTI AIOps preview
+
+Open **AIOps preview** in the RTI AIOps header, or run the following from the
+repository root with Node.js 24+ and open
+[the local preview](http://localhost:5184/preview.html) directly:
+
+```powershell
+npm --prefix apps ci --ignore-scripts
+npm --prefix apps\rti-aiops\packages\frontend run dev
+```
+
+The preview uses fixed samples, not your workspace. Compare the **Azure Monitor
+mirror** and **OpenTelemetry Eventhouse** tables, then select **Analyze
+telemetry**. The simulated AI uses the on-call engine's sample thresholds to
+propose Pages and draft Activator rules. **Trace in Data Agent** searches the
+sample logs, and **Review with SRE** opens a simulated investigation for a
+proposed Page. **Reset** clears the preview session.
+
+The local preview needs no sign-in, API server, or cloud resources. It never
+publishes alerts, sends messages, or starts an agent thread. Hosted Rayfin
+assets retain their existing access controls. The separate
+[live app](#rti-aiops-real-user-roster) still requires sign-in.
+
 ## Deploy to Fabric with Rayfin
 
 The deployed visualization pages can query Eventhouse directly as the signed-in

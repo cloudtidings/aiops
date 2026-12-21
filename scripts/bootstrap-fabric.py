@@ -100,6 +100,60 @@ def kusto_management_url(query_service_uri):
     return query_service_uri.rstrip("/") + "/v1/rest/mgmt"
 
 
+def checked_kusto_tables(payload):
+    """Kusto can report a partial failure after sending HTTP 200."""
+    if not isinstance(payload, dict) or payload.get("Exceptions") or payload.get("error"):
+        raise FabricError("Kusto reported a failed operation.")
+    tables = payload.get("Tables", [])
+    if not isinstance(tables, list):
+        raise FabricError("Malformed Kusto response.")
+    for index, table in enumerate(tables):
+        if (not isinstance(table, dict) or table.get("Exceptions") or table.get("error")
+                or not isinstance(table.get("Rows"), list) or not isinstance(table.get("Columns"), list)):
+            raise FabricError("Incomplete Kusto response.")
+        names = [column.get("ColumnName") if isinstance(column, dict) else None for column in table["Columns"]]
+        if (any(not isinstance(name, str) or not name for name in names)
+                or any(not isinstance(row, list) or len(row) != len(names) for row in table["Rows"])):
+            raise FabricError("Malformed Kusto result rows.")
+        if table.get("TableName") == "QueryStatus" or (index and "Severity" in names and "StatusCode" in names):
+            if "Severity" not in names:
+                raise FabricError("Malformed Kusto query status.")
+            severity = names.index("Severity")
+            if any(type(row[severity]) is not int or row[severity] <= 2 for row in table["Rows"]):
+                raise FabricError("Kusto reported a partial query failure.")
+    return tables
+
+
+def kusto_rows(client, uri, database, text, mgmt=False):
+    """Read the primary result from a query or a .show command."""
+    url = kusto_management_url(uri)
+    body = {"db": database, "csl": text}
+    if mgmt:
+        if not text.startswith(".show "):
+            raise FabricError("Only .show commands are allowed for management checks.")
+    else:
+        url = url.removesuffix("/mgmt") + "/query"
+        body["properties"] = {"Options": {"request_readonly": True, "servertimeout": "00:00:40"}}
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers={
+        "Authorization": "Bearer " + client.kusto_token_provider(),
+        "Content-Type": "application/json; charset=utf-8", "Accept": "application/json"})
+    try:
+        with client.opener.open(request, timeout=60) as response:
+            payload = json.load(response)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise FabricError(f"Kusto rejected a check (HTTP {exc.code}). Verify database and source access.") from exc
+    except (OSError, ValueError) as exc:
+        raise FabricError("Cannot read from the Fabric Kusto endpoint. Check connectivity and permissions.") from exc
+    tables = checked_kusto_tables(payload)
+    if not tables or tables[0].get("TableName") == "QueryStatus":
+        raise FabricError("Kusto returned no complete result table.")
+    names = [column["ColumnName"] for column in tables[0]["Columns"]]
+    if not names or len(set(names)) != len(names):
+        raise FabricError("Missing or duplicate Kusto result columns.")
+    return [dict(zip(names, row)) for row in tables[0]["Rows"]]
+
+
 class FabricClient:
     def __init__(self, token_provider=azure_cli_token, opener=None, sleep=time.sleep, clock=time.monotonic,
                  kusto_token_provider=None, request_headers=None):
@@ -125,11 +179,15 @@ class FabricClient:
             )
             try:
                 with self.opener.open(request, timeout=60) as response:
-                    response.read()
+                    content = response.read()
+                    if content:
+                        checked_kusto_tables(json.loads(content))
             except urllib.error.HTTPError as exc:
                 exc.close()
                 command_name = command.splitlines()[0][:120]
                 raise FabricError(f"Kusto rejected schema command {command_name!r} (HTTP {exc.code}).") from exc
+            except ValueError as exc:
+                raise FabricError("Invalid response to a Kusto schema command.") from exc
             except urllib.error.URLError as exc:
                 raise FabricError("Cannot reach the Fabric Kusto endpoint. Check database permissions and connectivity.") from exc
 

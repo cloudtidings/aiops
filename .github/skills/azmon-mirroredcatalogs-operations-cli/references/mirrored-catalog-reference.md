@@ -6,7 +6,7 @@ are documented REST APIs.
 
 > **Preview / beta status:** The Azure Monitor Mirrored Catalog item is in
 > **Preview**, and its Discovery, Monitoring, and Refresh operations are `(beta)`
-> — they require the `beta=true` query parameter. Treat this surface as subject
+> - they require the `beta=true` query parameter. Treat this surface as subject
 > to change and confirm the current shape against Microsoft Learn before relying
 > on it.
 
@@ -52,17 +52,17 @@ editing; do not fabricate definition fields.
 ### Discovery
 
 Browse available source **scopes** (namespaces) and **tables** after the
-connection/item is available. Use only returned scope/table values — never
+connection/item is available. Use only returned scope/table values - never
 fabricate table names. Discovery is read-only.
 
-> **Scope-based table selection (not per-table).** The item mirrors by `scope` —
+> **Scope-based table selection (not per-table).** The item mirrors by `scope` -
 > a namespace hierarchy path that MUST be a `Selectable` value from the List
-> Scopes API — not by a free-form list of table names. To mirror only specific
+> Scopes API - not by a free-form list of table names. To mirror only specific
 > tables, pick the **narrowest `Selectable` scope** that covers them. When there
 > is no intent yet (explore-first), create with a **broader scope** and re-scope
 > narrower later once intent is known. If the narrowest available scope is broader
 > than the requested set, every sibling
-> table under it is mirrored too (siblings cannot be individually excluded) —
+> table under it is mirrored too (siblings cannot be individually excluded) -
 > surface this and confirm before creating. After create/reuse, verify the
 > mirrored table set equals the requested set (**equality, not subset**): extras
 > mean the scope is too broad; missing tables mean the mirror has not
@@ -102,7 +102,7 @@ it.
 ## Guardrails
 
 - These APIs cover item CRUD, definition, discovery, monitoring, and
-  refresh/sync. They do **not** document OAuth Azure Monitor connector creation —
+  refresh/sync. They do **not** document OAuth Azure Monitor connector creation -
   treat OAuth connector creation as UI-guided (see azmon-fabric-api-reference.md).
 - Discovery/monitoring output is authoritative for names/status; do not invent
   values.

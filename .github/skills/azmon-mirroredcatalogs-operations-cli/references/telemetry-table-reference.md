@@ -1,9 +1,9 @@
 # Telemetry & source table reference
 
-Common Azure Monitor (Log Analytics) source tables the skill mirrors and analyzes
-— Application Insights (`App*`), OpenTelemetry-native (`OTel*`), and custom
-security (`XD*`) tables — what signal each contains, the operational questions it
-answers, and how it can correlate with business data.
+This reference covers common Azure Monitor (Log Analytics) source tables:
+Application Insights (`App*`), OpenTelemetry-native (`OTel*`), and custom
+security (`XD*`) tables. It describes the signals each table contains, the
+operational questions it answers, and how it can correlate with business data.
 
 > **Not a schema guarantee.** These are common shapes only. The **actual** schema
 > must always be verified against the real Eventhouse / KQL database with
@@ -18,7 +18,7 @@ answers, and how it can correlate with business data.
 ## Workspace-based Application Insights tables (`App*`)
 
 ### AppRequests
-- **Signal:** incoming server requests — success/failure, duration, result code,
+- **Signal:** incoming server requests - success/failure, duration, result code,
   operation name, endpoint.
 - **Operational questions:** Which endpoints fail or are slow? What is availability
   / p95 latency? Where are 5xx spikes?
@@ -30,7 +30,7 @@ answers, and how it can correlate with business data.
 - **Common dynamic fields:** `Properties`.
 
 ### AppDependencies
-- **Signal:** outbound/downstream dependency calls (DB, HTTP, queue) — success,
+- **Signal:** outbound/downstream dependency calls (DB, HTTP, queue) - success,
   duration, target, type.
 - **Operational questions:** Which downstream dependency failed or slowed? Which
   target/region is degraded?
@@ -42,7 +42,7 @@ answers, and how it can correlate with business data.
 - **Common dynamic fields:** `Properties`.
 
 ### AppExceptions
-- **Signal:** application exceptions / failures — type, method, outer message,
+- **Signal:** application exceptions / failures - type, method, outer message,
   problem id.
 - **Operational questions:** What is failing and where? Which exception types
   spike during an incident?
@@ -54,7 +54,7 @@ answers, and how it can correlate with business data.
 - **Common dynamic fields:** `Properties`, `Details`.
 
 ### AppTraces
-- **Signal:** diagnostic traces / structured logs — message, severity.
+- **Signal:** diagnostic traces / structured logs - message, severity.
 - **Operational questions:** What diagnostic evidence supports a failure or
   degraded behavior?
 - **Business correlation:** supporting evidence for failures or degraded service;
@@ -69,13 +69,13 @@ answers, and how it can correlate with business data.
 - **Operational questions:** Which funnel step dropped? Which product events
   stopped firing during an incident?
 - **Business correlation:** funnel steps, booking started/completed, checkout,
-  sign-in — often the **richest** source of business keys in `Properties`.
+  sign-in - often the **richest** source of business keys in `Properties`.
 - **Common time column:** `TimeGenerated`.
 - **Common identifying fields:** `Name`, `OperationId`, `UserId`, `SessionId`.
 - **Common dynamic fields:** `Properties`, `Measurements`.
 
 ### AppPageViews
-- **Signal:** frontend page views — page name, url, load duration.
+- **Signal:** frontend page views - page name, url, load duration.
 - **Operational questions:** Which pages are slow or abandoned?
 - **Business correlation:** conversion, abandonment, user-journey drop-off.
 - **Common time column:** `TimeGenerated`.
@@ -93,7 +93,7 @@ answers, and how it can correlate with business data.
 - **Common dynamic fields:** `Properties`.
 
 ### AppAvailabilityResults / AvailabilityResults (if present)
-- **Signal:** synthetic availability tests — success, duration, location.
+- **Signal:** synthetic availability tests - success, duration, location.
 - **Operational questions:** Is the service reachable from each test location?
 - **Business correlation:** availability failures → booking/checkout completion,
   SLA.
@@ -129,23 +129,23 @@ answers, and how it can correlate with business data.
 
 ## OpenTelemetry tables (`OTel*`)
 
-OpenTelemetry-native tables produced by the OTLP ingestion path — distinct from
+OpenTelemetry-native tables produced by the OTLP ingestion path - distinct from
 the Application Insights `App*` tables. The documented example is **`OTelLogs`**;
 additional `OTel*` traces/metrics tables may appear as that ingestion path
 expands.
 
-- **Signal:** OpenTelemetry logs / traces / metrics — log records, spans, and
+- **Signal:** OpenTelemetry logs / traces / metrics - log records, spans, and
   resource/scope attributes.
 - **Operational questions:** What did OTel-instrumented services emit around an
   incident? Which spans failed or slowed?
 - **Business correlation:** business keys often live in OTel resource/span
-  attributes — confirm via `getschema` + sampling.
+  attributes - confirm via `getschema` + sampling.
 - **Note:** column/attribute shapes vary by SDK and semantic-convention version;
   always verify the real schema, never assume from the prefix.
 
 ## Custom security tables (`XD*`)
 
-**Custom, security-related log tables** — tenant/deployment-defined, **not** a
+**Custom, security-related log tables** - tenant/deployment-defined, **not** a
 built-in Azure Monitor family. Custom Azure Monitor tables are created via DCR /
 Data Collector and often carry a `_CL` suffix, so real names may look like
 `XD…_CL`. Because they are custom:

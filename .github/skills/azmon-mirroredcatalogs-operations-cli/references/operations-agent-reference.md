@@ -36,7 +36,7 @@ compute a metric. Conceptual-only field names (e.g. "AffectedCustomers",
 
 Operations Agent creation can succeed while **playbook generation still fails**
 until the incident entity is materialized as a real, queryable schema object.
-Testing confirmed that instructions and KQL text alone are NOT sufficient — the
+Testing confirmed that instructions and KQL text alone are NOT sufficient - the
 Playbook Generator discovers alert fields from an actual schema, not from prose.
 
 Before generating Operations Agent rules:
@@ -70,7 +70,7 @@ requirements · Validation / POC mode.
 ## Instruction template
 
 Fill `<...>` placeholders with confirmed table/column names. Leave unknowns as
-explicit placeholders — do not invent schema. Output as one copy/paste block.
+explicit placeholders - do not invent schema. Output as one copy/paste block.
 
 ```text
 Goal:
@@ -170,11 +170,11 @@ switch to production-like thresholds for steady-state monitoring.
 Operations Agent is a first-class Fabric item (`type: "OperationsAgent"`), so it
 can be created and populated through documented Fabric item APIs.
 
-> **Auth restriction (verified — MUST check before this stage).** The Create
-> OperationsAgent API supports a **User (delegated) identity only** — **service
+> **Auth restriction (verified - MUST check before this stage).** The Create
+> OperationsAgent API supports a **User (delegated) identity only** - **service
 > principal and managed identity are NOT supported**
 > ([Microsoft Learn: Create Operations Agent](https://learn.microsoft.com/en-us/rest/api/fabric/operationsagent/items/create-operations-agent)
-> — Microsoft Entra supported identities: User = Yes, Service principal & Managed
+> - Microsoft Entra supported identities: User = Yes, Service principal & Managed
 > identities = No). If the current session is authenticated as a service principal
 > or managed identity, STOP and instruct the user to switch to delegated user auth
 > before creating the agent; the create call will otherwise fail. (The
@@ -187,11 +187,11 @@ can be created and populated through documented Fabric item APIs.
    Do **not** include an empty `playbook` object (it fails with "No rule
    definitions available in the playbook.").
 3. Use the real **KQL database** item id (the `KQLDatabase` item whose display
-   name matches the target Eventhouse — not the `Eventhouse` item).
+   name matches the target Eventhouse - not the `Eventhouse` item).
 
 Note (verified behavior): `updateDefinition` reliably saves the **instructions**
 text, but live **bindings** (`dataSources[].id`, `messageDestination`) may read
-back as placeholders (all-zeros / null) even on `200` — the portal Build page is
+back as placeholders (all-zeros / null) even on `200` - the portal Build page is
 authoritative and typically shows the attached KQL database. Have the user open
 the agent's **Build** page to confirm the Knowledge data source, let the playbook
 generate, then **Save** and **Start**. Teams notifications are a built-in action;
@@ -216,7 +216,7 @@ no custom channel binding is required for basic alerts.
 
 ## Guardrails
 
-- Do not fabricate schema — use placeholders when names are unknown.
+- Do not fabricate schema - use placeholders when names are unknown.
 - Confirm business meaning before producing final instructions.
 - Say "correlated", not "caused", when only time-window correlation exists.
 - Do not require the user to know KQL or joins.

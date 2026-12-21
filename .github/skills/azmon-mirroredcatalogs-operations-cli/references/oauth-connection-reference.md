@@ -1,9 +1,9 @@
-# Mode B — OAuth connection reference
+# Mode B - OAuth connection reference
 
 Loaded on demand from `skills/azmon-mirroredcatalogs-operations-cli/SKILL.md`
 at Stage 5 when the user picks interactive sign-in (OAuth).
 
-## Mode B — OAuth (UI-guided only, fallback)
+## Mode B - OAuth (UI-guided only, fallback)
 
 Use this mode only when Service Principal (Mode A) is unavailable or the user
 explicitly requests OAuth.

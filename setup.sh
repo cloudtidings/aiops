@@ -70,10 +70,12 @@ done
 
 prerequisites=()
 if [[ "$ENABLE_APPS" == true ]]; then prerequisites+=(apps); fi
+combined_app=false
+if [[ "$ENABLE_APPS" == true && "$ENABLE_AZMON_CATALOG" == true ]]; then combined_app=true; fi
 install_monitoring_kql=false
-if [[ "$ENABLE_MONITORING" == true || "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
+if [[ "$combined_app" == true || "$ENABLE_MONITORING" == true || "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
   install_monitoring_kql=true
-  prerequisites+=(monitoring)
+  if [[ "$ENABLE_AZMON_CATALOG" == false ]]; then prerequisites+=(monitoring); fi
 fi
 
 case "${1:---plan}" in
@@ -91,8 +93,14 @@ case "${1:---plan}" in
     if [[ "$ENABLE_APPS" == true ]]; then
       printf 'Apps require the existing on-call schema and ONCALL_ACCESS_CONFIRMED=true after reviewing user grants.\n'
     fi
+    if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
+      printf 'Mirror all current and future tables. Register all materialized tables with query acceleration in %s / %s / %s on each run.\n' "$WORKSPACE_NAME" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
+    fi
     if [[ "$install_monitoring_kql" == true ]]; then
       printf 'Monitoring KQL requires queryable external tables: AppRequests, AppTraces, ContainerLogV2.\n'
+    fi
+    if [[ "$combined_app" == true ]]; then
+      printf 'Install monitoring KQL before publishing RTI AIOps with combined Azure Monitor and OTel inputs.\n'
     fi
     exit 0 ;;
   --apply) [[ $# == 1 ]] || fail "Usage: bash setup.sh [--plan|--apply]" ;;
@@ -139,7 +147,7 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
     require LOG_ANALYTICS_WORKSPACE_ID
   fi
 fi
-if (( ${#prerequisites[@]} )); then
+if [[ "$ENABLE_APPS" == true || "$install_monitoring_kql" == true ]]; then
   tool node
   node -e 'if (Number(process.versions.node.split(".")[0]) < 24) throw Error("Node.js 24+ is required")'
 fi
@@ -295,7 +303,12 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
     --workspace-id "$FABRIC_WORKSPACE_ID" --workspace-name "$WORKSPACE_NAME" \
     --capacity-id "$FABRIC_CAPACITY_ID" --app-id "$AZURE_DEPLOYMENT_APP_ID" --tenant-id "$AZURE_TENANT_ID" \
     --connection-id "$AZMON_CONNECTION_ID" --source-workspace-id "$LOG_ANALYTICS_WORKSPACE_ID" \
-    --name "$AZMON_CATALOG_NAME" --apply
+    --name "$AZMON_CATALOG_NAME" --eventhouse-target "$OUTPUT_DIR/fabric.local.json" --apply
+  if [[ "$install_monitoring_kql" == true ]]; then
+    "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
+      --database "$KUSTO_DATABASE" --preflight monitoring \
+      || fail "Mirrored monitoring inputs are not readable in the selected database. See docs/aiops-monitoring.md."
+  fi
 fi
 
 if [[ "$ENABLE_AKS" == true ]]; then
@@ -368,6 +381,10 @@ if [[ "$ENABLE_EVENT_HUBS" == true ]]; then
   printf 'Broker foundation deployed. Eventstream, Kafka exporter and projections still require separate implementation.\n'
 fi
 
+monitoring_args+=(--database "$KUSTO_DATABASE" --app "$MONITORING_APP_NAME")
+if [[ "$install_monitoring_kql" == true ]]; then
+  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" --install-kql --apply
+fi
 if [[ "$ENABLE_APPS" == true ]]; then
   # Rayfin must create real hosting URLs before the SPA registration can be configured.
   (cd apps; npm ci --ignore-scripts; npm ci --ignore-scripts --prefix rti-oncall/packages/functions; \
@@ -376,15 +393,13 @@ if [[ "$ENABLE_APPS" == true ]]; then
     item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
     (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up --workspace-id "$FABRIC_WORKSPACE_ID" --item-name "$item")
   done
-  "$PYTHON" scripts/configure-mock-live.py --apps rti-oncall rti-aiops
+  live_args=(--apps rti-oncall rti-aiops)
+  if [[ "$combined_app" == true ]]; then live_args+=(--aiops-sources combined); fi
+  "$PYTHON" scripts/configure-mock-live.py "${live_args[@]}"
   for app in rti-oncall rti-aiops; do
     item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
     (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up --workspace-id "$FABRIC_WORKSPACE_ID" --item-name "$item")
   done
-fi
-monitoring_args+=(--database "$KUSTO_DATABASE" --app "$MONITORING_APP_NAME")
-if [[ "$install_monitoring_kql" == true ]]; then
-  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" --install-kql --apply
 fi
 if [[ "$ENABLE_MONITORING" == true ]]; then
   "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" --apply

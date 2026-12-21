@@ -17,8 +17,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -368,28 +366,7 @@ def resolve(client, args):
     return {'workspaceId': workspace, 'databaseItemId': database}, uri
 
 
-def kusto(client, uri, database, text, mgmt=False):
-    base = bootstrap.kusto_management_url(uri).removesuffix('/v1/rest/mgmt')
-    body = {'db': database, 'csl': text}
-    if not mgmt:
-        body['properties'] = {'Options': {'request_readonly': True, 'servertimeout': '00:00:40'}}
-    request = urllib.request.Request(base + ('/v1/rest/mgmt' if mgmt else '/v1/rest/query'),
-                                     data=json.dumps(body).encode(), method='POST', headers={
-        'Authorization': 'Bearer ' + client.kusto_token_provider(),
-        'Content-Type': 'application/json; charset=utf-8', 'Accept': 'application/json'})
-    try:
-        with client.opener.open(request, timeout=60) as response:
-            payload = json.load(response)
-    except urllib.error.HTTPError as exc:
-        exc.close()
-        raise Error(f'Kusto rejected a check (HTTP {exc.code}). Verify database permissions and that the schema is installed.') from exc
-    except (urllib.error.URLError, ValueError) as exc:
-        raise Error('Cannot read from the Fabric Kusto endpoint. Check connectivity and permissions.') from exc
-    tables = payload.get('Tables') if isinstance(payload, dict) else None
-    if not tables:
-        raise Error('Kusto returned no result table.')
-    names = [column['ColumnName'] for column in tables[0]['Columns']]
-    return [dict(zip(names, row)) for row in tables[0]['Rows']]
+kusto = bootstrap.kusto_rows
 
 
 def require_contract(client, uri, database):

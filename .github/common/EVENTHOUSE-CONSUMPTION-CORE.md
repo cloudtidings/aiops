@@ -1,7 +1,7 @@
-# EVENTHOUSE-CONSUMPTION-CORE.md — KQL Consumption Patterns for Fabric Eventhouse
+# EVENTHOUSE-CONSUMPTION-CORE.md - KQL Consumption Patterns for Fabric Eventhouse
 
 > **Purpose**: Shared reference for Eventhouse consumption skills. Covers read-only query patterns, schema discovery, monitoring, and performance best practices for Fabric Eventhouse and KQL Databases.
-> **Not a tutorial** — assumes familiarity with KQL basics. Focus is Fabric-specific behaviour and CLI-driven workflows.
+> **Not a tutorial** - assumes familiarity with KQL basics. Focus is Fabric-specific behaviour and CLI-driven workflows.
 
 ---
 
@@ -30,7 +30,7 @@ The response includes `queryServiceUri` (the cluster URI) and `databaseName` for
 
 ### Querying via `az rest`
 
-> **Always use the temp-file pattern** — KQL queries contain `|` (pipe) characters which break
+> **Always use the temp-file pattern** - KQL queries contain `|` (pipe) characters which break
 > shell escaping in both bash and PowerShell. Write the JSON body to a file and use `--body @<file>`.
 > On PowerShell, use `@{db="X";csl="..."} | ConvertTo-Json -Compress | Out-File $env:TEMP\kql_body.json -Encoding utf8NoBOM` then `--body "@$env:TEMP\kql_body.json"`.
 
@@ -123,7 +123,7 @@ Key commands:
 
 | Pattern | Why |
 |---|---|
-| **Always filter by time first** | `where Timestamp > ago(1h)` — enables extent pruning |
+| **Always filter by time first** | `where Timestamp > ago(1h)` - enables extent pruning |
 | **Use `has` over `contains`** | `has` uses term index (fast); `contains` does substring scan (slow) |
 | **`project` early** | Drop unneeded columns early to reduce memory |
 | **`summarize` with `bin()`** | Time bucketing enables efficient aggregation |

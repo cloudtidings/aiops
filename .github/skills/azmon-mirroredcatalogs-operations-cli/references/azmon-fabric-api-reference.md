@@ -2,13 +2,13 @@
 
 Guidance on which flows are **documented/supported** versus **UI-only** or
 **internal/unsupported**, and the rules for the two connector modes. This file is
-agent guidance — do not paste it verbatim to users.
+agent guidance - do not paste it verbatim to users.
 
-## Supported vs UI-only vs internal — at a glance
+## Supported vs UI-only vs internal - at a glance
 
 | Capability | Status | Notes |
 |-----------|--------|-------|
-| Mirrored Catalog item CRUD | Documented REST API | See mirrored-catalog-reference.md. Create **supports service principals / managed identities** per docs; some SP runs have **observed** app-only create rejected (falls back to user/UI) — **prefer reuse**, attempt create under the SP, fall back to user/UI create only if denied. |
+| Mirrored Catalog item CRUD | Documented REST API | See mirrored-catalog-reference.md. Create **supports service principals / managed identities** per docs; some SP runs have **observed** app-only create rejected (falls back to user/UI) - **prefer reuse**, attempt create under the SP, fall back to user/UI create only if denied. |
 | Mirrored Catalog item definition | Documented REST API | Item definition format |
 | Mirrored Catalog discovery | Documented REST API | Browse scopes/tables |
 | Mirrored Catalog monitoring | Documented REST API | Item/table mirroring status |
@@ -16,7 +16,7 @@ agent guidance — do not paste it verbatim to users.
 | Operations Agent item CRUD + definition | Documented Fabric item APIs | `type: "OperationsAgent"` |
 | **OAuth** Azure Monitor connector creation | **UI-only** | Created once in Fabric → Manage Connections. **No public API.** Detect + reuse only. |
 | **Service Principal** connector create-or-reuse | Automated | Idempotent create-or-reuse; secrets from env/Key Vault only |
-| OneLake shortcut → queryable KQL table | Programmatic (external Delta table) | Core Shortcuts API creates a OneLake **link only** (not queryable). Register an external Delta table (`.create external table … kind=delta … ;impersonate`) at the mirrored OneLake path; query via `external_table()` — see eventhouse-shortcuts-reference.md |
+| OneLake shortcut → queryable KQL table | Programmatic (external Delta table) | Core Shortcuts API creates a OneLake **link only** (not queryable). Register an external Delta table (`.create external table … kind=delta … ;impersonate`) at the mirrored OneLake path; query via `external_table()` - see eventhouse-shortcuts-reference.md |
 
 ## Portal fallback boundary
 
@@ -58,7 +58,7 @@ get` call for Fabric REST **read-only discovery** only, when ALL of these hold:
 - Endpoint is `https://api.fabric.microsoft.com/...`.
 - HTTP method is **GET** only.
 - The operation is discovery / read-only only.
-- Nothing is created, updated, deleted, or modified — no Fabric items, shortcuts,
+- Nothing is created, updated, deleted, or modified - no Fabric items, shortcuts,
   mirrored catalog items, or connectors are created through the CLI.
 - No tokens, secrets, raw auth headers, or sensitive payloads are exposed.
 - The Skill clearly states the capability path used.
@@ -80,19 +80,19 @@ and never route Service Principal through OAuth/interactive sign-in logic.
 > so the split is about the **credential type**, not the caller identity: a
 > **ServicePrincipal** credential is created **non-interactively** (the automated
 > SP path), whereas an **OAuth2** credential requires an **interactive sign-in**
-> to mint the token — which cannot be done headlessly. That is why Azure Monitor
+> to mint the token - which cannot be done headlessly. That is why Azure Monitor
 > **OAuth** connector creation stays UI-guided, while **Service Principal**
 > connector creation is automated.
 
-### Connection API shapes (documented — use these; do NOT guess)
+### Connection API shapes (documented - use these; do NOT guess)
 
 Use these exact Fabric **Core** REST endpoints for connection detection and
-creation. Do **not** invent a payload or search general docs — when the
+creation. Do **not** invent a payload or search general docs - when the
 connector's exact `type` / `creationMethod` / `parameters` are unknown, read them
 from **List Supported Connection Types** below.
 
-- **List connections** (detection): `GET https://api.fabric.microsoft.com/v1/connections`
-  — paged via `continuationToken`; there is no server-side filter, so page through
+- **List connections** (detection): `GET https://api.fabric.microsoft.com/v1/connections`.
+  Results are paged via `continuationToken`; there is no server-side filter, so page through
   and match **client-side** on `connectionDetails.path` (the Log Analytics
   workspace resource id / data-source path) and `credentialDetails.credentialType`
   (`ServicePrincipal` for Mode A, `OAuth2` for Mode B). Returns only connections
@@ -100,17 +100,17 @@ from **List Supported Connection Types** below.
   [List Connections](https://learn.microsoft.com/en-us/rest/api/fabric/core/connections/list-connections)
 - **Get a connection**: `GET https://api.fabric.microsoft.com/v1/connections/{connectionId}`.
   [Get Connection](https://learn.microsoft.com/en-us/rest/api/fabric/core/connections/get-connection)
-- **Discover the exact connector shape** (authoritative — resolves the Azure
+- **Discover the exact connector shape** (authoritative - resolves the Azure
   Monitor `type`, `creationMethod`, and required `parameters` instead of guessing):
-  `GET https://api.fabric.microsoft.com/v1/connections/supportedConnectionTypes?showAllCreationMethods=true`
-  — each entry gives `type`, `creationMethods[].name`,
+  `GET https://api.fabric.microsoft.com/v1/connections/supportedConnectionTypes?showAllCreationMethods=true`.
+  Each entry gives `type`, `creationMethods[].name`,
   `creationMethods[].parameters[]` (`name` / `dataType` / `required`) and
   `supportedCredentialTypes`. Find the Azure Monitor / Log Analytics entry and use
   its returned `type` + `creationMethod` + `parameters` **verbatim**.
   [List Supported Connection Types](https://learn.microsoft.com/en-us/rest/api/fabric/core/connections/list-supported-connection-types)
 - **Create a connection** (Service Principal / Mode A):
   `POST https://api.fabric.microsoft.com/v1/connections` with this documented
-  skeleton — fill `type` / `creationMethod` / `parameters` from the
+  skeleton - fill `type` / `creationMethod` / `parameters` from the
   supportedConnectionTypes result, never fabricated:
 
   ```json
@@ -140,11 +140,11 @@ from **List Supported Connection Types** below.
   ```
 
   The secret comes from a Key Vault reference (`servicePrincipalSecretReference`)
-  or a `servicePrincipalSecret` supplied from an env var — **never** pasted into
+  or a `servicePrincipalSecret` supplied from an env var - **never** pasted into
   chat, logged, or echoed.
   [Create Connection](https://learn.microsoft.com/en-us/rest/api/fabric/core/connections/create-connection)
 
-**OAuth2 (Mode B) creation is NOT automatable** — the `OAuth2` credential needs an
+**OAuth2 (Mode B) creation is NOT automatable** - the `OAuth2` credential needs an
 interactive sign-in, so create it once in Fabric → Manage Connections (see OAuth
 mode below); detection/reuse still uses the List/Get endpoints above.
 
@@ -154,15 +154,15 @@ The Fabric connections listing returns only connections on which the **calling
 identity** holds a role. Holding **any role** is enough for the connection to
 appear and be reused: a **User** role is sufficient to **detect and reuse** it,
 while **Owner** is only needed to **manage / modify / delete** it. This is true
-for both the Service Principal (Mode A) and the user (Mode B) — e.g. a user with
+for both the Service Principal (Mode A) and the user (Mode B) - e.g. a user with
 only a **User** role assigned on the connection can still see it via the API. A
 "no matching connection" result therefore does NOT prove the connection is
-absent — it may exist but be invisible because the caller holds **no role** on it.
+absent - it may exist but be invisible because the caller holds **no role** on it.
 
 Before concluding a connection does not exist, the Skill MUST surface the
 permission possibility and advise granting the Service Principal / user at least
 a **User** role on the existing Azure Monitor connection (same Log Analytics
-workspace) — **Owner is not required** for detection or reuse — then re-running
+workspace) - **Owner is not required** for detection or reuse - then re-running
 detection. Only after that may it create a new connector (Mode A) or fall back to
 OAuth create-once guidance (Mode B).
 
@@ -216,7 +216,7 @@ I couldn’t find an existing Azure Monitor connection for this workspace.
 Please create it once in Fabric Manage Connections, then come back and continue.
 ```
 
-> **Workspace identity** is a third Mode B credential option (no secret) — the
+> **Workspace identity** is a third Mode B credential option (no secret) - the
 > identity is provisioned via API and gets a Log Analytics role (assigned by
 > the Skill when the caller is permitted, otherwise granted by the user).
 > See [workspace-identity-connection-reference.md](workspace-identity-connection-reference.md);
@@ -234,7 +234,7 @@ workspace. Surface pass/fail in user terms; never expose raw API responses.
 Fabric workspaces are **not** Azure Resource Manager resources. They cannot be
 enumerated through Azure resource listing, Azure Resource Graph, or `az`
 resource commands, so an ARM-only environment reaching Azure resources does
-**not** imply a Fabric control-plane path exists — and the reverse also holds:
+**not** imply a Fabric control-plane path exists - and the reverse also holds:
 lack of automatic enumeration does NOT mean no Fabric workspace exists.
 
 Stage 3 (Fabric workspace selection) MUST follow the **Fabric Workspace
@@ -263,7 +263,7 @@ Discovery & Capability Resolution Policy** in `SKILL.md`. In short:
 Operations Agent is a first-class Fabric item (`type: "OperationsAgent"`). It can
 be created and populated through documented Fabric item APIs (create item, then
 set the definition with the instructions and the KQL database data source). Teams
-notifications are a built-in action — no custom channel binding is required for
+notifications are a built-in action - no custom channel binding is required for
 basic alerts. See operations-agent-reference.md.
 
 ## External references

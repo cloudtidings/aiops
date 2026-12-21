@@ -339,6 +339,22 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(catalog[catalog.index("--source-workspace-id") + 1], "00000000-0000-0000-0000-000000000007")
         self.assertEqual(catalog[catalog.index("--workspace-name") + 1], "Custom Workspace")
         self.assertEqual(catalog[catalog.index("--capacity-id") + 1], CLIENT)
+        self.assertEqual(Path(catalog[catalog.index("--eventhouse-target") + 1]).name, "fabric.local.json")
+
+    def test_monitoring_preflight_runs_after_root_registration_and_blocks_install_on_failure(self):
+        result, commands = self.run_setup(
+            ENABLE_AZMON_CATALOG="true", ENABLE_DATA_AGENT="true", FAIL_PREFLIGHT="true",
+            LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
+            AZURE_DEPLOYMENT_APP_ID=CLIENT, FABRIC_SP_PROFILE="isolated-profile",
+            AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot read AppRequests", result.stderr)
+        registration = next(i for i, cmd in enumerate(commands) if "--eventhouse-target" in cmd)
+        preflight = next(i for i, cmd in enumerate(commands) if "--preflight" in cmd)
+        self.assertLess(registration, preflight)
+        self.assertIn("monitoring", commands[preflight])
+        self.assertFalse(any("--install-kql" in cmd for cmd in commands))
 
     def test_catalog_without_connection_stage_still_requires_an_id_before_cloud_calls(self):
         result, commands = self.run_setup(
@@ -365,6 +381,10 @@ class SetupTests(unittest.TestCase):
         self.assertIn("--all-tables", catalog)
         self.assertEqual(catalog[catalog.index("--workspace-name") + 1], "WKS-Observability")
         self.assertEqual(catalog[catalog.index("--name") + 1], "catalog")
+        preflight = next(cmd for cmd in commands if "--preflight" in cmd)
+        install = next(cmd for cmd in commands if "--install-kql" in cmd)
+        self.assertLess(commands.index(catalog), commands.index(preflight))
+        self.assertLess(commands.index(preflight), commands.index(install))
         sre = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("setup-sre-agent.py")]
         self.assertEqual([cmd[cmd.index("--stage") + 1] for cmd in sre],
                          ["kql", "grants", "data-agent", "ops-agent"])

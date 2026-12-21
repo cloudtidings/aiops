@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Search,
   Settings,
+  Sparkles,
   X,
   Zap,
   type LucideIcon,
@@ -22,7 +23,7 @@ import { TelemetryStatus } from '@telemetry';
 import { useData } from '../lib/oncall';
 import { href, navigate, paths, type Route, type Section, sectionOf } from '../lib/router';
 import { useToast } from '../lib/toast';
-import { Avatar } from './ui';
+import { Avatar, LinkButton } from './ui';
 
 /** Display label only. Set VITE_FABRIC_WORKSPACE_NAME to match the deployed workspace. */
 const WORKSPACE_NAME = (import.meta.env.VITE_FABRIC_WORKSPACE_NAME as string | undefined)?.trim() || 'AIops Workspace';
@@ -166,19 +167,24 @@ function ItemHeader() {
           <div className="item-head__type">Live Eventhouse profiles and published Activator alerts · page workflows simulated</div>
         </div>
       </div>
-      {onCall && count > 0 && (
-        <button
-          type="button"
-          className="btn btn--subtle btn--sm"
-          onClick={() => {
-            onCall.reset();
-            notify('Demo actions cleared', 'Pages are back to the state computed from Eventhouse data.', 'info');
-          }}
-        >
-          <RotateCcw size={14} aria-hidden />
-          <span>Reset demo actions ({count})</span>
-        </button>
-      )}
+      <div className="item-head__actions">
+        {onCall && count > 0 && (
+          <button
+            type="button"
+            className="btn btn--subtle btn--sm"
+            onClick={() => {
+              onCall.reset();
+              notify('Demo actions cleared', 'Pages are back to the state computed from Eventhouse data.', 'info');
+            }}
+          >
+            <RotateCcw size={14} aria-hidden />
+            <span>Reset demo actions ({count})</span>
+          </button>
+        )}
+        <LinkButton href="./preview.html" size="sm" icon={<Sparkles size={14} aria-hidden />} title="Explore sample telemetry and simulated agents">
+          AIOps preview
+        </LinkButton>
+      </div>
     </div>
     {teamDirectory.error && <p role="alert" className="field__error">Team configuration: {teamDirectory.error} <a href={href(paths.teamSetup())}>Open setup</a></p>}
     {policyDirectory.error && <p role="alert" className="field__error">Escalation policy configuration: {policyDirectory.error} <a href={href(paths.policySetup())}>Open policy setup</a></p>}

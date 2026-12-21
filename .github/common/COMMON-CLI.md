@@ -1,4 +1,4 @@
-# COMMON-CLI.md — CLI Implementation Patterns for Microsoft Fabric
+# COMMON-CLI.md - CLI Implementation Patterns for Microsoft Fabric
 
 > **Purpose**: This document translates every REST specification in
 > `COMMON-CORE.md` into concrete, copy-pasteable CLI
@@ -47,7 +47,7 @@ are explained in the next section and apply regardless of the selected client.
 | `curl` | Invoke OneLake DFS / Blob APIs, TDS-adjacent calls, or any endpoint `az rest` doesn't cover | Universal, zero-dependency. |
 | `jq` | Parse JSON responses | Standard in all modern shells. |
 
-> **Key insight — `az rest` for Fabric**: Because `api.fabric.microsoft.com`
+> **Key insight - `az rest` for Fabric**: Because `api.fabric.microsoft.com`
 > is **not** a built-in Azure cloud endpoint, you must always pass
 > `--resource https://api.fabric.microsoft.com` so that `az rest` acquires
 > a token with the correct audience.  Without `--resource`, `az rest` will
@@ -55,10 +55,10 @@ are explained in the next section and apply regardless of the selected client.
 
 ---
 
-## Skill Attribution Header — `x-ms-fabric-skill` (Required on Every Fabric API Call)
+## Skill Attribution Header: `x-ms-fabric-skill` (Required on Every Fabric API Call)
 
 > **Requirement**: **Every** call you make to the Fabric REST API
-> (`https://api.fabric.microsoft.com/...`) —
+> (`https://api.fabric.microsoft.com/...`)
 > **MUST** include the HTTP header **`x-ms-fabric-skill`** whose value is the
 > **name of the skill making the call**.
 
@@ -71,7 +71,7 @@ The host provides authentication; do not override its credential handling.
 Other API-required headers must be preserved alongside attribution, using the
 selected client's header encoding.
 
-**Where the skill name comes from** — use the `name` field from the calling
+**Where the skill name comes from** - use the `name` field from the calling
 skill's `SKILL.md` YAML frontmatter (the value on the `name:` line, which is
 also the skill's directory name). For example, a skill whose `SKILL.md` begins
 with:
@@ -85,12 +85,12 @@ description: >
 ```
 
 must send `x-ms-fabric-skill: activator-authoring-cli` on every Fabric API call.
-Use the value **verbatim** — do not translate, abbreviate, prettify, or add a
+Use the value **verbatim** - do not translate, abbreviate, prettify, or add a
 version suffix.
 
 **Why**: the Fabric backend reads this header at the public-API gateway to
 attribute traffic to the originating skill. The value
-is a non-sensitive skill identifier only — never place user data, tokens, or
+is a non-sensitive skill identifier only - never place user data, tokens, or
 PII in it.
 
 **Scope**: send it on control-plane calls to `api.fabric.microsoft.com` only.
@@ -98,7 +98,7 @@ It is **not** needed for OneLake (`storage.azure.com`), SQL/TDS
 (`database.windows.net`), or Kusto calls, which do not traverse the Fabric API
 gateway.
 
-**Current header encoding (`az rest`)** — pass headers as `name=value` entries
+**Current header encoding (`az rest`)** - pass headers as `name=value` entries
 through `--headers`, not as a JSON object. General header encoding belongs in
 this reference; telemetry syntax is also repeated in each skill's mandatory
 notice. A future client change must keep those notices consistent with this
@@ -121,7 +121,7 @@ az rest \
   --headers "x-ms-fabric-skill=$SKILL_NAME"
 ```
 
-A missing or empty header never changes API behavior or results — the call
+A missing or empty header never changes API behavior or results - the call
 still succeeds, it is simply not attributed. So never abort, retry, or fail a
 request over it. Sending it is nonetheless **mandatory**: put it on every
 Fabric API call, without exception, so the skill's usage and health stay visible.
@@ -141,13 +141,13 @@ Simple algorithm:
 
 > **Disambiguation**: If Catalog Search returns multiple matches, present the results to the user (showing display name, type, and workspace name) and ask them to confirm which item they mean.
 
-*Don't try to be creative about the APIs, use them exactly as specified — they have implementation limitations.*
+*Don't try to be creative about the APIs, use them exactly as specified - they have implementation limitations.*
 
 ### Resolve Workspace Properties
 
 **Prefer direct ID lookup whenever a workspace UUID is available** (from a prior create response, earlier list result already in context, or explicit user input): call `GET /v1/workspaces/$WS_ID`. Permission-checked direct lookup with no listing or filtering concerns.
 
-**Resolve by name (only when an ID is not available).** The Fabric REST API has no "get workspace by name" endpoint, so list+filter is the only path. The Workspace object exposes `displayName`, not `name` (see [List Workspaces reference](https://learn.microsoft.com/en-us/rest/api/fabric/core/workspaces/list-workspaces)) — queries on `name` (filter `value[?name==...]` or projection `value[].{name:name,...}`) return empty / nulls and are easily misread as "workspace not found":
+**Resolve by name (only when an ID is not available).** The Fabric REST API has no "get workspace by name" endpoint, so list+filter is the only path. The Workspace object exposes `displayName`, not `name` (see [List Workspaces reference](https://learn.microsoft.com/en-us/rest/api/fabric/core/workspaces/list-workspaces)) - queries on `name` (filter `value[?name==...]` or projection `value[].{name:name,...}`) return empty / nulls and are easily misread as "workspace not found":
 
 ```bash
 WS_NAME="Marketing"
@@ -202,11 +202,16 @@ az rest --method post \
 
 ## Authentication Recipes
 
-See [COMMON-CLI-recipes.md](COMMON-CLI-recipes.md): Environment Detection and API Configuration; Token Acquisition for Specific Audiences; Token-in-Variable Pattern.
+Check the [environment URLs](COMMON-CORE.md#environment-urls) and
+[token audience for the workload](COMMON-CORE.md#token-audiences--scopes-per-workload).
+For an example of obtaining a token and using it with `curl`, see
+[OneLake data access](#onelake-data-access-via-curl).
 
 ## Fabric Control-Plane API via `az rest`
 
-See [COMMON-CLI-recipes.md](COMMON-CLI-recipes.md): Common Operations Reference; Resolve Workspace Properties by Name; Resolve Item Properties by Name.
+For [control-plane operations](COMMON-CORE.md#core-control-plane-rest-apis),
+[resolve the workspace](#resolve-workspace-properties) first, then
+[look up the item by name](#resolve-item-properties-by-name).
 
 ## OneLake Data Access via `curl`
 
@@ -282,7 +287,7 @@ curl -s -X PUT "$ONELAKE/$WS_NAME/$LH_NAME/Files/new_folder?resource=directory" 
 
 Corresponds to COMMON-CORE.md SQL / TDS Data-Plane Access.
 
-TDS is a binary protocol — it cannot be invoked via `curl`. The
+TDS is a binary protocol - it cannot be invoked via `curl`. The
 lowest-footprint CLI tool is **`sqlcmd`** (Go version), which is a standalone
 binary with built-in Entra ID authentication.
 
@@ -370,7 +375,8 @@ az rest --method get \
 
 ## Job Execution
 
-See [COMMON-CLI-recipes.md](COMMON-CLI-recipes.md): Run a Notebook; Run a Pipeline; Refresh a Semantic Model.
+Use the [on-demand job endpoint and job types](COMMON-CORE.md#run-on-demand-job)
+to run a notebook or pipeline, or to refresh a semantic model.
 
 ## OneLake Shortcuts
 
@@ -448,7 +454,9 @@ az rest --method post \
 
 ## Composite Recipes
 
-See [COMMON-CLI-recipes.md](COMMON-CLI-recipes.md): End-to-End: Find Workspace → List Lakehouses → Read OneLake File; End-to-End: Discover SQL Endpoint → Query via sqlcmd; Run Notebook and Wait for Completion.
+- [Find the workspace](#resolve-workspace-properties), [list its lakehouses](COMMON-CORE.md#list-items-in-a-workspace), then [read a OneLake file](#read-a-file).
+- [Discover the SQL endpoint](#discovering-connection-parameters-via-rest), then [run a query with `sqlcmd`](#run-a-query-non-interactively).
+- [Start a notebook job](COMMON-CORE.md#run-on-demand-job), then [check the job instance](COMMON-CORE.md#get--cancel-job) until it finishes.
 
 ## Gotchas & Troubleshooting (CLI-Specific)
 
@@ -457,7 +465,7 @@ Extends COMMON-CORE.md Gotchas, Best Practices & Troubleshooting with CLI-specif
 | Symptom | Cause | Fix |
 |---|---|---|
 | `az rest` returns `"Can't derive appropriate Azure AD resource from --url"` | Fabric URL is not a built-in Azure endpoint | Always add `--resource "https://api.fabric.microsoft.com"` |
-| `az account get-access-token` returns `"AADSTS500011: resource not found"` | Wrong resource URI string | Verify exact string from Environment Detection and API Configuration — no trailing slash variations |
+| `az account get-access-token` returns `"AADSTS500011: resource not found"` | Wrong resource URI string | Verify exact string from Environment Detection and API Configuration - no trailing slash variations |
 | `401 Unauthorized` on OneLake `curl` call | Using Fabric API token instead of Storage token | Use `--resource https://storage.azure.com` for OneLake |
 | `401` with message "Audience validation failed" | Token audience mismatch | Decode the JWT (Validate a Token), compare `aud` with COMMON-CORE.md Token Audiences / Scopes per Workload |
 | `az login` says "No subscriptions found" | Fabric-only tenant without Azure subscription | Use `az login --allow-no-subscriptions --tenant <tenantId>` |
@@ -476,4 +484,6 @@ Extends COMMON-CORE.md Gotchas, Best Practices & Troubleshooting with CLI-specif
 
 ## Quick Reference
 
-See [COMMON-CLI-quick-reference.md](COMMON-CLI-quick-reference.md): `az rest` Template; Token Audience ↔ CLI Tool Matrix.
+See the [`az rest` example](#skill-attribution-header-x-ms-fabric-skill-required-on-every-fabric-api-call),
+[CLI tool comparison](#tool-selection-rationale), and
+[token audiences by workload](COMMON-CORE.md#token-audiences--scopes-per-workload).

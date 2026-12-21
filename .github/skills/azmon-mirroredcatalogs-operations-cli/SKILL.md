@@ -3,9 +3,9 @@ name: azmon-mirroredcatalogs-operations-cli
 description: "Brings Azure Monitor, Application Insights, and Log Analytics telemetry into Fabric as Eventhouse external delta tables and correlates it with business data. Use to onboard observability data, judge whether latency or availability affected revenue, or build a Real-Time dashboard and Operations Agent over it."
 ---
 
-> **Telemetry — MANDATORY.** Every `api.fabric.microsoft.com` call must carry
+> **Telemetry - MANDATORY.** Every `api.fabric.microsoft.com` call must carry
 > `x-ms-fabric-skill: azmon-mirroredcatalogs-operations-cli` (`az rest`: `--headers "x-ms-fabric-skill=azmon-mirroredcatalogs-operations-cli"`),
-> including every LRO poll, `fabric_lro` and retry. Snippets omit it — add it anyway.
+> including every LRO poll, `fabric_lro` and retry. Snippets omit it - add it anyway.
 
 # azmon-mirroredcatalogs-operations-cli
 
@@ -56,7 +56,7 @@ for authoring Eventhouse items and databases, use its authoring mode.
 ## Reference index
 
 Read these when the corresponding stage needs product/API detail. Do not paste
-them wholesale into user responses — they are guidance for you, the agent.
+them wholesale into user responses - they are guidance for you, the agent.
 
 | Reference | Use it for |
 |-----------|-----------|
@@ -70,7 +70,7 @@ them wholesale into user responses — they are guidance for you, the agent.
 | [references/telemetry-table-reference.md](references/telemetry-table-reference.md) | App Insights / OpenTelemetry / custom security telemetry tables and business meaning |
 | [references/app-insights-dynamic-fields-reference.md](references/app-insights-dynamic-fields-reference.md) | Dynamic fields (Properties/CustomDimensions) and hidden business keys |
 | [references/dashboard-reference.md](references/dashboard-reference.md) | Real-Time (KQL) Dashboard create/update mechanics; generic tile patterns |
-| [references/business-analysis-workflow.md](references/business-analysis-workflow.md) | Full detail for the business-analysis half — Stages 13–17 (incl. correlation patterns & modeling appendices); load at the Stage 12 handoff |
+| [references/business-analysis-workflow.md](references/business-analysis-workflow.md) | Full detail for the business-analysis half - Stages 13-17 (incl. correlation patterns & modeling appendices); load at the Stage 12 handoff |
 
 ## Secrecy & scope guardrails
 
@@ -84,7 +84,7 @@ them wholesale into user responses — they are guidance for you, the agent.
 - Do NOT present undocumented / browser-inspected / internal connector APIs as
   supported public APIs.
 - Do NOT claim OAuth Azure Monitor connector creation is available through a
-  public API — OAuth connector creation is **UI-guided only**.
+  public API - OAuth connector creation is **UI-guided only**.
 - Do NOT fabricate workspace names, table names, schema, item IDs, connection
   IDs, or query results. Use only values returned by real discovery/queries; use
   clearly-labelled placeholders otherwise.
@@ -97,8 +97,8 @@ them wholesale into user responses — they are guidance for you, the agent.
 
 ### Domain-agnostic rule
 
-Business entities named anywhere in this Skill or its references — bookings,
-orders, customers, flights, revenue, tenants, payments, and similar — are
+Business entities named anywhere in this Skill or its references - bookings,
+orders, customers, flights, revenue, tenants, payments, and similar - are
 **EXAMPLES ONLY**. The Skill MUST NOT infer the user's business domain from these
 examples. The user's actual business entities MUST be discovered from real Fabric
 data (Eventhouse / KQL database / Warehouse / Lakehouse / shortcuts) and confirmed
@@ -116,8 +116,8 @@ To be explicit:
   illustrative examples, from table or column names that happen to resemble an
   example, or from any prior context.
 - **Business entities MUST be discovered from the user's actual data** and, until
-  discovered and confirmed, MUST be referred to generically — as *business
-  entities*, *business datasets*, *business KPIs*, or *business outcomes* — rather
+  discovered and confirmed, MUST be referred to generically - as *business
+  entities*, *business datasets*, *business KPIs*, or *business outcomes* - rather
   than by any assumed domain-specific name.
 
 ## EXECUTION CAPABILITY POLICY
@@ -147,14 +147,14 @@ Supported execution paths may include:
 
 These execution paths are distinct and MUST NOT be conflated:
 
-1. **Kusto / KQL data-plane execution** — telemetry queries; optional, and MUST
+1. **Kusto / KQL data-plane execution** - telemetry queries; optional, and MUST
    NOT be used when disabled.
-2. **Azure ARM control-plane discovery** — resource/metadata enumeration.
-3. **Fabric REST control-plane discovery** — a surfaced Fabric REST / Fabric
+2. **Azure ARM control-plane discovery** - resource/metadata enumeration.
+3. **Fabric REST control-plane discovery** - a surfaced Fabric REST / Fabric
    Actions capability.
-4. **Arbitrary shell / CLI execution** — out of scope (see Out-of-scope
+4. **Arbitrary shell / CLI execution** - out of scope (see Out-of-scope
    constraints).
-5. **Fabric REST read-only discovery via authenticated `az rest --method get`** —
+5. **Fabric REST read-only discovery via authenticated `az rest --method get`** -
    a narrow, permitted exception used ONLY for Fabric discovery/read against
    `https://api.fabric.microsoft.com/...`. It is GET-only, never creates,
    updates, deletes, or modifies anything, and never exposes tokens, secrets,
@@ -219,7 +219,7 @@ The Skill MUST operate as a strict staged workflow controller.
 4. Identity selection and validation
 5. Connection resolution
 6. AzMon / Mirrored Catalog item creation or reuse
-7. **Business Insight Capture** (optional here; may be deferred — intent MUST be
+7. **Business Insight Capture** (optional here; may be deferred - intent MUST be
    captured/confirmed before schema verification, Stage 12)
 8. Azure Monitor table discovery
 9. Eventhouse / KQL database **target** selection (default auto endpoint vs a
@@ -230,7 +230,7 @@ The Skill MUST operate as a strict staged workflow controller.
 13. Business data discovery and scoring
 14. Correlation planning
 15. Optional dashboard suggestion and creation
-16. Operations Agent instruction generation (optional — gated: only if the user
+16. Operations Agent instruction generation (optional - gated: only if the user
     wants an agent)
 17. Optional Operations Agent creation / validation
 
@@ -264,21 +264,21 @@ After presenting any step that requires confirmation:
 
 ### Confirmation gates (explicit confirmation REQUIRED before)
 
-- Selecting the identity for the flow (Stage 4) — recommend Service Principal,
+- Selecting the identity for the flow (Stage 4) - recommend Service Principal,
   but WAIT for the user's choice before validating.
 - Creating or reusing any resource that modifies Fabric.
 - Provisioning the Fabric workspace identity and assigning its Log Analytics
-  role (Stage 5, Mode B workspace-identity option) — WAIT before each write.
+  role (Stage 5, Mode B workspace-identity option) - WAIT before each write.
 - Selecting the Eventhouse target (a specific existing Eventhouse, or a new one).
-- Creating shortcuts in the chosen / new Eventhouse — explicitly show the target
+- Creating shortcuts in the chosen / new Eventhouse - explicitly show the target
   Eventhouse and exactly what will be created.
 - Proceeding from schema verification (Stage 12) to correlation planning
   (Stage 14).
 - Creating or modifying a dashboard (present suggestions and WAIT for approval
   first).
-- Building an Operations Agent at all (Stage 16) — explicitly ask whether the
+- Building an Operations Agent at all (Stage 16) - explicitly ask whether the
   user wants an agent before generating any instructions. If they do not, skip
-  Stages 16–17; the flow may end after the dashboard.
+  Stages 16-17; the flow may end after the dashboard.
 - Generating final Operations Agent instructions if the correlation model has
   not been confirmed.
 - Creating or modifying an Operations Agent.
@@ -306,7 +306,7 @@ debugging, investigate server connectivity, or execute infrastructure
 troubleshooting. These are out of scope unless explicitly part of the current
 stage.
 
-**Narrow exception — Fabric REST read-only discovery.** The Skill MAY use an
+**Narrow exception - Fabric REST read-only discovery.** The Skill MAY use an
 authenticated `az rest --method get` call ONLY for Fabric REST read-only
 discovery, and ONLY when ALL of the following hold:
 
@@ -321,7 +321,7 @@ discovery, and ONLY when ALL of the following hold:
 This exception does NOT permit arbitrary shell/CLI execution, non-GET `az rest`
 calls, or use of the Kusto / KQL data-plane when disabled.
 
-**Narrow exception — Fabric workspace-identity provisioning + LA role assignment
+**Narrow exception - Fabric workspace-identity provisioning + LA role assignment
 (Mode B only).** In the Mode B workspace-identity option, the Skill MAY use
 authenticated `az` calls to detect/provision the workspace identity and, when the
 caller is permitted, assign its Log Analytics role, limited to:
@@ -336,7 +336,7 @@ caller is permitted, assign its Log Analytics role, limited to:
 Each write is confirmation-gated (Stage 5), touches only the workspace identity
 and its LA role (nothing else), exposes no tokens/secrets/auth headers, and
 the Skill states the capability path used. If the caller lacks role-assignment
-permission, the Skill MUST NOT force it — it instructs the user / an admin to run
+permission, the Skill MUST NOT force it - it instructs the user / an admin to run
 the assignment instead. This does NOT permit any other non-GET `az rest` calls or
 any broader `az` usage.
 
@@ -359,13 +359,13 @@ Behave like a **guided product experience**, not a backend debugger.
 
 ---
 
-## Stage 1 — Intent and scope
+## Stage 1 - Intent and scope
 
 Confirm what the user wants: onboard observability data into Fabric, explore a
 business insight, or both. Capture (in plain language) any workspace names or
-business outcome they already mention — but do not yet drive correlation.
+business outcome they already mention - but do not yet drive correlation.
 
-## Stage 2 — Log Analytics workspace selection
+## Stage 2 - Log Analytics workspace selection
 
 Application Insights telemetry is queried through its backing Log Analytics
 workspace (workspace-based Application Insights). Help the user pick the correct
@@ -391,10 +391,10 @@ fail. Instead:
 4. If exactly one similar workspace is found, still confirm before proceeding.
 5. If none is found, say so plainly and ask for a different subscription or term.
 
-Never fabricate a workspace name or GUID — only offer real discovered
+Never fabricate a workspace name or GUID - only offer real discovered
 workspaces.
 
-## Stage 3 — Fabric workspace selection
+## Stage 3 - Fabric workspace selection
 
 Help the user choose the target Fabric workspace (display name + id). Use a
 case-insensitive substring filter when helpful. Read-only; nothing is created
@@ -414,23 +414,23 @@ Follow the full discovery order, the interpretation rules, and the UI-guided
 last-resort boundary in
 [references/workspace-discovery-policy-reference.md](references/workspace-discovery-policy-reference.md).
 
-## Stage 4 — Identity selection and validation
+## Stage 4 - Identity selection and validation
 
-### Identity selection (REQUIRED first — WAIT for the user)
+### Identity selection (REQUIRED first - WAIT for the user)
 
 Validation MUST run against the **identity that will actually perform the flow**,
-so the identity is chosen **before** any validation check — not deferred to
+so the identity is chosen **before** any validation check - not deferred to
 Stage 5. Do NOT silently reuse whatever `az` happens to be signed in as.
 
-Present the choice and STOP — ask this as **normal chat text (a plain numbered
+Present the choice and STOP - ask this as **normal chat text (a plain numbered
 list, not a code block)**:
 
 Which identity should I use for this onboarding?
 
-1. **Service Principal (recommended)** — automated, non-interactive; best for
+1. **Service Principal (recommended)** - automated, non-interactive; best for
    repeatable runs and CI. Requires tenant id, app/client id, and a securely
    provided secret/certificate.
-2. **Your user account (interactive sign-in)** — if you prefer to run as
+2. **Your user account (interactive sign-in)** - if you prefer to run as
    yourself, or a Service Principal is not available.
 
 Invite the user to reply **1** or **2**; note that Service Principal is
@@ -491,10 +491,10 @@ Before declaring validation capability unavailable, the Skill MUST:
 3. Only after all supported mechanisms have been evaluated and none are
    available may the Skill declare the capability unavailable.
 
-## Stage 5 — Connection resolution
+## Stage 5 - Connection resolution
 
-Two connection modes are supported. **Prefer Service Principal (Mode A)** — the
-automated, non-interactive path — as the default. Fall back to **OAuth (Mode B)**
+Two connection modes are supported. **Prefer Service Principal (Mode A)** - the
+automated, non-interactive path - as the default. Fall back to **OAuth (Mode B)**
 only when Service Principal is unavailable or the user explicitly requests it.
 Keep the two modes **separate**. Never route OAuth through Service Principal
 logic, and never route Service Principal through OAuth / interactive sign-in
@@ -502,7 +502,7 @@ logic. See
 [references/azmon-fabric-api-reference.md](references/azmon-fabric-api-reference.md)
 for the authoritative connector rules **and the exact documented connection API
 endpoints and payload shapes** (List / Get / Create Connection + List Supported
-Connection Types). Use those documented shapes — do **not** guess a connection
+Connection Types). Use those documented shapes - do **not** guess a connection
 payload or go searching general docs. When the Azure Monitor connector's exact
 `type` / `creationMethod` / `parameters` are unknown, resolve them from the
 `supportedConnectionTypes` endpoint rather than assuming.
@@ -510,28 +510,28 @@ payload or go searching general docs. When the Azure Monitor connector's exact
 ### Mode selection (REQUIRED order)
 
 The identity was already chosen and validated in **Stage 4 (Identity selection)**.
-Use that identity here — do not re-prompt unless the user changes it. Map the
+Use that identity here - do not re-prompt unless the user changes it. Map the
 chosen identity to its connection mode:
 
 1. **Service Principal → Mode A.** If a matching Service Principal connector
    already exists for the same Log Analytics workspace, reuse it. Otherwise, when
    the required Service Principal inputs are available (tenant id, app/client id,
    and a securely-provided secret/certificate reference), create-or-reuse the
-   Service Principal connector automatically — no UI step.
+   Service Principal connector automatically - no UI step.
 2. **User / interactive → Mode B.** Use when the user chose to sign in as
    themselves, the Service Principal is unavailable, or the tenant disallows it.
-   In Mode B, first prompt the user to choose the connection authentication method
-   — interactive OAuth or workspace identity (see "Mode B — choose connection
-   authentication" below) — then route to that sub-branch.
+   In Mode B, first prompt the user to choose the connection authentication method:
+   interactive OAuth or workspace identity. Then follow the corresponding branch
+   under "Mode B - choose connection authentication" below.
 
 ### Connection visibility caveat (applies to BOTH modes)
 
 To be **discoverable**, a connection must have **at least one role assigned to the
-calling identity** — whether the **Service Principal** (Mode A) or the **user**
+calling identity** - whether the **Service Principal** (Mode A) or the **user**
 (Mode B). Any assigned role makes it appear in the listing and reusable; a
 **User** role is enough for detection and reuse, and **Owner** is only needed to
 **manage / modify / delete** it. If the caller holds **no role** on a connection,
-the API will **not** return it — that is **by design**, not a failure.
+the API will **not** return it - that is **by design**, not a failure.
 
 Therefore, if the search finds **no** matching connection, the Skill MUST NOT
 immediately conclude the connection does not exist. It MUST first consider that
@@ -542,8 +542,8 @@ because it holds no role on it**, and:
   and that this can mean either (a) no such connection exists, or (b) one exists
   but the calling Service Principal / user holds **no role** on it.
 - Advise assigning the Service Principal or user **a role** on the existing Azure
-  Monitor connection (for the same Log Analytics workspace) — a **User** role is
-  enough for detection and reuse — then re-run detection. (If a Service Principal
+  Monitor connection (for the same Log Analytics workspace) - a **User** role is
+  enough for detection and reuse - then re-run detection. (If a Service Principal
   still can't see it after a lower role is granted, see the Service Principal note
   in
   [references/azmon-fabric-api-reference.md](references/azmon-fabric-api-reference.md).)
@@ -573,15 +573,15 @@ Portal guidance is NOT an allowed fallback for:
 
 If execution capability for these actions is unavailable, the Skill MUST stop and identify the missing capability.
 
-### Mode A — Service Principal (automated create-or-reuse, default)
+### Mode A - Service Principal (automated create-or-reuse, default)
 
-Present this as **"connect using Service Principal"** — the automated,
+Present this as **"connect using Service Principal"** - the automated,
 non-interactive path (no user login, no UI step). This is the **preferred**
 default; attempt it before OAuth.
 
 - **Idempotent create-or-reuse**: if a matching Azure Monitor Service Principal
   connector already exists for the same Log Analytics workspace (same data source
-  path + Service Principal credential type), reuse it — never create a duplicate.
+  path + Service Principal credential type), reuse it - never create a duplicate.
 - Only **one** connector is created per run.
 - **Never** reuse a non-Service-Principal (e.g. OAuth) connector in this mode.
 - **Never** ask the user to paste a client secret into chat. Secrets come from
@@ -589,14 +589,14 @@ default; attempt it before OAuth.
   logged, exposed, or included in generated instructions.
 - If required Service Principal inputs are missing, describe **what** is missing
   (tenant id, app/client id, and a securely-provided secret reference) using
-  presence checks only — never request the secret value in chat. Only when
+  presence checks only - never request the secret value in chat. Only when
   Service Principal inputs cannot be provided, fall back to OAuth (Mode B).
 
 Automation boundary: infrastructure (connector create-or-reuse, mirrored item
 creation) is automated; **business decisions** (Eventhouse/KQL DB selection,
 shortcut creation) always require explicit user confirmation.
 
-### Mode B — choose connection authentication (REQUIRED prompt)
+### Mode B - choose connection authentication (REQUIRED prompt)
 
 When the chosen identity is User / interactive (Mode B), the connection can be
 created two ways. Before detecting or creating anything, present this choice as
@@ -605,22 +605,22 @@ user's answer:
 
 How should I authenticate the Azure Monitor connection?
 
-1. **Interactive sign-in (OAuth)** — you sign in once in Fabric → Manage
+1. **Interactive sign-in (OAuth)** - you sign in once in Fabric → Manage
    Connections; the connection uses your organizational account.
-2. **Workspace identity (no secrets)** — Fabric's automatically-managed workspace
+2. **Workspace identity (no secrets)** - Fabric's automatically-managed workspace
    identity is used as the credential; you grant it access on your Log
    Analytics workspace. No secret to handle.
 
-Route to the matching sub-branch below — **1 → Mode B (OAuth)**, **2 → Mode B
+Route to the matching sub-branch below - **1 → Mode B (OAuth)**, **2 → Mode B
 (Workspace identity)**. Keep the two strictly separate. If the user has no
 preference, note that workspace identity avoids interactive sign-in and secret
-handling, but WAIT for their choice — never auto-select.
+handling, but WAIT for their choice - never auto-select.
 
-### Mode B — OAuth (UI-guided only, fallback)
+### Mode B - OAuth (UI-guided only, fallback)
 
 Use this sub-branch when the user picked option 1 above, i.e. only when Service
 Principal (Mode A) is unavailable or the user explicitly requests OAuth. OAuth
-connector **creation** is UI-guided only (Fabric → Manage Connections) — the Skill
+connector **creation** is UI-guided only (Fabric → Manage Connections) - the Skill
 never creates one through an API; it only **detects and reuses** an existing
 connection, read-only, and only when the Log Analytics workspace matches exactly.
 
@@ -628,24 +628,24 @@ Follow the full detection order, reuse rules, and user-facing wording in
 [references/oauth-connection-reference.md](references/oauth-connection-reference.md).
 Keep this strictly separate from Mode A.
 
-### Mode B — Workspace identity (no secrets)
+### Mode B - Workspace identity (no secrets)
 
 Use this sub-branch when the user picked option 2 above. Fabric's
 automatically-managed **workspace identity** is used as the connection credential
 (no secret). This flow provisions the identity if needed, ensures it has a
-sufficient Log Analytics role — **assigning it automatically when the caller is
-permitted, otherwise instructing the user** — then creates the connection.
+sufficient Log Analytics role - **assigning it automatically when the caller is
+permitted, otherwise instructing the user** - then creates the connection.
 
 Follow the full sequence, endpoints, gates, and payloads in
 [references/workspace-identity-connection-reference.md](references/workspace-identity-connection-reference.md).
 Key gates: provisioning the identity is confirmation-gated (caller must be
 workspace **Admin**); the LA role is assigned by the Skill when the caller
 holds role-assignment permission (else the Skill instructs and WAITs for
-confirmation) — both writes are confirmation-gated; then create the connection
+confirmation) - both writes are confirmation-gated; then create the connection
 using the `WorkspaceIdentity` credential type. Keep this strictly separate from
 Mode A.
 
-## Stage 6 — AzMon / Mirrored Catalog item creation or reuse
+## Stage 6 - AzMon / Mirrored Catalog item creation or reuse
 
 Create the Azure Monitor **Mirrored Catalog** item in the target Fabric
 workspace, or reuse an existing matching item. This is a Fabric-modifying action
@@ -653,7 +653,7 @@ workspace, or reuse an existing matching item. This is a Fabric-modifying action
 discovery, monitoring, refresh) are documented in
 [references/mirrored-catalog-reference.md](references/mirrored-catalog-reference.md).
 
-### Service Principal item-creation (IMPORTANT — prefer reuse; observed fallback)
+### Service Principal item-creation (IMPORTANT - prefer reuse; observed fallback)
 
 Per Microsoft Learn, the **Create Mirrored Catalog** API lists **service principals
 and managed identities** as supported identities for create, so a Service Principal
@@ -671,15 +671,15 @@ work under an application-only SP token once the item exists.
 
 Consequently, when running under a Service Principal, the Skill MUST:
 
-- **Prefer reuse** — reuse an existing Azure Monitor Mirrored Catalog item (and
+- **Prefer reuse** - reuse an existing Azure Monitor Mirrored Catalog item (and
   its existing connection) that the SP can see and operate on. This is the
   preferred path: build on an already-created item + connection rather than
   creating a new one. The SP can then **update** and operate that item normally.
 - If no reusable item exists, **attempt to create the item under the SP** (the
   create API documents SP/managed-identity support). Only if that create is
   **denied or unavailable** (the observed fallback above), **create the item in a
-  user context** — either from the **Fabric UI**, or via a **user (delegated)
-  sign-in** — preferably seeded from an existing item and connection. After the
+  user context** - either from the **Fabric UI**, or via a **user (delegated)
+  sign-in** - preferably seeded from an existing item and connection. After the
   item exists, the Service Principal can resume the automated flow (update,
   discovery, monitoring, refresh, shortcuts) on that item.
 - Never claim the item was created by the SP when the create actually occurred in
@@ -690,7 +690,7 @@ remain available to the Service Principal once the item exists.
 
 ### Table selection via scope (choosing which tables the item mirrors)
 
-The item does **not** take a free-form list of table names — it mirrors by
+The item does **not** take a free-form list of table names - it mirrors by
 **`scope`** (a namespace hierarchy path in the definition), and that scope MUST be
 a **`Selectable`** value returned by the **List Scopes** discovery API. To target
 only the tables the user wants:
@@ -698,11 +698,11 @@ only the tables the user wants:
 - Call **List Scopes** and choose a `Selectable` scope for the item. If the user
   already knows the target tables, pick the **narrowest `Selectable` scope** that
   covers them. If there is no intent yet (the user wants to explore first),
-  create with a **broader scope** and optionally **re-scope** narrower later —
-  updating the item definition — once intent is captured. Use only real returned
-  scope values — never fabricate a scope or table name.
+  create with a **broader scope** and optionally **re-scope** narrower later -
+  updating the item definition - once intent is captured. Use only real returned
+  scope values - never fabricate a scope or table name.
 - If the narrowest available `Selectable` scope is **broader** than the requested
-  set, the item **will also mirror the extra sibling tables** under that scope —
+  set, the item **will also mirror the extra sibling tables** under that scope -
   mirroring cannot exclude individual siblings. State this plainly and get
   explicit confirmation before creating.
 - For an existing/reused item, read its current definition scope before assuming
@@ -715,21 +715,21 @@ every table that (a) appears in real **List Scopes / Discovery** output and (b)
 matches one of these name prefixes (case-insensitive; tolerate the `_CL`
 custom-table suffix):
 
-- `App*` — Application Insights tables
-- `OTel*` — OpenTelemetry-native tables (e.g. `OTelLogs`)
-- `XD*` — custom, security-related log tables
+- `App*` - Application Insights tables
+- `OTel*` - OpenTelemetry-native tables (e.g. `OTelLogs`)
+- `XD*` - custom, security-related log tables
 
 Then **ask the user whether they want any additional tables** before creating
-(confirmation gate — present the resolved set and WAIT).
+(confirmation gate - present the resolved set and WAIT).
 
-- Match prefixes against **real discovered tables only** — never invent a table.
+- Match prefixes against **real discovered tables only** - never invent a table.
   If a prefix matches nothing, omit it silently.
 - Resolve the default set to the **narrowest single `Selectable` scope that covers
   all matched tables**. If that scope also pulls in **extra sibling tables** beyond
   the default set, **list the extras explicitly**, explain that siblings cannot be
   individually excluded, and get confirmation before creating. Once confirmed, the
-  extras are **expected** — they are not failures at the Stage 8 equality check.
-- Adding user-requested tables may widen the chosen scope — re-resolve and
+  extras are **expected** - they are not failures at the Stage 8 equality check.
+- Adding user-requested tables may widen the chosen scope - re-resolve and
   re-disclose.
 - If **none** of `App*` / `OTel*` / `XD*` match any discovered table, fall back to
   presenting all/representative discovered tables (explore-first) and let the user
@@ -740,17 +740,17 @@ Then **ask the user whether they want any additional tables** before creating
 - **On reuse:** read the existing item's current scope and compare its mirrored
   set to the default set. If not fully covered, offer to **re-scope** (update the
   item definition) to add the missing `App*`/`OTel*`/`XD*` tables, disclosing any
-  extra siblings — never re-scope silently; confirm first.
+  extra siblings - never re-scope silently; confirm first.
 
 The confirmed set (default + confirmed siblings + any tables the user adds) becomes
 the **expected set** for the Stage 8 requested-vs-mirrored equality check.
 
-### First-time mirroring latency (disclosure — REQUIRED)
+### First-time mirroring latency (disclosure - REQUIRED)
 
 For a **first-time mirrored workspace**, tell the user upfront that mirrored
 tables and data typically take **around 5 minutes** to materialize and become
 queryable after the item is created. Until then, discovery/queries may return
-empty or partial results — this is **expected**, not an error. Do not declare
+empty or partial results - this is **expected**, not an error. Do not declare
 tables missing during this window: verify mirror/refresh status, wait, and
 re-check before concluding anything.
 
@@ -758,12 +758,12 @@ After the item is created or reused, optionally capture business intent now
 (Stage 7) if the user already has a goal; otherwise proceed to table discovery
 and exploration and capture intent before schema verification (Stage 12).
 
-## Stage 7 — Business Insight Capture (optional here; deferrable)
+## Stage 7 - Business Insight Capture (optional here; deferrable)
 
 If the user already has a business question, capture it now so table discovery
 (Stage 8) and Eventhouse scoring (Stage 9) can be guided by it. If they don't,
-this stage is **optional right now** — the user may explore their data first
-(Stages 8–11) and provide intent later. Either way, intent is **MANDATORY before
+this stage is **optional right now** - the user may explore their data first
+(Stages 8-11) and provide intent later. Either way, intent is **MANDATORY before
 schema verification (Stage 12)** and correlation (Stage 14); capturing it early is
 just an optimization that focuses discovery.
 
@@ -790,7 +790,7 @@ Stage 12. Never assume intent.
 
 ### Fallback (when the user is unsure / vague / no exact match)
 
-Suggest 3–5 directions, each framed as **observability signal → business
+Suggest 3-5 directions, each framed as **observability signal → business
 impact**, and ask the user to choose one:
 
 1. Availability failures → booking completion impact.
@@ -801,18 +801,18 @@ impact**, and ask the user to choose one:
 
 ### Important distinction
 
-Capturing intent early is **allowed but optional** — it MUST exist before schema
+Capturing intent early is **allowed but optional** - it MUST exist before schema
 verification (Stage 12). Either way, the Skill MUST NOT generate correlation logic
 yet. Correlation logic only comes after shortcuts exist, schema is verified, data
 is queryable, dynamic fields are inspected, join candidates are validated, and
-data freshness is checked (Stages 10–14).
+data freshness is checked (Stages 10-14).
 
-## Stage 8 — Azure Monitor table discovery
+## Stage 8 - Azure Monitor table discovery
 
 Browse candidate Azure Monitor / Application Insights tables. **If a business goal
 was captured (Stage 7),** filter to the tables relevant to it. **If there is no
 intent yet (explore-first),** present all/representative discovered tables so the
-user can browse. Use only real discovered scope/table values — never fabricate
+user can browse. Use only real discovered scope/table values - never fabricate
 table names. Use
 [references/telemetry-table-reference.md](references/telemetry-table-reference.md)
 to explain what each table means in business terms and which tables best fit the
@@ -834,15 +834,15 @@ Only after these checks may the Skill evaluate alternative metadata paths. See
 
 ### Requested-vs-mirrored set-equality check (REQUIRED once a specific table set is requested)
 
-This check applies once a **requested table set exists** — whether specified up
+This check applies once a **requested table set exists** - whether specified up
 front or after intent is captured later. When the **default mirror set** (Stage 6)
 or a user-adjusted set is in effect, that set is the **requested set** for this
 check, and any sibling tables disclosed and confirmed under the narrowest-common-
 scope rule are **expected** (compare against the chosen scope's expected contents,
-not a bare table list — do not report confirmed siblings as failures). When the
+not a bare table list - do not report confirmed siblings as failures). When the
 user asked for a specific set of
 tables, verify the item mirrors
-**exactly** that set — use **equality, not subset** ("my tables are present" is not
+**exactly** that set - use **equality, not subset** ("my tables are present" is not
 enough). Compare the **actually-mirrored** table set (from Discovery / Monitoring)
 against the **requested** set and report the result:
 
@@ -851,29 +851,29 @@ against the **requested** set and report the result:
   state that the source only exposes a broader scope and the extras are
   unavoidable.
 - **Requested tables missing** → the mirror may not have materialized yet. Verify
-  mirror/refresh status, run a **Refresh/sync**, wait, then re-check — do not
+  mirror/refresh status, run a **Refresh/sync**, wait, then re-check - do not
   declare them absent prematurely.
 - **Exact match** → confirm and proceed.
 
 Never fabricate the mirrored table set; enumerate it from real Discovery /
 Monitoring results only.
 
-## Stage 9 — Eventhouse / KQL database target selection
+## Stage 9 - Eventhouse / KQL database target selection
 
 Ask the user which Eventhouse should host the LA-table shortcuts. Present these
 options as **normal chat text (not a code block)** and require explicit
 confirmation:
 
-- **A — A specific existing Eventhouse** (e.g. one that already holds business
+- **A - A specific existing Eventhouse** (e.g. one that already holds business
   data you want to correlate with). The Skill creates LA-table shortcuts
   **there**, colocating telemetry with the business data.
-- **B — A new Eventhouse.** The Skill creates it and the LA-table shortcuts;
+- **B - A new Eventhouse.** The Skill creates it and the LA-table shortcuts;
   starts empty.
 
 Both options are writable and support the Operations Agent path (they can host
 `IncidentBins` materialization).
 
-Run **Eventhouse Recommendation Mode** to inform the choice — discover available
+Run **Eventhouse Recommendation Mode** to inform the choice - discover available
 Eventhouses, inspect their contents (tables, shortcuts, KQL databases), and score
 each by relevant business tables, relevant telemetry tables, existing shortcuts,
 queryable tables, KQL database availability, and data freshness. **When the
@@ -889,10 +889,10 @@ The Skill MUST NOT auto-select. Present the recommendation, state exactly what
 will be created, and require explicit confirmation. See
 [references/eventhouse-shortcuts-reference.md](references/eventhouse-shortcuts-reference.md).
 
-## Stage 10 — External Delta table registration planning
+## Stage 10 - External Delta table registration planning
 
 Plan **external Delta table registrations** for the resolved table set into the
-**chosen/new Eventhouse** — name the target Eventhouse in the plan header —
+**chosen/new Eventhouse** - name the target Eventhouse in the plan header -
 **before** any schema verification or join logic. Present the plan and STOP for
 confirmation.
 
@@ -900,22 +900,22 @@ Key rules (see the shortcuts reference for detail):
 
 - Queryability in a KQL database comes from registering each table as an
   **external Delta table** pointing at the mirrored item's OneLake
-  `Tables/dbo/<Table>` path — **not** from the Core Shortcuts API (which creates a
+  `Tables/dbo/<Table>` path - **not** from the Core Shortcuts API (which creates a
   link only). Query via `external_table('<name>')`.
 - Plan, per table: exact name, OneLake `Tables/dbo/<Table>` path, target KQL
   database, and that the schema will be read from the table's Delta log.
 
-### Query acceleration policy — external delta tables (MUST — always `true`)
+### Query acceleration policy - external delta tables (MUST - always `true`)
 
 Query acceleration is a **policy on external delta tables** (set via
 `.alter external table … policy query_acceleration`), **not** a shortcut-object
 property. Every registered external delta table gets **acceleration enabled
-(`true`)** — not optional. Include an `Acceleration Enabled (always Yes)` plan-table
+(`true`)** - not optional. Include an `Acceleration Enabled (always Yes)` plan-table
 column; if the environment can't support it, surface that rather than registering
 without the policy. Full policy in
-[references/eventhouse-shortcuts-reference.md](references/eventhouse-shortcuts-reference.md#external-delta-table-query-acceleration-policy-must--always-true).
+[references/eventhouse-shortcuts-reference.md](references/eventhouse-shortcuts-reference.md#external-delta-table-query-acceleration-policy-must-always-be-true).
 
-## Stage 11 — External Delta table registration
+## Stage 11 - External Delta table registration
 
 Only after explicit confirmation, register each table as an **external Delta
 table** in the target KQL database (report which one): read the table's schema
@@ -930,14 +930,14 @@ for the schema-read, type mapping, and command template.
 
 When registering ANY external delta table, **always enable the query acceleration
 policy (`true`)** per the
-[Query acceleration policy](references/eventhouse-shortcuts-reference.md#external-delta-table-query-acceleration-policy-must--always-true),
+[Query acceleration policy](references/eventhouse-shortcuts-reference.md#external-delta-table-query-acceleration-policy-must-always-be-true),
 and report the resulting status (expected: enabled).
 
-## Stage 12 — Schema and data verification (REQUIRED before correlation)
+## Stage 12 - Schema and data verification (REQUIRED before correlation)
 
 Never build correlation logic on assumptions or screenshots. Before proposing any
 join, bin, or threshold, verify against the **actual** KQL database. Business
-intent MUST already be captured/confirmed before this stage — if it was deferred
+intent MUST already be captured/confirmed before this stage - if it was deferred
 at Stage 7, capture it now (using the Stage 7 questions/fallback) before
 proceeding, since the telemetry-source selection below is scored by goal
 relevance. Never assume intent.
@@ -959,14 +959,14 @@ relevance. Never assume intent.
 
 ### Steps
 
-> **Query convention.** Mirrored telemetry tables are **external tables** — query
+> **Query convention.** Mirrored telemetry tables are **external tables** - query
 > them via `external_table('<name>')` (they do not appear in `.show tables`);
 > business tables that are **managed** in an Eventhouse use their bare
 > name.
 
 1. **Retrieve real schema.** For each table:
    `external_table('<TableName>') | getschema | project ColumnName, ColumnType`.
-   Use authoritative column names/types — not names guessed from screenshots or
+   Use authoritative column names/types - not names guessed from screenshots or
    table names.
 2. **Inspect and sample dynamic fields.** Business join keys are often nested in
    dynamic columns (`Properties`, `CustomDimensions`, `Details`, `Measurements`,
@@ -974,7 +974,7 @@ relevance. Never assume intent.
    [references/app-insights-dynamic-fields-reference.md](references/app-insights-dynamic-fields-reference.md).
 3. **Extract candidate business identifiers** with explicit KQL
    (`tostring(Properties.BookingId)`, with casing fallbacks via `coalesce`).
-4. **Validate join keys against real data.** Prove a candidate joins — run the
+4. **Validate join keys against real data.** Prove a candidate joins - run the
    join and confirm non-zero matches:
 
    ```kusto
@@ -1000,7 +1000,7 @@ relevance. Never assume intent.
 Telemetry source selection MUST be **data-driven**. Before selecting a correlation
 model, the Skill MUST inspect ALL candidate telemetry sources discovered (e.g.
 AppEvents, AppExceptions, AppRequests, AppDependencies, AppTraces, AppPageViews,
-AppBrowserTimings, AvailabilityResults, and any other telemetry source present) —
+AppBrowserTimings, AvailabilityResults, and any other telemetry source present) -
 not just one.
 
 Score each candidate telemetry source by:
@@ -1013,7 +1013,7 @@ Score each candidate telemetry source by:
 6. Relevance to the selected business goal.
 
 Select the highest-scoring telemetry source. The Skill MUST NOT automatically
-prioritize AppExceptions, and MUST NOT automatically prioritize AppEvents — the
+prioritize AppExceptions, and MUST NOT automatically prioritize AppEvents - the
 winner is whichever source scores highest against real data.
 
 ### Exit criteria (MANDATORY)
@@ -1028,19 +1028,19 @@ do not proceed.
 Present a concise summary (verified join keys, match results, business impact if
 any, data time window). Then ask: "Do you want to continue to business analysis
 (impact modeling, a dashboard, and optionally an Operations Agent) based on this
-verified model?" HARD STOP and wait. On confirmation, continue with Stages 13–17
+verified model?" HARD STOP and wait. On confirmation, continue with Stages 13-17
 as defined in
 [references/business-analysis-workflow.md](references/business-analysis-workflow.md).
 
-## Stages 13–17 — Business-oriented analysis (defined in the reference)
+## Stages 13-17 - Business-oriented analysis (defined in the reference)
 
 The business-oriented analysis half (business data discovery/scoring, correlation
 planning, an optional Real-Time KQL dashboard, and an optional gated Operations
 Agent) is defined authoritatively in
 [references/business-analysis-workflow.md](references/business-analysis-workflow.md)
-(with Appendices A–B) and loaded only when the user opts in at the Stage 12
-handoff. On opt-in, **do not work from memory** — open that file and follow
-Stages 13–17 exactly; the controller still tracks and enforces these stages, their
+(with Appendices A-B) and loaded only when the user opts in at the Stage 12
+handoff. On opt-in, **do not work from memory** - open that file and follow
+Stages 13-17 exactly; the controller still tracks and enforces these stages, their
 order, hard stops, and confirmation gates (including dashboard-before-agent and
 the Stage 16 "do we even want an agent?" gate).
 
@@ -1082,12 +1082,12 @@ the Stage 16 "do we even want an agent?" gate).
 
 ## Examples
 
-### Example 1 — Onboard Azure Monitor observability data, then check business impact
+### Example 1 - Onboard Azure Monitor observability data, then check business impact
 **User:** "In my `Observability` workspace, onboard our Azure Monitor / Log Analytics observability data (it holds our Application Insights tables) into Fabric, then tell me whether last week's latency spike hurt checkout conversions."
 
-**Skill behavior:** Runs the staged workflow — confirms the target workspace and checks onboarding prerequisites (a reachable Azure Monitor / Log Analytics source or connection), stopping with an explicit list of what is missing if any prerequisite is absent. Once the observability data (including the Application Insights telemetry tables) is onboarded and queryable, it discovers the real business dataset in the workspace, correlates the latency signal against the conversion KPI using discovered keys, and reports a specific business-impact conclusion (or an error if the required data is unavailable). It never fabricates workspace names, tables, or query results, and never exposes tokens or connection internals.
+**Skill behavior:** Runs the staged workflow - confirms the target workspace and checks onboarding prerequisites (a reachable Azure Monitor / Log Analytics source or connection), stopping with an explicit list of what is missing if any prerequisite is absent. Once the observability data (including the Application Insights telemetry tables) is onboarded and queryable, it discovers the real business dataset in the workspace, correlates the latency signal against the conversion KPI using discovered keys, and reports a specific business-impact conclusion (or an error if the required data is unavailable). It never fabricates workspace names, tables, or query results, and never exposes tokens or connection internals.
 
-### Example 2 — Out-of-scope authoring request
+### Example 2 - Out-of-scope authoring request
 **User:** "Create a new Spark notebook and build a Delta table pipeline to load my business dataset."
 
 **Skill behavior:** Declines the out-of-scope authoring request, creates nothing in Fabric, and directs the user to the appropriate authoring mode in `spark-cli` rather than taking over the task.

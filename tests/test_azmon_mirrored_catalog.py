@@ -12,7 +12,7 @@ import subprocess
 import sys
 import unittest
 import urllib.parse
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -26,6 +26,11 @@ CONNECTION = "22222222-2222-4222-8222-222222222222"
 SOURCE = "33333333-3333-4333-8333-333333333333"
 ITEM = "44444444-4444-4444-8444-444444444444"
 CAPACITY = "55555555-5555-4555-8555-555555555555"
+DATABASE = "66666666-6666-4666-8666-666666666666"
+EVENTHOUSE = "77777777-7777-4777-8777-777777777777"
+URI = "https://example.kusto.fabric.microsoft.com"
+TARGET = {"workspaceId": WORKSPACE, "eventhouseId": EVENTHOUSE, "databaseItemId": DATABASE,
+          "databaseName": "Telemetry", "queryServiceUri": URI}
 
 
 def arguments(apply=False):
@@ -185,6 +190,111 @@ class CatalogTests(unittest.TestCase):
                 self.deploy(args, client)
         self.assertFalse(client.creates)
         self.assertTrue(all(path == f"/workspaces/{WORKSPACE}" for _, path in client.requests))
+
+    def test_eventhouse_target_must_match_the_bootstrapped_database_and_parent(self):
+        client = Mock()
+        database = {"id": DATABASE, "workspaceId": WORKSPACE, "displayName": "Telemetry",
+                    "properties": {"queryServiceUri": URI, "parentEventhouseItemId": EVENTHOUSE}}
+        client.request.return_value = 200, {}, database
+        for key, value in (("eventhouseId", ITEM), ("workspaceId", SOURCE), ("databaseItemId", ITEM),
+                           ("databaseName", "Other"), ("queryServiceUri", "https://other.kusto.fabric.microsoft.com")):
+            with self.subTest(key=key), self.assertRaises(catalog.bootstrap.FabricError):
+                catalog.verify_eventhouse_target(client, WORKSPACE, {**TARGET, key: value})
+        catalog.verify_eventhouse_target(client, WORKSPACE, TARGET)
+        client.execute_schema_commands.assert_not_called()
+
+    def test_root_mirror_waits_for_every_table_and_checks_real_onelake_paths(self):
+        client = Mock()
+        client.clock.return_value = 0
+        client.request.return_value = 200, {}, {"status": "Running"}
+        names = ["AppRequests", "Custom_CL"]
+        expected = [{"name": name} for name in names]
+        running = [dict(row, status="Running", schemaName="dbo") for row in expected]
+        with patch.object(catalog, "list_pages", side_effect=[expected, running[:1], expected, running]), \
+                patch.object(catalog, "onelake_directories", side_effect=[["dbo"], names]):
+            paths = catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=True)
+        client.sleep.assert_called_once()
+        self.assertEqual(paths, {name: f"{ITEM}/Tables/dbo/{name}" for name in names})
+        for statuses in ([], running[:1], running + [dict(running[0], name="Other")],
+                         [running[0], dict(running[1], status="Failed")]):
+            with self.subTest(statuses=statuses), patch.object(catalog, "list_pages", side_effect=[expected, statuses]), \
+                    self.assertRaises(catalog.bootstrap.FabricError):
+                catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=False)
+        with patch.object(catalog, "list_pages", side_effect=[expected, running]), \
+                patch.object(catalog, "onelake_directories", side_effect=[["dbo"], names[:1]]), \
+                self.assertRaises(catalog.bootstrap.FabricError):
+            catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=False)
+        client.execute_schema_commands.assert_not_called()
+
+    def test_all_mirrors_preview_create_verify_reuse_and_add_future_tables(self):
+        client = Mock()
+        paths = {name: f"{ITEM}/Tables/dbo/{name}" for name in ("AppRequests", "Custom_CL")}
+        external, accelerated, probes = {}, set(), []
+
+        def execute(uri, database, commands):
+            self.assertEqual((uri, database), (URI, "Telemetry"))
+            for command in commands:
+                name = command.split("['")[1].split("']")[0]
+                if command.startswith(".create external table"):
+                    self.assertNotIn(name, external)
+                    location = f"abfss://{WORKSPACE}@onelake.dfs.fabric.microsoft.com/{paths[name]};impersonate"
+                    self.assertIn("kind=delta", command)
+                    self.assertIn(location, command)
+                    external[name] = {"TableName": name, "TableType": "Delta",
+                                      "Properties": json.dumps({"StorageConnectionStrings": [location]})}
+                else:
+                    self.assertIn("policy query_acceleration", command)
+                    self.assertTrue(json.loads(command.split("policy query_acceleration '")[1][:-1])["IsEnabled"])
+                    accelerated.add(name)
+
+        def rows(_client, uri, database, command, mgmt=False):
+            self.assertEqual((uri, database), (URI, "Telemetry"))
+            if command.startswith(".show databases entities"):
+                return [{"EntityName": "OTELTraces", "EntityType": "Table"}]
+            if command.startswith(".show external tables details"):
+                return [{"TableName": name, "QueryAccelerationPolicy": '{"IsEnabled":true}'} for name in accelerated]
+            if command.startswith(".show external tables"):
+                return list(external.values())
+            self.assertFalse(mgmt)
+            self.assertIn("| take 1 | count", command)
+            probes.append(command.split("'")[1])
+            return [{"Count": 0 if "Custom_CL" in command else 1}]
+
+        client.execute_schema_commands.side_effect = execute
+        with patch.object(catalog.bootstrap, "kusto_rows", side_effect=rows), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            catalog.sync_eventhouse(client, TARGET, paths, apply=False)
+            client.execute_schema_commands.assert_not_called()
+            self.assertIn("Custom_CL", out.getvalue())
+            catalog.sync_eventhouse(client, TARGET, paths, apply=True)
+            self.assertEqual(set(probes), set(paths))
+            self.assertEqual(accelerated, set(paths))
+            self.assertIn("no-data", out.getvalue())
+            client.execute_schema_commands.reset_mock()
+            catalog.sync_eventhouse(client, TARGET, paths, apply=True)
+            client.execute_schema_commands.assert_not_called()
+            paths["Future_CL"] = f"{ITEM}/Tables/dbo/Future_CL"
+            catalog.sync_eventhouse(client, TARGET, paths, apply=True)
+            self.assertEqual(accelerated, set(paths))
+            self.assertEqual(set(external), set(paths))
+
+    def test_conflicting_entities_or_unverified_sources_stop_before_any_writes(self):
+        paths = {name: f"{ITEM}/Tables/dbo/{name}" for name in ("AppRequests", "Existing")}
+        client = Mock()
+        other = f"abfss://{WORKSPACE}@onelake.dfs.fabric.microsoft.com/{SOURCE}/Tables/dbo/Existing;impersonate"
+        for kind, props in (("Table", None), ("Function", None), ("ExternalTable", {}),
+                            ("ExternalTable", {"StorageConnectionStrings": [other]})):
+            def read(_client, uri, database, command, mgmt=False):
+                if command.startswith(".show databases entities"):
+                    return [{"EntityName": "Existing", "EntityType": kind}]
+                if props is not None and command.startswith(".show external tables") and "details" not in command:
+                    return [{"TableName": "Existing", "TableType": "Delta", "Properties": json.dumps(props)}]
+                return []
+
+            with self.subTest(kind=kind, props=props), patch.object(catalog.bootstrap, "kusto_rows", side_effect=read), \
+                    self.assertRaisesRegex(catalog.bootstrap.FabricError, "Existing"):
+                catalog.sync_eventhouse(client, TARGET, paths, apply=True)
+        client.execute_schema_commands.assert_not_called()
 
     def test_aiops_all_tables_cli_previews_without_restricted_discovery(self):
         _, client = self.aiops()

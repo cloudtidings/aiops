@@ -128,9 +128,12 @@ def configure(args):
         "VITE_TELEMETRY_MODE": "live",
     }
     for name in args.apps:
-        update_env(ROOT / "apps" / name / "packages/frontend/.env.local", values)
+        settings = values.copy()
+        if name == "rti-aiops" and getattr(args, "aiops_sources", None):
+            settings["VITE_AIOPS_SOURCES"] = args.aiops_sources
+        update_env(ROOT / "apps" / name / "packages/frontend/.env.local", settings)
         # Rayfin regenerates .env.local during builds; keep production inputs separately.
-        update_env(ROOT / "apps" / name / "packages/frontend/.env.production.local", values)
+        update_env(ROOT / "apps" / name / "packages/frontend/.env.production.local", settings)
     print(f"Configured delegated, secretless live telemetry for: {', '.join(args.apps)}.")
     print("Users sign in and consent from each app; this command does not grant tenant-wide consent.")
 
@@ -141,7 +144,11 @@ def main():
                         help="MSAL callback page path for the selected frontends.")
     parser.add_argument("--apps", nargs="+", choices=(*APPS, "rti-aiops"), default=APPS,
                         help="Configure only these deployed apps (defaults to rti-oncall).")
+    parser.add_argument("--aiops-sources", choices=("otel", "combined"),
+                        help="Set the RTI AIOps inputs. Combined requires the monitoring KQL functions.")
     args = parser.parse_args()
+    if args.aiops_sources and "rti-aiops" not in args.apps:
+        parser.error("--aiops-sources requires --apps rti-aiops.")
     try:
         configure(args)
     except subprocess.CalledProcessError:

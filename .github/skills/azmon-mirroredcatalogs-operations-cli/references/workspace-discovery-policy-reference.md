@@ -1,7 +1,7 @@
 # Fabric Workspace Discovery & Capability Resolution Policy
 
 Loaded on demand from `skills/azmon-mirroredcatalogs-operations-cli/SKILL.md`
-at Stage 3. This is REQUIRED policy — read it before declaring Stage 3 blocked.
+at Stage 3. This is REQUIRED policy - read it before declaring Stage 3 blocked.
 
 ## Discovery and resolution order (REQUIRED)
 
@@ -30,7 +30,7 @@ MUST NOT terminate the workflow early.
    the workspace information below.
 
 2. **Interpret** the result of discovery. Automatic enumeration being
-   unavailable means one of two things — the Skill MUST distinguish them:
+   unavailable means one of two things - the Skill MUST distinguish them:
    - No Fabric control-plane capability is available in this agent environment,
      OR
    - Automatic workspace enumeration is unavailable, but the workflow can still

@@ -400,6 +400,13 @@
   min-width: 0;
 }
 
+.item-head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .item-icon {
   display: inline-flex;
   align-items: center;

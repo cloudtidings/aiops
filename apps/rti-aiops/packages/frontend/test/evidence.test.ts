@@ -2,7 +2,46 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Page } from '@oncall';
 import type { TelemetryBundle } from '@telemetry';
-import { pageEvidence } from '../src/lib/evidence.ts';
+import { buildBundle } from '../../../../telemetry/bundle.mjs';
+import { pageEvidence, sourcePanels } from '../src/lib/evidence.ts';
+
+const time = (minute: number) => `2026-11-04T08:0${minute}:00.000Z`;
+const window = { windowMinutes: 60, generatedAt: time(5) };
+
+test('live panels keep the latest samples per table, but count every returned server request', () => {
+  const bundle = buildBundle({
+    ...window, combined: true,
+    spans: [1, 2, 3].map((n) => ({
+      source: 'AppRequests', service: `shop-${n}`, spanKind: 'SPAN_KIND_SERVER', startTime: time(n),
+      status: n === 1 ? 'STATUS_CODE_ERROR' : 'STATUS_CODE_OK', durationMs: 10,
+    })),
+    logs: ['OTELLogs', 'AppTraces', 'ContainerLogV2', 'OTELLogs', 'OTELLogs'].map((source, i) => ({
+      source, service: 'api', severity: 'WARN', ts: time(i), body: `message ${i}`, traceId: 'shared',
+    })),
+    metrics: [0, 2].map((n) => ({ name: 'latency', unit: 'ms', service: 'api', t: time(n), avgValue: n })),
+  });
+  const { mirror, otel } = sourcePanels(bundle);
+  assert.deepEqual(mirror.totals, { requests: 3, errors: 1 });
+  assert.deepEqual(mirror.rows.map((row) => [row.source, row.service]), [
+    ['AppRequests', 'shop-3'], ['AppRequests', 'shop-2'], ['ContainerLogV2', 'api'], ['AppTraces', 'api'],
+  ]);
+  assert.deepEqual(otel.rows.map((row) => row.source), ['OTELLogs', 'OTELLogs', 'OTELMetrics']);
+  assert.equal(otel.rows[0].body, 'message 4');
+  assert.equal(otel.rows[2].value, 2);
+  assert.deepEqual(otel.missing, ['OTELTraces']);
+  assert.deepEqual(mirror.missing, []);
+});
+
+test('OTel-only, empty combined and snapshot inputs are not interchangeable', () => {
+  const input = { ...window, spans: [], logs: [{ ts: time(1), service: 'api', body: 'hello' }] };
+  const { mirror, otel } = sourcePanels(buildBundle(input));
+  assert.equal(mirror, null);
+  assert.equal(otel.rows[0].source, 'OTELLogs');
+  const empty = sourcePanels(buildBundle({ ...input, combined: true, logs: [] }));
+  assert.deepEqual(empty.mirror.missing, ['AppRequests', 'AppTraces', 'ContainerLogV2']);
+  assert.deepEqual(empty.mirror.rows, []);
+  assert.equal(sourcePanels(buildBundle({ ...input, source: 'snapshot' })), null);
+});
 
 test('bounds evidence by alert and detail window while correlating downstream logs by trace ID', () => {
   const now = Date.parse('2026-12-17T20:00:00Z');

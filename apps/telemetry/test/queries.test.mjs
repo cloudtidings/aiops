@@ -20,6 +20,7 @@ test('browser and server share bounded queries and bundle building', async () =>
   assert.equal(bundle.schemaVersion, 1);
   assert.equal(bundle.source, 'live');
   assert.deepEqual(bundle.logs, []);
+  assert.deepEqual(bundle.requestInputs, { OTELTraces: [] });
 });
 
 const combined = { ...target, sources: 'combined' };
@@ -54,6 +55,7 @@ test('combined evidence and cached history preserve source, correlation and miss
 test('combined empty, incomplete and failed queries have distinct outcomes', async () => {
   const empty = await createTelemetryQueries(async () => []).fetchBundle({ target: combined });
   assert.ok(Object.values(empty.observations).every((state) => state === 'no-data'));
+  assert.deepEqual(empty.requestInputs, { OTELTraces: [], AppRequests: [] });
   assert.deepEqual(empty.history.points, []);
   const invalid = createTelemetryQueries(async (csl) => csl.includes('AiopsRequests') ? [{ requests: 1, valid: 0 }] : []);
   await assert.rejects(invalid.fetchHistory({ target: combined }), /Incomplete combined/);
@@ -63,6 +65,26 @@ test('combined empty, incomplete and failed queries have distinct outcomes', asy
     return [];
   });
   await assert.rejects(failed.fetchBundle({ target: combined }), /Mirror unavailable/);
+});
+
+test('request inputs split a shared service by table before trace sampling without changing monitor buckets', async () => {
+  const t = '2026-11-04T08:00:00.000Z';
+  const later = '2026-11-04T08:00:05.000Z';
+  const span = { source: 'OTELTraces', service: 'shop', startTime: t, traceId: 't', spanId: 'root',
+    spanKind: 'SPAN_KIND_SERVER', status: 'STATUS_CODE_OK', durationMs: 50 };
+  const queries = createTelemetryQueries(async (csl) => csl.includes('AiopsRequests(60m)') ? [
+    span,
+    { ...span, spanId: 'child', parentId: 'root', spanKind: 'SPAN_KIND_CLIENT', durationMs: 3000 },
+    { ...span, source: 'AppRequests', spanId: 'other', parentId: 'root', durationMs: 150, status: 'STATUS_CODE_ERROR' },
+    { ...span, source: 'AppRequests', startTime: later, traceId: '', spanId: '', durationMs: 20 },
+  ] : []);
+  const bundle = await queries.fetchBundle({ target: combined, limits: { traces: 0, errorTraces: 0, slowTraces: 0 } });
+  assert.deepEqual(bundle.traces, []);
+  assert.deepEqual(bundle.requestInputs, {
+    OTELTraces: [{ t, service: 'shop', requests: 1, errors: 0, p95: 50 }],
+    AppRequests: [{ t: later, service: 'shop', requests: 2, errors: 1, p95: 150 }],
+  });
+  assert.deepEqual(bundle.servicePoints.map(({ requests, errors }) => [requests, errors]), [[3, 1]]);
 });
 
 test('cached history avoids the multi-day query on refresh', async () => {

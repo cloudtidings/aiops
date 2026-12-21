@@ -1,7 +1,7 @@
-# COMMON-CORE.md — Microsoft Fabric Core Concepts for Data-Plane Skills
+# COMMON-CORE.md - Microsoft Fabric Core Concepts for Data-Plane Skills
 
 > **Purpose**: Shared reference for all Microsoft Fabric data-plane skills targeting GitHub Copilot CLI, GitHub Copilot, and Claude Code.
-> **Language-agnostic** — no SDK code, no CLI commands. Every API reference is a raw REST specification (verb, URL, headers, payload, response).
+> **Language-agnostic** - no SDK code, no CLI commands. Every API reference is a raw REST specification (verb, URL, headers, payload, response).
 
 ---
 
@@ -14,7 +14,7 @@
 | **Tenant** | Single Fabric instance per organisation, aligned with one Microsoft Entra ID tenant. |
 | **Capacity** | Compute pool (F-SKU or P-SKU) powering Fabric workloads. Every workspace must be assigned to a capacity. |
 | **Workspace** | Container for Fabric items. Defines collaboration and security boundary. "My workspace" is personal (no workspace identity, no sharing). |
-| **Item** | Artefact inside a workspace — Lakehouse, Warehouse, Notebook, SemanticModel, etc. Each has a unique GUID (`itemId`). |
+| **Item** | Artefact inside a workspace - Lakehouse, Warehouse, Notebook, SemanticModel, etc. Each has a unique GUID (`itemId`). |
 | **OneLake** | Unified tenant-wide data lake. All items store data as Delta/Parquet files in OneLake. |
 
 ### Finding Things in Fabric
@@ -24,7 +24,7 @@
    2. Resolve item properties within the workspace (see Resolve Item Properties by Name)
 2. If workspace is *not specified*: use the Catalog Search API (see Catalog Search)
 
-*Use APIs exactly as specified — they have implementation limitations.*
+*Use APIs exactly as specified - they have implementation limitations.*
 
 ## Environment URLs
 
@@ -117,7 +117,7 @@ Base URL: `https://api.fabric.microsoft.com/v1`
 
 All requests require `Authorization: Bearer <token>` and `Content-Type: application/json` for POST/PUT/PATCH.
 
-All requests **must also include the skill-attribution header** `x-ms-fabric-skill: <skill-name>`, where `<skill-name>` is the `name:` value from the calling skill's `SKILL.md` YAML frontmatter (verbatim — also the skill's directory name). This attributes the call to the originating skill for per-skill health and usage (MAU) telemetry; it carries only the skill identifier (no user data or PII) and never alters API behavior. It applies to `api.fabric.microsoft.com` calls only — not OneLake, SQL/TDS, or Kusto. For concrete `az rest`/`curl` examples see [COMMON-CLI.md § Skill Attribution Header](COMMON-CLI.md#skill-attribution-header--x-ms-fabric-skill-required-on-every-fabric-api-call).
+All requests **must also include the skill-attribution header** `x-ms-fabric-skill: <skill-name>`, where `<skill-name>` is the `name:` value from the calling skill's `SKILL.md` YAML frontmatter (verbatim - also the skill's directory name). This attributes the call to the originating skill for per-skill health and usage (MAU) telemetry; it carries only the skill identifier (no user data or PII) and never alters API behavior. It applies to `api.fabric.microsoft.com` calls only - not OneLake, SQL/TDS, or Kusto. For a concrete `az rest` example see [COMMON-CLI.md § Skill Attribution Header](COMMON-CLI.md#skill-attribution-header-x-ms-fabric-skill-required-on-every-fabric-api-call).
 
 Useful response headers: `x-ms-request-id` (troubleshooting), `x-ms-operation-id` (LRO tracking), `Location` (LRO poll URL), `Retry-After` (wait time on 202/429).
 
@@ -242,7 +242,7 @@ Lakehouse creation auto-provisions a SQL analytics endpoint. Response includes `
 
 Some item types are asynchronous (follow Long-Running Operations (LRO) pattern).
 
-For items that support definitions (content files), create the item first, then use Update Item Definition to deploy content. For the definition envelope, supported formats, and per-item-type parts, see [ITEM-DEFINITIONS-CORE.md](ITEM-DEFINITIONS-CORE.md).
+For items that support definitions (content files), create the item first, then use Update Item Definition to deploy content. For supported formats and required parts by item type, see the [Fabric item definition overview](https://learn.microsoft.com/en-us/rest/api/fabric/articles/item-management/definitions/item-definition-overview).
 
 ```
 POST /v1/workspaces/<workspaceId>/items/<itemId>/updateDefinition[?updateMetadata=true]
@@ -266,18 +266,18 @@ All list APIs use **continuation-token-based pagination**.
 2. If `continuationToken` is non-null, repeat with `?continuationToken=<value>`.
 3. Continue until `continuationToken` is null or empty.
 
-You can use `continuationUri` directly. Do **not** modify the token — it is opaque.
+You can use `continuationUri` directly. Do **not** modify the token - it is opaque.
 
 ### Long-Running Operations (LRO)
 
 > Ref: https://learn.microsoft.com/en-us/rest/api/fabric/articles/long-running-operation
 
 Many mutating operations return `202 Accepted` with:
-- `Location` — poll URL
-- `x-ms-operation-id` — operation GUID
-- `Retry-After` — seconds to wait
+- `Location` - poll URL
+- `x-ms-operation-id` - operation GUID
+- `Retry-After` - seconds to wait
 
-**Poll:** `GET /v1/operations/<operationId>` — returns `{ "status": "Running|Succeeded|Failed", "percentComplete" }`
+**Poll:** `GET /v1/operations/<operationId>` - returns `{ "status": "Running|Succeeded|Failed", "percentComplete" }`
 
 **Get result:** `GET /v1/operations/<operationId>/result` (after `Succeeded`)
 
@@ -308,20 +308,20 @@ https://onelake.dfs.fabric.microsoft.com/<workspace>/<item>.<itemtype>/<path>
 
 ABFS URI (for Spark): `abfss://<workspace>@onelake.dfs.fabric.microsoft.com/<item>.<itemtype>/<path>`
 
-- `<workspace>` — GUID or display name (use GUID for ABFS — spaces not allowed)
-- `<item>.<itemtype>` — e.g. `MySalesLakehouse.Lakehouse`
-- `<path>` — `Tables/<tableName>` or `Files/<folder>/<file>`
+- `<workspace>` - GUID or display name (use GUID for ABFS - spaces not allowed)
+- `<item>.<itemtype>` - e.g. `MySalesLakehouse.Lakehouse`
+- `<path>` - `Tables/<tableName>` or `Files/<folder>/<file>`
 
 ### OneLake Token Requirement
 
-OneLake **only** accepts `scope = https://storage.azure.com/.default`. Other audiences will return `401 — Audience validation failed`.
+OneLake **only** accepts `scope = https://storage.azure.com/.default`. Other audiences will return `401 - Audience validation failed`.
 
 ### OneLake API Parity with ADLS Gen2
 
 > Ref: https://learn.microsoft.com/en-us/fabric/onelake/onelake-api-parity
 
 Key differences from standard ADLS Gen2:
-- Cannot create/delete workspaces or items via ADLS APIs — use Fabric REST API.
+- Cannot create/delete workspaces or items via ADLS APIs - use Fabric REST API.
 - Cannot modify permissions via ADLS APIs.
 - HEAD calls only at workspace/tenant levels.
 - Ignored headers reported in `x-ms-rejected-headers`.
@@ -428,24 +428,24 @@ Verify `capacityAssignmentProgress` is "Completed" before creating items.
 | `403 Forbidden` | Missing workspace role or item permission | Check role assignments. For SPNs: verify admin portal settings. |
 | `404 Not Found` | Wrong workspace/item ID or item deleted | Re-resolve the workspace/item. |
 | `429 Too Many Requests` | Rate limit exceeded | Wait for `Retry-After`, then retry. |
-| `PrincipalTypeNotSupported` | SPN used where only user principal is supported | Some APIs are user-only — check docs. |
+| `PrincipalTypeNotSupported` | SPN used where only user principal is supported | Some APIs are user-only - check docs. |
 | `Login failed... database not found` | Wrong `Initial Catalog` in SQL connection | Use item display name, not FQDN. Verify workspace role. |
 | Token size limit | Too many Entra groups or SQL items | Limit groups per user; keep SQL items per workspace <= 40. |
 | TDS connection timeout | Port 1433 blocked or TDS redirect blocked | Open outbound TCP 1433. Allow `*.datawarehouse.fabric.microsoft.com` and `*-pbidedicated.windows.net`. |
 
 ### Best Practices
 
-- **Parameterise all URLs** — base URL, workspace ID, item ID, token audience.
+- **Parameterise all URLs** - base URL, workspace ID, item ID, token audience.
 - **Use type-specific list endpoints** when item properties are needed (e.g. `.../warehouses` returns `connectionString`).
-- **Check before creating** — implement idempotent operations.
-- **Handle LROs universally** — wrap all mutating calls in an LRO-aware handler.
+- **Check before creating** - implement idempotent operations.
+- **Handle LROs universally** - wrap all mutating calls in an LRO-aware handler.
 - **Log `x-ms-request-id`** from responses for support requests.
-- **Cache workspace/item metadata** — avoid repeated list calls.
-- **Filter with query parameters** — `?type=Lakehouse` reduces response size.
+- **Cache workspace/item metadata** - avoid repeated list calls.
+- **Filter with query parameters** - `?type=Lakehouse` reduces response size.
 - **Use regional OneLake endpoints** to reduce latency.
-- **Use Entra ID with least-privilege scopes** — `Read.All` when write isn't needed.
+- **Use Entra ID with least-privilege scopes** - `Read.All` when write isn't needed.
 - **Prefer certificates or managed identities** over client secrets.
-- **Store secrets in Key Vault** — never in source code or plain-text config.
-- **Distinguish transient vs permanent errors** — retry 429/503/504; fix 400/403/404.
+- **Store secrets in Key Vault** - never in source code or plain-text config.
+- **Distinguish transient vs permanent errors** - retry 429/503/504; fix 400/403/404.
 - URL-encode display names in URLs. Prefer GUIDs for programmatic access.
 - Current API version: `v1`. The `preview` parameter is deprecated in favour of `beta` (supported until March 31, 2026).
