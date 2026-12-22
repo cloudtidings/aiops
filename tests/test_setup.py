@@ -190,6 +190,8 @@ elif kind in ("python", "python3.15", "python3"):
             sys.exit("BLOCKED: missing roleAssignments/write")
         if os.environ.get("LOG_ANALYTICS_WORKSPACE"):
             print("LOG_ANALYTICS_WORKSPACE_EXISTS=" + os.environ.get("FAKE_LAW_EXISTS", "true"))
+        if os.environ.get("PLATFORM_DCR_NAME"):
+            print("PLATFORM_DCR_EXISTS=" + os.environ.get("FAKE_DCR_EXISTS", "true"))
     elif args and args[0].endswith("provision-sre-agent.py"):
         stage = args[args.index("--stage") + 1]
         if stage == "plan":
@@ -273,7 +275,7 @@ class SetupTests(unittest.TestCase):
             env = {key: val for key, val in os.environ.items()
                    if not key.startswith(("ENABLE_", "DEPLOY_", "AZURE_", "FABRIC_", "RUN_DEMO", "UPDATE_SCHEMA",
                                           "AZMON_", "KEY_VAULT_", "LOG_ANALYTICS_", "WORKSPACE_", "EVENTHOUSE_", "KUSTO_", "ONCALL_",
-                                          "OPS_AGENT_", "SRE_"))}
+                                          "OPS_AGENT_", "SRE_", "PLATFORM_DCR_"))}
             env.update(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=CLIENT,
                        AZURE_DEPLOYMENT_APP_ID=DEPLOYMENT_APP, FABRIC_ADMIN_PRINCIPAL_ID=FABRIC_ADMIN,
                        FABRIC_CAPACITY_ID=CLIENT, RESOURCE_GROUP="monitoring",
@@ -325,6 +327,18 @@ class SetupTests(unittest.TestCase):
         result, commands = self.run_setup(FAKE_LAW_EXISTS="", **settings)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Log Analytics", result.stderr)
+        self.assert_read_only_preflight(commands)
+
+    def test_named_platform_rule_plan_is_offline_and_requires_a_verified_lookup(self):
+        settings = dict(PLATFORM_DCR_NAME="platform-rule", LOG_ANALYTICS_RESOURCE_GROUP="source-logs",
+                        LOG_ANALYTICS_WORKSPACE="shared")
+        result, commands = self.run_setup("--plan", **settings)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("source-logs / platform-rule", result.stdout)
+        self.assertEqual(commands, [])
+        result, commands = self.run_setup(FAKE_DCR_EXISTS="unknown", **settings)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DCR", result.stderr)
         self.assert_read_only_preflight(commands)
 
     def test_sre_plan_never_offers_a_placeholder_subscription_digest(self):
@@ -631,6 +645,7 @@ class SetupTests(unittest.TestCase):
         self.assertLess(grant_index, runtime_index)
         self.assertIn("deployDemoJob=false", runtime)
         self.assertFalse(any(arg.startswith("logAnalyticsWorkspaceName=") for arg in runtime))
+        self.assertFalse(any(arg.startswith("platformDcrName=") for arg in runtime))
         self.assertIn("kustoDatabase=Observability", runtime)
         demo = next(cmd for _, cmd in deployments if "aiops-demo" in cmd)
         self.assertEqual(demo[demo.index("--resource-group") + 1], "rg-observability-demo-apps")
@@ -772,12 +787,15 @@ class SetupTests(unittest.TestCase):
         result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT, ENABLE_RUM="true",
                                           ENABLE_EVENT_HUBS="true", FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID=RECEIVER,
                                           LOG_ANALYTICS_RESOURCE_GROUP="source-logs", LOG_ANALYTICS_WORKSPACE="shared",
+                                          PLATFORM_DCR_NAME="existing-rule",
                                           WORKSPACE_NAME="Custom Workspace", EVENTHOUSE_NAME="CustomTelemetry")
         self.assertEqual(result.returncode, 0, result.stderr)
         runtime = next(cmd for cmd in commands if "deployCollector=true" in cmd)
         self.assertIn("logAnalyticsResourceGroup=source-logs", runtime)
         self.assertIn("logAnalyticsWorkspaceName=shared", runtime)
         self.assertIn("reuseLogAnalyticsWorkspace=true", runtime)
+        self.assertIn("platformDcrName=existing-rule", runtime)
+        self.assertIn("reusePlatformDcr=true", runtime)
         insights = next(cmd for cmd in commands if "infra/optional/rum.bicep" in cmd)
         self.assertIn("logAnalyticsWorkspaceId=/subscriptions/test/resourceGroups/source-logs/providers/Microsoft.OperationalInsights/workspaces/shared", insights)
         plan = next(cmd for cmd in commands if cmd[:4] == ["az", "deployment", "group", "what-if"])
@@ -832,6 +850,7 @@ class SetupTests(unittest.TestCase):
         result, commands = self.run_setup(
             ENABLE_AZMON_IDENTITY="true", ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_CATALOG="true",
             LOG_ANALYTICS_RESOURCE_GROUP="source-logs", LOG_ANALYTICS_WORKSPACE="logs", FAKE_LAW_EXISTS="false",
+            PLATFORM_DCR_NAME="new-rule", FAKE_DCR_EXISTS="false",
             AZMON_CONNECTION_NAME="connection", AZMON_CATALOG_NAME="catalog", WORKSPACE_NAME="Custom Workspace",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -839,6 +858,8 @@ class SetupTests(unittest.TestCase):
         self.assertIn("logAnalyticsResourceGroup=source-logs", runtime)
         self.assertIn("logAnalyticsWorkspaceName=logs", runtime)
         self.assertIn("reuseLogAnalyticsWorkspace=false", runtime)
+        self.assertIn("platformDcrName=new-rule", runtime)
+        self.assertIn("reusePlatformDcr=false", runtime)
         self.assertLess(commands.index(runtime), next(i for i, cmd in enumerate(commands) if "--auth-mode" in cmd))
         for cmd in (cmd for cmd in commands if "--auth-mode" in cmd):
             self.assertEqual(cmd[cmd.index("--auth-mode") + 1], "WorkspaceIdentity")

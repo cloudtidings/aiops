@@ -34,6 +34,9 @@ DEMO_GRANT = {"principalId": SP, "scope": DEMO,
               "roleDefinitionId": ROOT + "/providers/Microsoft.Authorization/roleDefinitions/" + CONTRIBUTOR}
 SOURCE_GROUP = ROOT + "/resourceGroups/logs"
 SOURCE = SOURCE_GROUP + "/providers/Microsoft.OperationalInsights/workspaces/source"
+RULE_PATH = "/providers/Microsoft.Insights/dataCollectionRules/platform"
+RULE_WRITE = "Microsoft.Insights/dataCollectionRules/write"
+PLATFORM = dict(LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source", PLATFORM_DCR_NAME="platform")
 CONNECTORS = "/connections/supportedConnectionTypes?showAllCreationMethods=true"
 WS = {"id": WORKSPACE, "displayName": "Monitoring", "capacityId": CAPACITY}
 GRANTS = [{"principal": {"id": SP, "type": "ServicePrincipal"}, "role": "Contributor"},
@@ -61,6 +64,7 @@ class PermissionTests(unittest.TestCase):
         self.workspace = dict(WS)
         self.log_group = {"id": SOURCE_GROUP}
         self.log_workspace = {"id": SOURCE, "properties": {"customerId": WORKSPACE}}
+        self.rules = {}
         self.connection = {"id": CONNECTION, "myRole": "User",
                            "credentialDetails": {"credentialType": "WorkspaceIdentity"},
                            "connectionDetails": {"type": "AzureMonitorMirroredCatalog", "path": WORKSPACE + ";endpoint"}}
@@ -122,6 +126,12 @@ class PermissionTests(unittest.TestCase):
             return {"value": self.resources}
         if path == SOURCE_GROUP:
             return self.log_group
+        if path.endswith(RULE_PATH):
+            self.assertTrue(optional)
+            rule = self.rules.get(path)
+            if isinstance(rule, azure.Error):
+                raise rule
+            return rule
         if path == SOURCE:
             if isinstance(self.log_workspace, azure.Error):
                 raise self.log_workspace
@@ -212,6 +222,58 @@ class PermissionTests(unittest.TestCase):
                 self.assertEqual(code, 1, text)
                 self.assertIn("LOG_ANALYTICS_RESOURCE_GROUP", text)
                 self.assertNotIn("PLAN: Create Log Analytics workspace", text)
+
+    def platform_rule(self, workspace=SOURCE):
+        streams = ["microsoft.app/managedenvironments:Logs-Group-All"]
+        return {"id": SOURCE_GROUP + RULE_PATH, "kind": "PlatformTelemetry", "properties": {
+            "dataSources": {"platformTelemetry": [{"streams": streams}]},
+            "destinations": {"logAnalytics": [{"name": "logs", "workspaceResourceId": workspace}]},
+            "dataFlows": [{"streams": streams, "destinations": ["logs"]}],
+        }}
+
+    def test_existing_platform_rule_skips_rule_write_but_needs_environment_association(self):
+        self.rules[SOURCE_GROUP + RULE_PATH] = self.platform_rule(SOURCE.upper())
+        excluded = [RULE_WRITE, "Microsoft.Insights/diagnosticSettings/write",
+                    "Microsoft.OperationalInsights/workspaces/sharedKeys/action"]
+        self.permissions = [{"actions": ["*"], "notActions": excluded}]
+        code, text = self.run_check(**PLATFORM)
+        self.assertEqual(code, 0, text)
+        self.assertIn("PLATFORM_DCR_EXISTS=true", text)
+        self.assertIn(SOURCE_GROUP + RULE_PATH, text)
+        code, text = self.run_check(ENABLE_RUM="true", **PLATFORM)
+        self.assertEqual(code, 1, text)
+        self.assertIn("Microsoft.Insights/diagnosticSettings/write", text)
+        excluded.append("Microsoft.Insights/dataCollectionRuleAssociations/write")
+        code, text = self.run_check(**PLATFORM)
+        self.assertEqual(code, 1, text)
+        self.assertIn("resourceGroups/monitoring: Microsoft.Insights/dataCollectionRuleAssociations/write", text)
+
+    def test_missing_platform_rule_uses_the_workspace_group_even_when_the_workspace_exists(self):
+        self.permissions[0]["notActions"].append(RULE_WRITE)
+        code, text = self.run_check(**PLATFORM)
+        self.assertEqual(code, 1, text)
+        self.assertIn(f"Missing at {SOURCE_GROUP}: {RULE_WRITE}", text)
+        self.permissions = [{"actions": ["*"]}]
+        self.log_workspace = None
+        code, text = self.run_check(**PLATFORM)
+        self.assertEqual(code, 0, text)
+        self.assertIn("LOG_ANALYTICS_WORKSPACE_EXISTS=false", text)
+        self.assertIn("PLATFORM_DCR_EXISTS=false", text)
+        self.assertIn(SOURCE_GROUP + RULE_PATH, text)
+        code, text = self.run_check(PLATFORM_DCR_NAME="platform")
+        self.assertEqual(code, 0, text)
+        self.assertIn(ROOT + "/resourceGroups/monitoring" + RULE_PATH, text)
+
+    def test_unverified_or_incompatible_platform_rule_is_not_replaced(self):
+        no_logs = self.platform_rule()
+        no_logs["properties"]["dataFlows"] = []
+        for response in (azure.Error("ARM HTTP 403"), {}, dict(self.platform_rule(), id=DEMO + RULE_PATH),
+                         dict(self.platform_rule(), kind="Linux"), self.platform_rule(SOURCE + "-other"), no_logs):
+            with self.subTest(response=response):
+                self.rules[SOURCE_GROUP + RULE_PATH] = response
+                code, text = self.run_check(**PLATFORM)
+                self.assertEqual(code, 1, text)
+                self.assertNotIn("PLATFORM_DCR_EXISTS=", text)
 
     def test_entra_lookups_are_tenant_scoped_but_role_checks_use_the_subscription(self):
         self.assignment = True
