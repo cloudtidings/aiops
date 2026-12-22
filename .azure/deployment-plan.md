@@ -1,6 +1,6 @@
-# Azure deployment plan: access, private Key Vault and mirror authentication
+# Azure deployment plan: access, private Key Vault, mirror authentication and AKS monitoring
 
-> **Status:** Ready for Validation (offline checks passed; no live validation or deployment authorized)
+> **Status:** Approved (AKS monitoring code and offline checks only; no live validation or deployment authorized)
 
 Prepared: 2026-12-21
 
@@ -23,6 +23,8 @@ Validate locally only. Do not record secrets or actual resource identifiers here
 - `scripts/deploy-aiops-monitoring.py` and `fabric/oncall.kql`: Fabric KQL
   schema, checks and role assignments.
 - `infra/optional/`: standalone resource-group Bicep templates.
+- `infra/optional/aks-demo.bicep`: AKS provisioning through the managed
+  cluster API, not changes to individual nodes or scale sets.
 - `scripts/setup-azmon-deployment-identity.py`, `scripts/create-azmon-connection.py`
   and `scripts/create-azmon-mirrored-catalog.py`: selected Azure Monitor identity,
   source grants, connection and catalog deployment.
@@ -82,6 +84,13 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
   the workspace identity, verify source access and use only matching
   connections. Do not request SP profiles or secrets for this mode.
   Keep the existing separate deployment SP Contributor and admin grants.
+- Enable AKS-managed Container Insights by default only when setup provisions
+  AKS, with `ENABLE_AKS_CONTAINER_INSIGHTS=false` as the opt-out.
+  Use managed identity, the runtime Log Analytics workspace resource ID and a
+  cluster-scoped collection rule association for `Microsoft-ContainerLogV2`.
+  Keep direct OpenTelemetry export to Eventhouse. Do not install the classic
+  Dependency Agent, change node extensions or modify a bring-your-own cluster.
+  Retain the current subscription and region inputs and validate offline.
 
 ## 6. Provisioning limits
 
@@ -96,6 +105,7 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
 | Demo resource group and role assignment | 1 each | Only when missing, no subscription-wide grant |
 | Fabric workspace identity | 1 | Only for workspace identity mode, when absent and approved |
 | Log Analytics role assignment | 1 | Only on the selected workspace, for the chosen identity |
+| AKS monitoring add-on, data collection rule and association | 1 each | AKS provisioning only; reuse the runtime workspace; billable log ingestion |
 
 Offline preparation creates zero cloud resources. Current usage and quotas
 are not assessed: the operator selected offline validation, not a specific
@@ -125,6 +135,9 @@ subscription. Check live limits, available IPs and permissions before applying.
   from the workspace UUID and identity application ID.
 - [List Workspace Role Assignments](https://learn.microsoft.com/rest/api/fabric/core/workspaces/list-workspace-role-assignments)
   requires Member or Admin and returns each principal's ID and type.
+- [AKS monitoring](https://learn.microsoft.com/azure/azure-monitor/containers/kubernetes-monitoring-enable)
+  supports a containerized agent. [Managed identity authentication](https://learn.microsoft.com/azure/azure-monitor/containers/container-insights-authentication)
+  avoids workspace keys and the legacy Monitoring Metrics Publisher grant.
 
 ## 7. Execution checklist
 
@@ -140,6 +153,8 @@ subscription. Check live limits, available IPs and permissions before applying.
 - [x] Discover the Event Hubs receiver and distinguish workspace role conflicts.
 - [x] Check provider state through the subscription-scoped Azure CLI.
 - [x] Run offline checks.
+- [x] Confirm the AKS monitoring scope and default.
+- [ ] Implement and validate AKS monitoring offline.
 - [ ] All validation checks pass (requires an authorized Azure target).
   - [ ] Core validation: CLI, authentication, Bicep build, validation and what-if.
   - [x] Docker build: not applicable; setup uses existing container images.
