@@ -48,9 +48,10 @@ mirroring, use **custom** and disable all three `ENABLE_AZMON_*` stages.
 
 For Azure Monitor, press Enter for **2. Fabric Workspace Identity** (default,
 same tenant, no secret) or select **1. Service Principal**.
-For the connection stage, enter an existing UUID or leave it blank to find a
-matching visible connection or create one. Setup asks only for a secret **name**
-during configuration, never a value. Monitoring recipient input is hidden.
+For the connection stage, enter an existing UUID or press Enter to search
+Fabric. Enter a connection name to allow creation if missing, or leave the
+name blank to **reuse only**. Setup asks only for a secret **name** during
+configuration, never a value. Monitoring recipient input is hidden.
 Answers apply to this run only.
 
 Review the targets, workspace grants and switches. Only `y` or `yes` at the
@@ -536,7 +537,7 @@ access is verified:
 | `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Installs shared KQL, deploys both apps, configures live access, then redeploys. RTI AIOps uses `combined` even when catalog sync or Activator deployment is disabled. See [the app guide](mock-apps.md). |
 | `AZMON_AUTH_MODE` | `WorkspaceIdentity` (default) or `ServicePrincipal`. Controls every enabled Azure Monitor stage, not the two independent Fabric bootstrap grants. |
 | `ENABLE_AZMON_IDENTITY` | Grants and verifies the connection role on the selected Log Analytics workspace for the deployment SP or the Fabric workspace identity. Provisions the latter if missing. Does not create credentials. |
-| `ENABLE_AZMON_CONNECTION` | Supply `AZMON_CONNECTION_ID` to pin a connection or `AZMON_CONNECTION_NAME` to find or create one. Both modes [ensure connection Owner](#create-the-azure-monitor-connection) for the deployment app and Fabric admin. SP mode also grants the Key Vault reader Owner and needs vault and secret names for creation. |
+| `ENABLE_AZMON_CONNECTION` | Automatically find and reuse a matching connection. Set `AZMON_CONNECTION_ID` to pin one or `AZMON_CONNECTION_NAME` to allow creation if missing. Both modes [ensure connection Owner](#create-the-azure-monitor-connection) for the deployment app and Fabric admin. SP mode also grants the Key Vault reader Owner and needs vault and secret names for creation. |
 | `ENABLE_AZMON_CATALOG` | Mirrors **all current and future tables** at the root scope and registers materialized tables in the [existing Eventhouse](#use-the-existing-eventhouse) on each run. Set `AZMON_CATALOG_NAME` and, for SP mode only, `FABRIC_SP_PROFILE`. Without the connection stage, also supply `AZMON_CONNECTION_ID` and `LOG_ANALYTICS_WORKSPACE_ID` (customer GUID). |
 | `ENABLE_MONITORING` | Installs monitoring KQL and reconciles **stopped** rules. Requires Node.js 24+ and approved `AIOPS_EMAIL` and `AIOPS_TEAMS` recipients. Delivery canary and enabling notifications remain separate approvals. |
 | `ENABLE_SRE_AGENT` | Provisions and verifies the Azure SRE Agent in the monitoring group. Interactive setup retrieves the plan digest and region for [your approval](#sre-agent-approval-and-identity). The SRE portal gates remain separate. |
@@ -548,8 +549,8 @@ All Azure Monitor stages require `AZURE_DEPLOYMENT_APP_ID`,
 `LOG_ANALYTICS_RESOURCE_GROUP` and `LOG_ANALYTICS_WORKSPACE`. The connection
 stage checks any supplied `LOG_ANALYTICS_WORKSPACE_ID` against the source and
 passes both verified IDs to the catalog in the same run. They are saved in
-`$OUTPUT_DIR/azmon-connection.local.json`. To reuse the connection on a later
-run, set `AZMON_CONNECTION_ID` to its `connectionId` before retrying.
+`$OUTPUT_DIR/azmon-connection.local.json`. A later run discovers the connection
+again unless you pin its `connectionId` with `AZMON_CONNECTION_ID`.
 
 #### SRE Agent approval and identity
 
@@ -918,12 +919,18 @@ The main script handles role upgrades before this stage.
 
 #### Create the Azure Monitor connection
 
-The [connection helper](../scripts/create-azmon-connection.py) uses the mode
-selected above. It reuses only a visible Azure Monitor connection matching
-the source and credential type. A connection may be invisible until the caller
-has a role on it. Set `AZMON_CONNECTION_ID` to pin a reviewed connection and
-avoid duplicates. Multiple matches or a different name from
-`AZMON_CONNECTION_NAME` require an explicit ID before sharing.
+The permission check searches all connections visible to the selected identity
+for the Log Analytics workspace and credential type. Setup pins a unique
+verified match for the rest of the run. The [connection helper](../scripts/create-azmon-connection.py)
+rechecks it by ID and never creates a replacement if that check fails.
+Multiple candidates, a conflicting name or unverified access stop setup
+before creation. A name alone never authorizes reuse or sharing.
+
+If the permission check finds no match, or the Log Analytics workspace is
+new, the helper searches again before creating anything. `setup.sh` requires
+`AZMON_CONNECTION_NAME` to allow creation. A connection can be invisible
+until the caller has a role on it. If you know it exists, grant the caller
+access and set `AZMON_CONNECTION_ID` to its reviewed ID before retrying.
 Before creating a connection, the helper checks
 [supported connection types](https://learn.microsoft.com/en-us/rest/api/fabric/core/connections/list-supported-connection-types)
 and stops if the selected credential or parameters are unavailable or ambiguous.
@@ -944,9 +951,13 @@ roles. An Owner can manage credentials, share and delete the connection.
 already in place. To add missing Owners or upgrade **User** or
 **UserWithReshare**, the signed-in user (Workspace Identity mode) or
 `FABRIC_SP_PROFILE` (SP mode) must be a connection **Owner**. If blocked,
-ask an existing Owner to grant that access. Setup reads back changes and stops
-if ownership is not confirmed. For `PendingOwner`, the affected principal
-must update the connection credentials. Retry with the same `AZMON_CONNECTION_ID`.
+ask an existing Owner to grant that access. Setup checks the saved roles for
+the expected principal IDs and types. If a grant is not yet visible, it
+rechecks up to three times at five-second intervals without repeating writes.
+Unconfirmed ownership stops setup. For `PendingOwner`, the affected principal
+must update the connection credentials. If setup stopped after creation,
+retry with the connection ID printed in the error. Setup retains verified
+Owners and grants only missing or lower roles.
 Catalog-only runs with `ENABLE_AZMON_CONNECTION=false` do not change ownership.
 
 **Service Principal only:** for creation, set `AZURE_KEY_VAULT_NAME` and

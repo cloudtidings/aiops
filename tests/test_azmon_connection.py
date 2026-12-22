@@ -259,7 +259,7 @@ class ConnectionTests(unittest.TestCase):
     def test_retry_discovers_partially_shared_connection_and_only_adds_missing_owner(self):
         deployment = assignment(SP, "ServicePrincipal")
         requests, commands, failure, output = self.run_script(
-            setup=True, mode="WorkspaceIdentity", discover=True, roles=[deployment], as_json=True)
+            setup=True, mode="WorkspaceIdentity", discover=True, roles=[deployment], as_json=True, partial_grant=True)
         self.assertIsNone(failure)
         self.assertEqual(json.loads(output), {"connectionId": CONNECTION, "sourceWorkspaceId": WORKSPACE})
         self.assertEqual([(method, path) for method, path in requests if method != "GET"], [("POST", ROLES)])
@@ -267,9 +267,10 @@ class ConnectionTests(unittest.TestCase):
         self.assertFalse(any("keyvault" in args for args, _ in commands))
 
     def test_same_name_with_wrong_credential_or_pending_access_never_creates_a_duplicate(self):
-        for options in ({"credential": "OAuth2"}, {"caller_role": "PendingOwner"}):
-            with self.subTest(options=options):
-                requests, commands, failure, output = self.run_script(discover=True, as_json=True, **options)
+        for credential, role in (("OAuth2", "Owner"), ("ServicePrincipal", "PendingOwner")):
+            with self.subTest(credential=credential, role=role):
+                requests, commands, failure, output = self.run_script(
+                    discover=True, as_json=True, credential=credential, caller_role=role)
                 self.assertIsNotNone(failure)
                 self.assertIn(("GET", f"connections/{CONNECTION}"), requests)
                 self.assertTrue(all(method == "GET" for method, _ in requests))
@@ -286,8 +287,9 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(requests.count(("GET", ROLES)), 3)
         self.sleep.assert_called_once()
 
-    def test_setup_rejects_wrong_or_pending_admin_before_any_grants(self):
-        for role, error in ((assignment(ADMIN, "Group"), "FABRIC_ADMIN_PRINCIPAL_ID"),
+    def test_setup_rejects_wrong_or_pending_owner_before_any_grants(self):
+        for role, error in ((assignment(SP, "User"), "expected ServicePrincipal"),
+                            (assignment(ADMIN, "Group"), "FABRIC_ADMIN_PRINCIPAL_ID"),
                             (assignment(ADMIN, role="PendingOwner"), "ownership is pending")):
             with self.subTest(role=role):
                 requests, _, failure, output = self.run_script(

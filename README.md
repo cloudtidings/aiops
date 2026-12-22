@@ -138,9 +138,10 @@ After those checks, each deployment creates or reuses the Fabric workspace and
 verifies Contributor access for
 `AZURE_DEPLOYMENT_APP_ID` and Admin access for `FABRIC_ADMIN_PRINCIPAL_ID`
 (an Entra user or group object ID). When `ENABLE_AZMON_CONNECTION=true`,
-setup also verifies or grants both principals **Owner** on the
-[Azure Monitor connection](docs/deployment.md#create-the-azure-monitor-connection),
-whether new or reused. For a new workspace with `--apply`, use
+setup looks for a matching [Azure Monitor connection](docs/deployment.md#create-the-azure-monitor-connection)
+before creating one and verifies or grants both principals **Owner**.
+Leave `AZMON_CONNECTION_NAME` unset to reuse only, or supply a name to allow
+creation if no match is visible. For a new workspace with `--apply`, use
 the [baseline-only settings](docs/deployment.md#main-deployment-script):
 the unattended defaults include AKS, demo execution, and integrations that require
 existing Fabric tables and permissions. Setup creates or reuses a separate

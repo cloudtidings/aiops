@@ -210,7 +210,8 @@ elif kind in ("python", "python3.15", "python3"):
             print("LOG_ANALYTICS_WORKSPACE_EXISTS=" + os.environ.get("FAKE_LAW_EXISTS", "true"))
         if os.environ.get("ENABLE_AZMON_CONNECTION") == "true":
             lookup = "deferred" if os.environ.get("FAKE_LAW_EXISTS") == "false" else "none"
-            print("AZMON_CONNECTION_LOOKUP=" + os.environ.get("FAKE_AZMON_LOOKUP", os.environ.get("AZMON_CONNECTION_ID") or lookup))
+            lookup = os.environ.get("FAKE_AZMON_LOOKUP", os.environ.get("AZMON_CONNECTION_ID") or lookup)
+            print("AZMON_CONNECTION_LOOKUP=" + lookup)
         if os.environ.get("PLATFORM_DCR_NAME"):
             print("PLATFORM_DCR_EXISTS=" + os.environ.get("FAKE_DCR_EXISTS", "true"))
     elif args and args[0].endswith("provision-sre-agent.py"):
@@ -923,6 +924,10 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any("scripts/create-azmon-connection.py" in cmd for cmd in commands))
         self.assertFalse(any("scripts/setup-key-vault.py" in cmd for cmd in commands))
+        result, commands = self.run_setup(**options)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("AZMON_CONNECTION_NAME", result.stderr)
+        self.assert_read_only_preflight(commands)
         result, commands = self.run_setup(FAKE_AZMON_LOOKUP="", AZMON_CONNECTION_NAME="mirror",
                                           AZURE_KEY_VAULT_NAME="vault", AZURE_KEY_VAULT_SECRET_NAME="secret", **options)
         self.assertNotEqual(result.returncode, 0)
