@@ -3,7 +3,7 @@
 // the actual definitions in fabric/aiops-monitoring.kql and fabric/sre-agent.kql, so a column that a function
 // really returns (or does not) is reported from the source of truth. Only the three Azure Monitor external
 // tables are declared here, with the few columns the monitoring functions read without column_ifexists.
-// Usage: dotnet run --project tests/kql_check -- <repo root>. Prints one JSON document on stdout.
+// Usage: dotnet run --project tests/kql_check -- <repo root> [external table names to omit...].
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -44,7 +44,8 @@ internal static class Program
             }
         }
         foreach (var (name, columns) in ExternalTables)
-            tables.Add(new ExternalTableSymbol(name, "(" + columns + ")"));
+            if (!args.Skip(1).Contains(name))
+                tables.Add(new ExternalTableSymbol(name, "(" + columns + ")"));
 
         var members = new List<Symbol>(tables);
         foreach (var f in functions)

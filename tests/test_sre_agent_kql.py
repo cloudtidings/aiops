@@ -114,8 +114,8 @@ class AnalyzerTests(unittest.TestCase):
         cls.result = json.loads(run.stdout)['functions']
 
     @classmethod
-    def analyze(cls, root):
-        return subprocess.run([cls.dotnet, 'run', '--project', str(PROJECT), '-c', 'Release', '--no-build', '--', str(root)],
+    def analyze(cls, root, *omit):
+        return subprocess.run([cls.dotnet, 'run', '--project', str(PROJECT), '-c', 'Release', '--no-build', '--', str(root), *omit],
                               capture_output=True, text=True, timeout=300, env=cls.env)
 
     def analyze_copy(self, transform=lambda name, text: text):
@@ -146,12 +146,16 @@ class AnalyzerTests(unittest.TestCase):
                                           'SreAgentSlowestRequests'),
             'the monitoring contract drops Finite': (lambda name, text: re.sub(r'\bFinite\b', 'Demo', text) if name == 'aiops-monitoring.kql' else text,
                                                      'SreAgent'),
+            'required OTel logs are missing': (lambda name, text: text.replace('OTELLogs', 'MissingLogs') if name == 'schema.kql' else text,
+                                              'AiopsLogs'),
+            'registered mirror lacks a column': (lambda name, text: text.replace('tostring(Message)', 'tostring(MissingMessage)') if name == 'aiops-monitoring.kql' else text,
+                                                'AiopsLogs'),
         }
         for label, (transform, expected) in cases.items():
             run = self.analyze_copy(transform)
             self.assertEqual(run.returncode, 2, label)
             self.assertIn(expected, run.stderr, label)
-            self.assertIn('sre-agent.kql', run.stderr, label)
+            self.assertIn('aiops-monitoring.kql' if expected == 'AiopsLogs' else 'sre-agent.kql', run.stderr, label)
             self.assertTrue(json.loads(run.stdout)['functions'], label)
 
     def test_a_definition_that_cannot_be_parsed_stops_the_analyzer(self):
@@ -162,6 +166,15 @@ class AnalyzerTests(unittest.TestCase):
         for name in ('AiopsLogs', 'AiopsRequests', 'AiopsRequestSources', *functions(SRE)):
             self.assertIn(name, self.result)
             self.assertEqual(self.result[name]['errors'], [], name)
+
+    def test_app_monitoring_and_agent_schemas_are_stable_as_mirrors_appear(self):
+        for missing in (('AppRequests', 'AppTraces', 'ContainerLogV2'), ('AppRequests',), ('AppTraces', 'ContainerLogV2')):
+            with self.subTest(missing=missing):
+                run = self.analyze(ROOT, *missing)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                result = json.loads(run.stdout)
+                self.assertTrue(set(missing).isdisjoint(result['tables']))
+                self.assertEqual(result['functions'], self.result)
 
     def test_the_contract_the_setup_script_requires_matches_what_monitoring_really_returns(self):
         for name, expected in s.CONTRACT_FUNCTIONS.items():

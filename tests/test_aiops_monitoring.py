@@ -47,17 +47,18 @@ class MonitoringTests(unittest.TestCase):
     def test_preflight_accepts_empty_sources_but_not_partial_reads(self):
         client = Mock()
         client.kusto_token_provider.return_value = 'test-token'
+        mirrors = ('AppRequests', 'AppTraces', 'ContainerLogV2')
         frames = [{'FrameType': 'DataSetHeader'},
                   {'TableKind': 'PrimaryResult', 'Columns': [{'ColumnName': 'Count', 'ColumnType': 'long'}],
                    'Rows': [[0]]},
                   {'FrameType': 'DataSetCompletion', 'HasErrors': False}]
         client.opener.open.side_effect = lambda *_args, **_kwargs: io.StringIO(json.dumps(frames))
         with patch.object(m.bootstrap, 'FabricClient', return_value=client), \
+                patch.object(m.bootstrap, 'kusto_rows', return_value=[{'TableName': name} for name in mirrors]), \
                 patch.object(m, 'resolve', return_value=(TARGET, 'https://example.kusto.fabric.microsoft.com')):
             m.main(['--preflight', 'monitoring'])
             queries = [json.loads(call.args[0].data) for call in client.opener.open.call_args_list]
-            self.assertEqual(len(queries), 3)
-            for name in ('AppRequests', 'AppTraces', 'ContainerLogV2'):
+            for name in mirrors:
                 query = next(q for q in queries if f"external_table('{name}')" in q['csl'])
                 self.assertTrue(query['properties']['Options']['request_readonly'])
                 self.assertIn('take 1 | count', query['csl'])
@@ -66,6 +67,31 @@ class MonitoringTests(unittest.TestCase):
                 m.main(['--preflight', 'monitoring'])
         client.execute_schema_commands.assert_not_called()
         client.mutate.assert_not_called()
+
+    def test_monitoring_preflight_probes_otel_and_only_registered_mirrors(self):
+        client = Mock()
+        frames = [{'FrameType': 'DataSetHeader'},
+                  {'TableKind': 'PrimaryResult', 'Columns': [{'ColumnName': 'Count', 'ColumnType': 'long'}],
+                   'Rows': [[1]]},
+                  {'FrameType': 'DataSetCompletion', 'HasErrors': False}]
+        for registered in ([], [{'TableName': 'AppTraces'}]):
+            with self.subTest(registered=registered), patch.object(m.bootstrap, 'kusto_rows', return_value=registered) as show, \
+                    patch.object(m, 'query_frames', return_value=frames) as read, contextlib.redirect_stdout(io.StringIO()) as out:
+                m.preflight(client, 'uri', 'db', ['monitoring'])
+                self.assertTrue(show.call_args.kwargs['mgmt'])
+                self.assertIn('.show external tables', show.call_args.args[3])
+                queries = [call.args[3] for call in read.call_args_list]
+                self.assertEqual({q.split()[0] for q in queries}, {'OTELLogs', 'OTELTraces', 'OTELMetrics'} |
+                                 {f"external_table('{row['TableName']}')" for row in registered})
+                self.assertIn('AppRequests', out.getvalue())
+        with patch.object(m.bootstrap, 'kusto_rows', side_effect=m.Error('Access denied')), \
+                self.assertRaisesRegex(m.Error, 'Access denied'):
+            m.preflight(client, 'uri', 'db', ['monitoring'])
+        with patch.object(m.bootstrap, 'kusto_rows', return_value=[]), \
+                patch.object(m, 'query_frames', side_effect=m.Error('Access denied')), \
+                self.assertRaisesRegex(m.Error, 'OTELLogs'):
+            m.preflight(client, 'uri', 'db', ['monitoring'])
+        client.execute_schema_commands.assert_not_called()
 
     def test_preflight_rejects_a_different_workspace_before_querying_it(self):
         client = Mock()
