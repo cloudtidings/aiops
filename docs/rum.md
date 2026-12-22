@@ -154,15 +154,29 @@ through the `text_encoding` extension, and writes it to `RUMBridgeLogs` with the
 same identity as the baseline collector. No key is created, stored or rotated.
 It reuses the `otel-collector` service account, so the existing federated
 credential and Eventhouse ingestor grant apply. Grant that identity only
-**Azure Event Hubs Data Receiver** on the hub:
+**Azure Event Hubs Data Receiver** on the hub. Read the names from the
+[RUM deployment](#provision-the-azure-resources) so that `--reuse-values`
+doesn't retain an old hub or consumer group. If you used a different deployment
+name, replace `aiops-rum` below.
 
 ```bash
+rum_output() {
+  az deployment group show --resource-group "$RESOURCE_GROUP" --name aiops-rum \
+    --query "properties.outputs.$1.value" -o tsv
+}
+hub_namespace="$(rum_output eventHubNamespaceName)"
+hub_name="$(rum_output eventHubName)"
+consumer_group="$(rum_output consumerGroupName)"
+BROWSER_RUM_HUB_ID="$(az eventhubs eventhub show --resource-group "$RESOURCE_GROUP" \
+  --namespace-name "$hub_namespace" --name "$hub_name" --query id -o tsv)"
 az role assignment create --assignee-object-id "$COLLECTOR_PRINCIPAL_ID" \
   --assignee-principal-type ServicePrincipal \
   --role "Azure Event Hubs Data Receiver" --scope "$BROWSER_RUM_HUB_ID"
 helm upgrade otel-demo k8s/otel-demo -n otel-demo --reuse-values \
   --set rum.bridge.enabled=true \
-  --set rum.bridge.eventHubNamespace=<namespace>.servicebus.windows.net \
+  --set-string "rum.bridge.eventHubNamespace=$hub_namespace.servicebus.windows.net" \
+  --set-string "rum.bridge.eventHubName=$hub_name" \
+  --set-string "rum.bridge.consumerGroup=$consumer_group" \
   --wait --timeout 10m
 ```
 
@@ -297,7 +311,7 @@ Use the same parameter values for the what-if and deployment.
 Review the changes and charges before deploying:
 
 ```bash
-az deployment group create --name browser-rum \
+az deployment group create --name aiops-rum \
   --resource-group "$RESOURCE_GROUP" --template-file infra/optional/rum.bicep \
   --parameters logAnalyticsWorkspaceId="$LOG_WORKSPACE_ID" \
   --query properties.outputs -o json
@@ -332,10 +346,12 @@ export schema before creating derived dimensions.
 
 Skip this section when using the [workload-identity bridge](#event-hubs-bridge-with-workload-identity-no-sas).
 In the KQL database, choose **Get data** > **Event Hubs** and create a cloud
-connection to the namespace and event hub from the deployment outputs. Use the
-`rum-fabric-connection` event-hub policy and its key from the Azure portal;
-enter it only in the Fabric connection dialog. Select the `fabric-rum` consumer
-group, the existing `RUMEnvelopes` table, JSON format, and the existing
+connection to `eventHubNamespaceName` and `eventHubName` from the deployment
+outputs (default hub: `eh-browser-telemetry`). Use the event-hub policy named
+by `fabricPolicyName` (`browser-telemetry-fabric-connection`) and its key from
+the Azure portal; enter the key only in the Fabric connection dialog. Select
+`consumerGroupName` (default: `eh-fabric-browser-telemetry`), the existing
+`RUMEnvelopes` table, JSON format, and the existing
 `RUMAzureMonitorMapping` mapping. If preview data is not yet available, first
 enable a browser client and allow time for diagnostic export.
 

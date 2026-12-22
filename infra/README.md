@@ -25,8 +25,8 @@ Compiling templates creates no resources.
 | `fabricCapacityAdministrators` | `[]` | Required when creating a capacity. Supply administrator user identities accepted by Fabric, such as UPNs. |
 | `deployManagedGrafana` | `false` | Create billable Managed Grafana Standard X1 with a system-assigned managed identity. |
 | `deployCollector` | `false` | Create a Container Apps environment, collector, manual synthetic job and platform log route. |
-| `platformDcrName` | `''` | Use a named platform DCR in the Log Analytics workspace group instead of a diagnostic setting. |
-| `reusePlatformDcr` | `false` | Skip rule deployment for a verified existing DCR. Creation never overwrites an existing rule. |
+| `platformDcrName` | `''` | Reuse the named DCR in the Log Analytics workspace group or create it if missing. Leave empty for diagnostic settings. |
+| `reusePlatformDcr` | `false` | Set to `true` only after verifying the rule exists, to skip the create-only deployment. Neither mode overwrites the rule. |
 | `kustoClusterUri` | `''` | Fabric database query URI, required when enabling the collector. |
 | `kustoDatabase` | `''` | Required for the collector. Setup and `main.bicepparam` supply it from `KUSTO_DATABASE`. |
 | `grafanaAdminPrincipalId` | `''` | Entra **object ID**, not application client ID. Supply this when enabling Grafana. |

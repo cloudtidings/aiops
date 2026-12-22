@@ -52,5 +52,5 @@ rum:
     enabled: false
     image: otel/opentelemetry-collector-contrib:0.166.0
     eventHubNamespace: ""
-    eventHubName: browser-rum
-    consumerGroup: fabric-rum
+    eventHubName: eh-browser-telemetry
+    consumerGroup: eh-fabric-browser-telemetry

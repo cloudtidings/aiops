@@ -1091,8 +1091,10 @@ When deploying Bicep directly, set `logAnalyticsWorkspaceName` and
 `reuseLogAnalyticsWorkspace = true` for an existing workspace to skip the
 workspace deployment. Without these parameters, Bicep uses the generated
 platform workspace in the deployment group. For the [optional platform DCR](#log-analytics-for-platform-diagnostics),
-set `platformDcrName`. Set `reusePlatformDcr = true` to skip the rule deployment
-when you've verified the existing rule.
+set only `platformDcrName`. Bicep reuses the rule without modifying it or creates
+it in the workspace's resource group and region if missing. Set
+`reusePlatformDcr = true` only to skip the create-only deployment after you've
+verified that the rule exists.
 
 Each parameter may appear only once in the file. Keep the `deployFabricCapacity`
 and `deployManagedGrafana` flags at their previously selected values.

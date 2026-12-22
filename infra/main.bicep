@@ -36,8 +36,8 @@ param reuseLogAnalyticsWorkspace bool = false
 @description('Platform telemetry DCR in the Log Analytics resource group. Leave empty to use diagnostic settings.')
 param platformDcrName string = ''
 
-@description('Skip rule deployment when the selected platform DCR already exists.')
-param reusePlatformDcr bool = true
+@description('By default, create the named DCR only if missing. Set true to skip deployment after verifying it exists.')
+param reusePlatformDcr bool = false
 
 @description('Keep true for the original single-resource-group deployment. The main setup script deploys the job separately in its demo resource group.')
 param deployDemoJob bool = true
