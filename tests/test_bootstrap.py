@@ -21,6 +21,7 @@ WORKSPACE = "00000000-0000-0000-0000-000000000002"
 APP = "00000000-0000-0000-0000-000000000003"
 SERVICE_PRINCIPAL = "00000000-0000-0000-0000-00000000000a"
 ADMIN = "00000000-0000-0000-0000-00000000000b"
+GRAFANA = "00000000-0000-0000-0000-00000000000c"
 
 
 class Response:
@@ -77,7 +78,9 @@ class ExistingClient:
             "/workspaces": [{"id": "workspace", "displayName": "demo"}],
             "/workspaces/workspace/eventhouses": [{"id": "eventhouse", "displayName": "observability"}],
             "/workspaces/workspace/kqlDatabases": [{"id": "database", "displayName": "Observability"}],
-            "/workspaces/workspace/roleAssignments": [{"principal": {"id": "grafana"}, "role": self.role}],
+            "/workspaces/workspace/roleAssignments": [
+                {"principal": {"id": GRAFANA.upper(), "type": "ServicePrincipal"}, "role": self.role}
+            ],
         }[path]
 
     def mutate(self, method, path, body, result=False):
@@ -91,7 +94,7 @@ class ExistingClient:
 def arguments(**overrides):
     values = dict(workspace_id=None, workspace_name="demo", capacity_id="capacity",
                   eventhouse_name="observability", database_name="Observability",
-                  update_schema=False, grafana_principal_id="grafana")
+                  update_schema=False, grafana_principal_id=GRAFANA)
     values.update(overrides)
     return argparse.Namespace(**values)
 
@@ -578,11 +581,29 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual([(req.method, req.full_url) for req in opener.requests],
                              [("GET", f"{bootstrap.API_ROOT}/workspaces/{WORKSPACE}")])
 
-    def test_broader_existing_grafana_grant_requires_review(self):
-        client = ExistingClient(role="Contributor")
-        with self.assertRaisesRegex(bootstrap.FabricError, "broader workspace role"):
-            bootstrap.bootstrap(client, arguments(), ".create-merge table Example (Value:string)")
+    def test_existing_grafana_grants_are_retained_and_only_broader_roles_warn_on_stderr(self):
+        argv = ["bootstrap-fabric.py", "--capacity-id", CAPACITY, "--workspace-name", "demo",
+                "--eventhouse-name", "observability", "--grafana-principal-id", GRAFANA, "--update-schema"]
+        for role in ("Viewer", "Contributor", "Member", "Admin"):
+            client = ExistingClient(capacity_id=CAPACITY, role=role)
+            with self.subTest(role=role), patch("sys.argv", argv), patch("sys.stdout", io.StringIO()) as output, \
+                    patch("sys.stderr", io.StringIO()) as messages, patch.object(bootstrap, "FabricClient", return_value=client):
+                self.assertEqual(bootstrap.main(), 0, messages.getvalue())
+                self.assertTrue(json.loads(output.getvalue())["existingDatabaseSchemaUpdated"])
+                self.assertEqual(client.mutations, [])
+                if role == "Viewer":
+                    self.assertEqual(messages.getvalue(), "")
+                else:
+                    self.assertIn("Warning: Grafana", messages.getvalue())
+                    self.assertIn(role, messages.getvalue())
+                    self.assertIn("Viewer", messages.getvalue())
+
+    def test_unknown_grafana_role_stops_before_schema_update(self):
+        client = ExistingClient(role="Unknown")
+        with self.assertRaisesRegex(bootstrap.FabricError, "Unknown Grafana workspace role"):
+            bootstrap.bootstrap(client, arguments(update_schema=True), ".create-merge table Example (Value:string)")
         self.assertEqual(client.mutations, [])
+        self.assertEqual(client.management_commands, [])
 
     def test_duplicate_names_fail_closed(self):
         with self.assertRaisesRegex(bootstrap.FabricError, "More than one"):

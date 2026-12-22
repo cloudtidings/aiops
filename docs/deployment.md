@@ -804,11 +804,17 @@ up to 30 seconds and stops rather than creating a replacement if the default
 database is not visible. It applies [`fabric/schema.kql`](../fabric/schema.kql)
 when creating the Eventhouse or a separate database. That
 definition creates the three raw tables, retention and streaming-ingestion
-policies, materialized views and serving functions. Grafana receives **Viewer on
-the dedicated workspace**. Do not use a shared workspace for this default grant.
+policies, materialized views and serving functions.
+
+With `--grafana-principal-id`, bootstrap grants **Viewer** on the dedicated
+Fabric workspace only if the Grafana managed identity has no role. It keeps
+an existing Viewer grant. For **Contributor**, **Member** or **Admin**, it
+warns and continues without changing the role. Review these grants under
+**Manage access** in Fabric: dashboards only need Viewer. Unknown roles or
+ambiguous assignments still stop bootstrap. Do not use a shared workspace.
 
 Rerunning reuses matching resources. The script refuses to move an existing
-workspace to another capacity or change a broader existing Grafana role. To apply
+workspace to another capacity. To apply
 a revised schema to an existing demo database, review the schema and pass
 `--update-schema`. To target a specific existing dedicated workspace, use
 `--workspace-id <UUID>`.

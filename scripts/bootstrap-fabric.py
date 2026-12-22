@@ -432,7 +432,7 @@ def split_schema_commands(schema):
     return commands
 
 
-def workspace_assignments(client, path, principals):
+def workspace_assignments(client, path, principals, *, managed_identity_label=None):
     try:
         roles = client.list_all(path)
     except FabricForbidden as exc:
@@ -447,15 +447,18 @@ def workspace_assignments(client, path, principals):
         if principal_id not in principals:
             continue
         expected = principals[principal_id]
-        target = ("the service principal for AZURE_DEPLOYMENT_APP_ID" if expected == "ServicePrincipal"
-                  else "FABRIC_ADMIN_PRINCIPAL_ID")
+        if expected == "ServicePrincipal":
+            target = managed_identity_label or "the service principal for AZURE_DEPLOYMENT_APP_ID"
+        else:
+            target = "FABRIC_ADMIN_PRINCIPAL_ID"
         if principal_id in assignments:
             raise FabricError(f"Multiple workspace role assignments for {target}. "
                               "Review this principal in the Fabric workspace's Manage access list before retrying.")
         actual = principal.get("type")
         if actual != expected:
             if expected == "ServicePrincipal":
-                hint = "Check the deployment application's client ID and tenant."
+                hint = ("Check the managed identity's object ID and tenant." if managed_identity_label
+                        else "Check the deployment application's client ID and tenant.")
             elif actual in ("User", "Group"):
                 hint = f"If this is the intended administrator, set FABRIC_ADMIN_PRINCIPAL_TYPE={actual}."
             else:
@@ -503,6 +506,26 @@ def ensure_workspace_roles(client, workspace_id, deployment_id, admin_id, admin_
             if verified.get(principal_id, {}).get("role") != role:
                 raise FabricError(f"Fabric did not confirm workspace {role} for the {principals[principal_id]}. "
                                   "Review workspace access and retry.")
+
+
+def ensure_grafana_viewer(client, workspace_id, principal_id):
+    path = f"/workspaces/{workspace_id}/roleAssignments"
+    principal_id = principal_id.lower()
+    assignments = workspace_assignments(client, path, {principal_id: "ServicePrincipal"},
+                                        managed_identity_label="the Grafana managed identity")
+    if principal_id not in assignments:
+        client.mutate("POST", path, {
+            "principal": {"id": principal_id, "type": "ServicePrincipal"},
+            "role": "Viewer",
+        })
+        return
+
+    role = assignments[principal_id].get("role")
+    if role in ("Contributor", "Member", "Admin"):
+        print(f"Warning: Grafana identity already has the {role} workspace role. Leaving it unchanged. "
+              "Viewer is sufficient for dashboards; review Manage access in Fabric.", file=sys.stderr)
+    elif role != "Viewer":
+        raise FabricError("Unknown Grafana workspace role. Review workspace access in Fabric before retrying.")
 
 
 def deployment_principal(azure, app_id, admin_id):
@@ -643,15 +666,7 @@ def bootstrap(client, args, schema):
             apply_schema = True
 
     if args.grafana_principal_id:
-        roles = client.list_all(base + "/roleAssignments")
-        existing_roles = [role for role in roles if role.get("principal", {}).get("id", "").lower() == args.grafana_principal_id.lower()]
-        if existing_roles and any(role["role"] != "Viewer" for role in existing_roles):
-            raise FabricError("Grafana identity already has a broader workspace role. Review it manually; this script does not change existing grants.")
-        if not existing_roles:
-            client.mutate("POST", base + "/roleAssignments", {
-                "principal": {"id": args.grafana_principal_id, "type": "ServicePrincipal"},
-                "role": "Viewer",
-            })
+        ensure_grafana_viewer(client, workspace_id, args.grafana_principal_id)
 
     # Refresh endpoints after provisioning. No secrets are persisted or printed.
     _, _, database = client.request("GET", base + "/kqlDatabases/" + database["id"])
@@ -700,7 +715,8 @@ def parse_args():
     parser.add_argument("--database-name", help="Defaults to the Eventhouse name. Specify a different name for a separate KQL database.")
     parser.add_argument("--schema-file", type=Path, default=REPO_ROOT / "fabric/schema.kql")
     parser.add_argument("--update-schema", action="store_true", help="Apply the versioned schema definition to an existing database. Review schema and retention commands first.")
-    parser.add_argument("--grafana-principal-id", type=uuid_argument, help="Optional Grafana managed identity OBJECT ID. Grants Viewer on the dedicated workspace.")
+    parser.add_argument("--grafana-principal-id", type=uuid_argument,
+                        help="Grafana managed identity object ID. Grants Viewer if missing; warns and keeps broader workspace roles.")
     args = parser.parse_args()
     if args.database_name is None:
         args.database_name = args.eventhouse_name

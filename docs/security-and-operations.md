@@ -3,8 +3,10 @@
 ## Identity and network boundaries
 
 The cloud collector uses its user-assigned managed identity and a database
-Ingestor grant. Managed Grafana uses a different system-assigned identity with
-Viewer access to the dedicated Fabric workspace. A Grafana administrator role
+Ingestor grant. Managed Grafana uses a different system-assigned identity that
+only needs Viewer access to the dedicated Fabric workspace. If bootstrap warns
+about a broader existing role, review it: bootstrap does not reduce access.
+A Grafana administrator role
 controls dashboard administration; it does not replace Fabric permissions.
 No application secret, service-principal password, or Grafana API key is needed
 for the primary cloud path.
