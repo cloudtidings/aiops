@@ -208,6 +208,9 @@ elif kind in ("python", "python3.15", "python3"):
             sys.exit("BLOCKED: missing roleAssignments/write")
         if os.environ.get("LOG_ANALYTICS_WORKSPACE"):
             print("LOG_ANALYTICS_WORKSPACE_EXISTS=" + os.environ.get("FAKE_LAW_EXISTS", "true"))
+        if os.environ.get("ENABLE_AZMON_CONNECTION") == "true":
+            lookup = "deferred" if os.environ.get("FAKE_LAW_EXISTS") == "false" else "none"
+            print("AZMON_CONNECTION_LOOKUP=" + os.environ.get("FAKE_AZMON_LOOKUP", os.environ.get("AZMON_CONNECTION_ID") or lookup))
         if os.environ.get("PLATFORM_DCR_NAME"):
             print("PLATFORM_DCR_EXISTS=" + os.environ.get("FAKE_DCR_EXISTS", "true"))
     elif args and args[0].endswith("provision-sre-agent.py"):
@@ -259,6 +262,8 @@ elif kind in ("python", "python3.15", "python3"):
             keys += ["FABRIC_SP_PROFILE", "KEY_VAULT_READER_PROFILE"]
         for key in keys:
             assert os.environ[key], key
+        if os.environ.get("FAKE_AZMON_LOOKUP"):
+            assert os.environ["AZMON_CONNECTION_ID"] == os.environ["FAKE_AZMON_LOOKUP"]
         print(json.dumps({"connectionId": "00000000-0000-0000-0000-000000000006",
                           "sourceWorkspaceId": "00000000-0000-0000-0000-000000000007"}))
     elif args and args[0].endswith("create-azmon-mirrored-catalog.py"):
@@ -909,6 +914,20 @@ class SetupTests(unittest.TestCase):
         self.assertIn("contains deletion", result.stderr)
         self.assertFalse(any(cmd[:4] == ["az", "deployment", "group", "create"]
                              and "infra/optional/aks-demo.bicep" in cmd for cmd in commands))
+
+    def test_preflight_connection_is_pinned_without_creation_name_or_secret_settings(self):
+        options = dict(ENABLE_AZMON_CONNECTION="true", LOG_ANALYTICS_RESOURCE_GROUP="logs",
+                       LOG_ANALYTICS_WORKSPACE="source", AZMON_AUTH_MODE="ServicePrincipal",
+                       FABRIC_SP_PROFILE="sp", KEY_VAULT_READER_PROFILE="reader")
+        result, commands = self.run_setup(FAKE_AZMON_LOOKUP="00000000-0000-0000-0000-000000000006", **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any("scripts/create-azmon-connection.py" in cmd for cmd in commands))
+        self.assertFalse(any("scripts/setup-key-vault.py" in cmd for cmd in commands))
+        result, commands = self.run_setup(FAKE_AZMON_LOOKUP="", AZMON_CONNECTION_NAME="mirror",
+                                          AZURE_KEY_VAULT_NAME="vault", AZURE_KEY_VAULT_SECRET_NAME="secret", **options)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("connection lookup", result.stderr)
+        self.assert_read_only_preflight(commands)
 
     def test_new_connection_supplies_both_ids_to_root_catalog(self):
         result, commands = self.run_setup(

@@ -198,6 +198,7 @@ class PermissionTests(unittest.TestCase):
         code, text = self.run_check(**options)
         self.assertEqual(code, 0, text)
         self.assertIn("LOG_ANALYTICS_WORKSPACE_EXISTS=false", text)
+        self.assertIn("AZMON_CONNECTION_LOOKUP=deferred", text)
         self.assertIn(SOURCE, text)
         self.assertNotIn("/connections", [call.args[0] for call in self.client.list_all.call_args_list])
         for pin in ({"LOG_ANALYTICS_WORKSPACE_ID": WORKSPACE}, {"AZMON_CONNECTION_ID": CONNECTION}):
@@ -522,6 +523,7 @@ class PermissionTests(unittest.TestCase):
                        LOG_ANALYTICS_WORKSPACE="source", FABRIC_SP_PROFILE="sp", KEY_VAULT_READER_PROFILE="reader")
         code, text = self.run_check(**options)
         self.assertEqual(code, 0, text)
+        self.assertIn("AZMON_CONNECTION_LOOKUP=none", text)
         self.assertIn("No secret value", text)
         self.assertEqual({profile for _, profile in self.cli_calls}, {None, "reader", "sp"})
         options["KEY_VAULT_READER_PROFILE"] = "sp"
@@ -648,6 +650,26 @@ class PermissionTests(unittest.TestCase):
                                     LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
         self.assertEqual(code, 1, text)
         self.assertIn("AZMON_CONNECTION_ID", text)
+        self.assertNotIn("AZMON_CONNECTION_LOOKUP=", text)
+
+    def test_connection_lookup_verifies_named_summary_and_never_guesses_between_matches(self):
+        self.caller_type = "user"
+        self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
+        self.connection.update(displayName="mirror", myRole="Owner")
+        self.pages["/connections"] = [{"id": CONNECTION, "displayName": "mirror"}]
+        self.pages[f"/connections/{CONNECTION}/roleAssignments"] = []
+        del self.pages[CONNECTORS]
+        options = dict(ENABLE_AZMON_CONNECTION="true", AZMON_CONNECTION_NAME="mirror",
+                       LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 0, text)
+        self.assertIn(f"AZMON_CONNECTION_LOOKUP={CONNECTION}", text)
+        self.assertIn("2 Owner grant change", text)
+        self.pages["/connections"].append(dict(self.connection, id=SUB))
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1, text)
+        self.assertIn("AZMON_CONNECTION_ID", text)
+        self.assertNotIn("AZMON_CONNECTION_LOOKUP=", text)
 
     def test_arm_read_errors_distinguish_tls_timeouts_and_non_json_without_echoing_private_details(self):
         with patch.dict(os.environ, self.env), patch.object(azure.bootstrap, "azure_cli_token", return_value="test"):

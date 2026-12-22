@@ -18,14 +18,14 @@ def service_principal_profile():
     defaults = {
         "AZURE_TENANT_ID": "0e3a70ba-c59d-43d2-b4d0-91f9cb142532",
         "AZURE_SUBSCRIPTION_ID": "c291f59f-68e3-4b6c-9081-84af376d50d1",
-        "LOG_ANALYTICS_RESOURCE_GROUP": "rg-aiops",
-        "LOG_ANALYTICS_WORKSPACE": "law-logs",
+        "LOG_ANALYTICS_RESOURCE_GROUP": "rg-observability",
+        "LOG_ANALYTICS_WORKSPACE": "law-centralised",
         "AZURE_DEPLOYMENT_APP_ID": "4e319d9a-1e92-47a6-9660-feacd92f87a9",
-        "AZURE_KEY_VAULT_NAME": "kv-aiops-vault",
+        "AZURE_KEY_VAULT_NAME": "kv-observability-vault",
         "AZURE_KEY_VAULT_SECRET_NAME": "rti-aiops-deployment-client-secret",
         "FABRIC_SP_PROFILE": os.environ.get("AZURE_CONFIG_DIR", ""),
         "KEY_VAULT_READER_PROFILE": os.path.expanduser("~/.azure"),
-        "AZMON_CONNECTION_NAME": "azmon-law-logs-mirror",
+        "AZMON_CONNECTION_NAME": "law-centralised-mirror",
     }
     for name, value in defaults.items():
         os.environ.setdefault(name, value)

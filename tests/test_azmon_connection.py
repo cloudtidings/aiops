@@ -1,6 +1,8 @@
 """Offline tests for the Azure Monitor connection script."""
 
 import contextlib
+from functools import partial
+import importlib
 import io
 import json
 import os
@@ -14,6 +16,9 @@ from unittest.mock import Mock, patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "create-azmon-connection.py"
+with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+    bootstrap = importlib.import_module("azure_deployment").bootstrap
+
 APP = "11111111-1111-4111-8111-111111111111"
 TENANT = "22222222-2222-4222-8222-222222222222"
 USER = "33333333-3333-4333-8333-333333333333"
@@ -35,9 +40,11 @@ class ConnectionTests(unittest.TestCase):
                    existing_role="Owner", caller_role="Owner", grant_role="Owner", as_json=False,
                    expected_source=WORKSPACE, mode="ServicePrincipal", credential=None, supported=None,
                    discover=False, user_type="user", required_extra=False, setup=False,
-                   admin_id=ADMIN, admin_type="User", roles=None, persist=True):
+                   admin_id=ADMIN, admin_type="User", roles=None, persist=True,
+                   partial_grant=False, stale_readback=False):
         requests = []
         commands = []
+        self.sleep = Mock()
         if roles is None:
             roles = [assignment(USER, role=existing_role)] if reuse else []
         self.roles = {entry["id"]: entry for entry in roles}
@@ -102,7 +109,9 @@ class ConnectionTests(unittest.TestCase):
             if request.method == "GET" and path == f"workspaces/{FABRIC}":
                 response = {"id": FABRIC, "workspaceIdentity": {"applicationId": APP, "servicePrincipalId": USER}}
             elif request.method == "GET" and path == "connections":
-                response = {"value": [item] if discover else []}
+                response = {"value": [], "continuationToken": "next"} if discover else {"value": []}
+            elif request.method == "GET" and path == "connections?continuationToken=next":
+                response = {"value": [item]}
             elif request.method == "GET" and path == "connections/supportedConnectionTypes?showAllCreationMethods=true":
                 parameters = [{"name": "workspaceId", "dataType": "Text", "required": True}]
                 if required_extra:
@@ -128,7 +137,8 @@ class ConnectionTests(unittest.TestCase):
             elif request.method == "GET" and path == ROLES:
                 response = {"value": [], "continuationToken": "next"}
             elif request.method == "GET" and path == ROLES + "?continuationToken=next":
-                response = {"value": list(self.roles.values())}
+                stale = stale_readback and requests.count(("GET", ROLES)) == 2
+                response = {"value": list(roles) if stale else list(self.roles.values())}
             elif ((request.method == "POST" and path == ROLES)
                   or (request.method == "PATCH" and path.startswith(ROLES + "/"))):
                 if grant_failure:
@@ -147,6 +157,8 @@ class ConnectionTests(unittest.TestCase):
                 response = {"id": role_id, "principal": principal, "role": grant_role}
                 if persist:
                     self.roles[role_id] = response
+                if partial_grant:
+                    response = {"id": role_id, "role": grant_role}
             else:
                 raise AssertionError((request.method, path))
             result = io.BytesIO(json.dumps(response).encode())
@@ -157,6 +169,7 @@ class ConnectionTests(unittest.TestCase):
                 patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]), \
                 patch.dict(os.environ, env, clear=True), patch("shutil.which", return_value="az"), \
                 patch("subprocess.run", side_effect=fake_az), \
+                patch.object(bootstrap, "FabricClient", partial(bootstrap.FabricClient, sleep=self.sleep)), \
                 patch("urllib.request.build_opener", return_value=Mock(open=fake_fabric)), \
                 contextlib.redirect_stderr(io.StringIO()) as messages, \
                 contextlib.redirect_stdout(io.StringIO()) as output:
@@ -243,6 +256,36 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(self.roles[USER], assignment(USER))
         self.assertFalse(any("keyvault" in args for args, _ in commands))
 
+    def test_retry_discovers_partially_shared_connection_and_only_adds_missing_owner(self):
+        deployment = assignment(SP, "ServicePrincipal")
+        requests, commands, failure, output = self.run_script(
+            setup=True, mode="WorkspaceIdentity", discover=True, roles=[deployment], as_json=True)
+        self.assertIsNone(failure)
+        self.assertEqual(json.loads(output), {"connectionId": CONNECTION, "sourceWorkspaceId": WORKSPACE})
+        self.assertEqual([(method, path) for method, path in requests if method != "GET"], [("POST", ROLES)])
+        self.assertEqual(self.roles, {SP: deployment, ADMIN: assignment(ADMIN)})
+        self.assertFalse(any("keyvault" in args for args, _ in commands))
+
+    def test_same_name_with_wrong_credential_or_pending_access_never_creates_a_duplicate(self):
+        for options in ({"credential": "OAuth2"}, {"caller_role": "PendingOwner"}):
+            with self.subTest(options=options):
+                requests, commands, failure, output = self.run_script(discover=True, as_json=True, **options)
+                self.assertIsNotNone(failure)
+                self.assertIn(("GET", f"connections/{CONNECTION}"), requests)
+                self.assertTrue(all(method == "GET" for method, _ in requests))
+                self.assertFalse(any("keyvault" in args for args, _ in commands))
+                self.assertEqual(output, "")
+
+    def test_incomplete_grant_response_and_delayed_owner_list_retry_only_reads(self):
+        requests, _, failure, output = self.run_script(
+            setup=True, mode="WorkspaceIdentity", as_json=True, partial_grant=True, stale_readback=True)
+        self.assertIsNone(failure)
+        self.assertEqual(json.loads(output), {"connectionId": CONNECTION, "sourceWorkspaceId": WORKSPACE})
+        self.assertEqual(requests.count(("POST", "connections")), 1)
+        self.assertEqual(requests.count(("POST", ROLES)), 2)
+        self.assertEqual(requests.count(("GET", ROLES)), 3)
+        self.sleep.assert_called_once()
+
     def test_setup_rejects_wrong_or_pending_admin_before_any_grants(self):
         for role, error in ((assignment(ADMIN, "Group"), "FABRIC_ADMIN_PRINCIPAL_ID"),
                             (assignment(ADMIN, role="PendingOwner"), "ownership is pending")):
@@ -256,7 +299,8 @@ class ConnectionTests(unittest.TestCase):
     def test_setup_does_not_return_ids_when_owner_readback_is_missing(self):
         requests, _, failure, output = self.run_script(
             setup=True, mode="WorkspaceIdentity", reuse=True, roles=[], persist=False, as_json=True)
-        self.assertIn(("POST", ROLES), requests)
+        self.assertEqual(requests.count(("POST", ROLES)), 2)
+        self.assertEqual(requests.count(("GET", ROLES)), 5)
         self.assertIn("did not confirm", failure)
         self.assertIn(f"AZMON_CONNECTION_ID={CONNECTION}", failure)
         self.assertEqual(output, "")
