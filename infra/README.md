@@ -3,9 +3,9 @@
 Choose the existing Bicep path described below or the parallel
 [Terraform path](terraform/README.md). Both share the collector, emitter, and
 Fabric bootstrap. Terraform also provides a
-[separate state-storage bootstrap](terraform-state/README.md) and the optional
-[AKS workload demo](../docs/aks-demo.md), which has no Bicep equivalent. Do not
-use both tools to manage the same resources.
+[separate state-storage bootstrap](terraform-state/README.md). For the optional
+[AKS workload demo](../docs/aks-demo.md), choose the [Bicep setup](../docs/deployment.md#aks-provisioning)
+or manual Terraform. Do not use both tools to manage the same resources.
 
 Optional browser RUM is provisioned separately with
 [`optional/rum.bicep`](optional/rum.bicep); see the

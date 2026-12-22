@@ -869,7 +869,9 @@ class SetupTests(unittest.TestCase):
         result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT, ENABLE_RUM="true",
                                           ENABLE_EVENT_HUBS="true", FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID=RECEIVER,
                                           LOG_ANALYTICS_RESOURCE_GROUP="source-logs", LOG_ANALYTICS_WORKSPACE="shared",
-                                          PLATFORM_DCR_NAME="existing-rule", LOCATION="australiaeast", FAKE_LAW_ARM_ID=workspace,
+                                          PLATFORM_DCR_NAME="existing-rule", LOCATION="australiaeast",
+                                          # Keep Git Bash from converting the fake CLI's ARM ID to a local path.
+                                          MSYS2_ENV_CONV_EXCL="FAKE_LAW_ARM_ID", FAKE_LAW_ARM_ID=workspace,
                                           WORKSPACE_NAME="Custom Workspace", EVENTHOUSE_NAME="CustomTelemetry")
         self.assertEqual(result.returncode, 0, result.stderr)
         runtime = next(cmd for cmd in commands if "deployCollector=true" in cmd)

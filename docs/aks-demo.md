@@ -255,9 +255,11 @@ automatically. Do not work around your organization's cost controls.
 * **Public API server.** The control plane is reachable from the internet but
   requires Entra authentication. Set `aks_authorized_ip_ranges` to restrict it,
   or use a private cluster for production.
-* **Not production monitoring.** There is no Container Insights, Defender for
-  Containers, or Azure Policy add-on, and a single node gives no high
-  availability. Add them for real workloads.
+* **Container logs.** [Bicep setup](deployment.md#aks-provisioning) enables
+  AKS-managed Container Insights by default when provisioning the cluster.
+  The manual Terraform demo does not. Neither installs VM Insights on nodes.
+* **Demo only.** Neither demo enables Defender for Containers or the Azure
+  Policy add-on, and a single node gives no high availability.
 * **Public dependencies at startup.** Pods pull images from Docker Hub and wheels
   from PyPI on every start. Hash checking protects against tampering, not
   against registry outages. Mirror both, or build an image, for anything long
@@ -266,7 +268,6 @@ automatically. Do not work around your organization's cost controls.
   `demo.synthetic=true`. Read [data handling](security-and-operations.md#data-handling)
   and [introduce a workload](extending.md#introduce-a-workload) before pointing
   real services at it.
-* **Bicep parity.** The Bicep deployment has no AKS equivalent.
 
 ## Updating dependencies
 

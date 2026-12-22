@@ -360,10 +360,11 @@ dedicated Fabric workspace.
 #### Log Analytics for platform diagnostics
 
 Set `LOG_ANALYTICS_WORKSPACE` and `LOG_ANALYTICS_RESOURCE_GROUP` to use one
-workspace in the selected subscription for Container Apps diagnostics, optional
-RUM Application Insights and Azure Monitor mirroring. The first two use the
-workspace's ARM resource ID, not the `LOG_ANALYTICS_WORKSPACE_ID` customer GUID.
-The workspace selection applies even with mirroring disabled.
+workspace in the selected subscription for Container Apps diagnostics, AKS
+Container Insights, optional RUM Application Insights and Azure Monitor mirroring.
+Both the platform and AKS collection rules use the workspace's ARM resource ID,
+not the `LOG_ANALYTICS_WORKSPACE_ID` customer GUID. The workspace selection
+applies even with mirroring disabled.
 
 - **Existing workspace:** setup reuses it without redeploying it or changing
   its settings. For the default diagnostic setting, the deployment login needs
@@ -532,6 +533,7 @@ access is verified:
 | `UPDATE_SCHEMA` | Defaults to `true`; applies the reviewed baseline schema to an existing database. Set `false` to reuse the existing schema unchanged. |
 | `ENABLE_AKS` | Provisions the demo cluster through the [Bicep template](../infra/optional/aks-demo.bicep), then installs the chart. Requires Helm, kubectl, kubelogin, and `AKS_ADMIN_PRINCIPAL_ID`; Terraform is not required. |
 | `PROVISION_AKS` | Defaults to `true` when AKS is enabled. Set `false` to reuse `AKS_CLUSTER` in the demo group with an existing `AKS_HELM_VALUES` file and an already configured collector federated credential. |
+| `ENABLE_AKS_CONTAINER_INSIGHTS` | Defaults to `true` only when setup provisions AKS. Set `false` to skip [billable container log collection](#aks-provisioning). Setup leaves monitoring on reused clusters unchanged. |
 | `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
 | `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. The [receiver identity](#event-hubs-receiver) is discovered automatically. This does **not** implement Eventstream/Kafka ingestion or projections. |
 | `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Installs shared KQL, deploys both apps, configures live access, then redeploys. RTI AIOps uses `combined` even when catalog sync or Activator deployment is disabled. See [the app guide](mock-apps.md). |
@@ -621,13 +623,27 @@ transfer; use `PROVISION_AKS=false` to reuse one. The
 separate manual deployments, but is not called by the setup script. `KUBECONFIG`
 defaults to an isolated file under `output/`.
 
+Setup enables [Container Insights](https://learn.microsoft.com/azure/azure-monitor/containers/kubernetes-monitoring-enable)
+on the managed cluster, **not VM Insights**. It does not install the Dependency
+Agent or modify scale set extensions. A separate AKS rule sends only
+`Microsoft-ContainerLogV2` to the [selected Log Analytics workspace](#log-analytics-for-platform-diagnostics)
+or the same generated platform workspace. OpenTelemetry still goes directly to
+Eventhouse, even with `ENABLE_AKS_CONTAINER_INSIGHTS=false`.
+
+Setup creates the rule in `DEMO_RESOURCE_GROUP` in the **workspace region**
+and associates it with the cluster, not the nodes. The deployment identity
+needs workspace read access, rule read/write and association write in the
+demo group. Skipping this step does not uninstall existing monitoring.
+
 If a node scale set update fails, compare the failed AKS deployment operation
 with the **Activity Log** and deployment history in the node resource group.
 An `OperationNotAllowed` error for `CustomScript` means automation tried to set
 the unsupported `enableAutomaticUpgrade` flag. A `DependencyAgentLinux` failure
 with exit code 51 on Azure Linux is separate: check for VM Insights onboarding.
 Azure Linux is not listed in the [Dependency Agent support matrix](https://learn.microsoft.com/en-us/azure/virtual-machines/extensions/agent-dependency-linux#operating-system).
-Have the automation owners exclude AKS-managed scale sets from these changes.
+Before recreating the cluster, have the automation owners exclude AKS-managed
+scale sets from these changes. Deleting a cluster does not change inherited
+policy assignments or external automation.
 For recovery, follow [AKS support guidance](https://learn.microsoft.com/en-us/azure/aks/support-policies#user-customization-of-agent-nodes)
 rather than editing or deleting extensions directly.
 

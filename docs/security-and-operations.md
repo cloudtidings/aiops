@@ -38,6 +38,11 @@ links, scope metadata, and other fields can still carry sensitive content if a
 different producer is connected. Define and verify a workload-specific data
 contract before accepting real traffic.
 
+[AKS Container Insights](deployment.md#aks-provisioning) sends eligible container
+stdout and stderr across namespaces to `ContainerLogV2` in Log Analytics. This
+path bypasses the OpenTelemetry collector's synthetic filter and redaction.
+Review what workloads log before enabling collection or mirroring the workspace.
+
 Keep credentials and environment output outside the repository. Private parameter,
 generated JSON, and generated Helm values files use `*.local.bicepparam`,
 `*.local.json`, and `*.local.yaml`, which are ignored. Do not upload actual telemetry, portal exports, deployment output, or
@@ -87,9 +92,9 @@ do not treat a successful API response as proof of delivery.
 
 ## Cost and lifecycle
 
-All billable deployment switches default to false. A user-assigned identity is
-created by the foundation. Opting into the cloud demo creates resources whose
-costs continue outside a presentation:
+The foundation Bicep template defaults billable switches to false. The
+[setup script](deployment.md#integration-stages) enables billable stages by
+default. Costs continue outside a presentation:
 
 | Resource | Main cost drivers | Control |
 | --- | --- | --- |
@@ -97,7 +102,7 @@ costs continue outside a presentation:
 | Eventhouse | Ingestion, query/materialization workload, and retained data. | Bounded producer; 7-day raw retention; view retention follows the Eventhouse default; minimum-consumption setting starts at zero. |
 | Container Apps | One warm collector replica and manual job executions. | No scheduled producer; remove idle demo runtime when finished. |
 | Managed Grafana | Standard instance and applicable service charges. | Remove dedicated demo instances after use; pausing Fabric does not stop Grafana charges. |
-| Log Analytics | Platform diagnostics, optional RUM and retention. | New workspaces use 30-day retention. Reusing a workspace preserves its settings and adds ingestion there. |
+| Log Analytics | Platform diagnostics, AKS container logs, optional RUM and retention. | New workspaces use 30-day retention. Set `ENABLE_AKS_CONTAINER_INSIGHTS=false` before provisioning to skip container log ingestion. |
 | AKS (optional) | One node VM, Standard load balancer, and public IP while running; continuous Fabric ingestion. | Free control plane; scale the load generator to zero, `az aks stop`, or set `deploy_aks = false`. |
 
 A small starting SKU is not a capacity or performance guarantee. Measure data
