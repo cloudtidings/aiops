@@ -256,8 +256,10 @@ stop its heartbeat; use platform logs to distinguish them.
 ## 4. Install KQL, pin the inventory, then opt in the app
 
 Run the live, read-only preflight before applying the KQL. It checks the
-required external columns and returns only counts of up to one row per source.
-An empty source is distinct from a failed read. This is not a freshness check.
+OpenTelemetry tables and the required columns of each registered mirror,
+returning only counts of up to one row per source. Unregistered mirrors and
+empty sources do not block installation. A failed inventory or read does.
+This is not a freshness check.
 
 ```powershell
 python scripts\deploy-aiops-monitoring.py @target --preflight monitoring
@@ -280,7 +282,9 @@ with the entire authoritative inventory. Include absent services and remove
 retired ones deliberately. Do not pin finite jobs. Source sentinels (`*`)
 and automatically observed pairs from the past day supplement this table;
 without pins a disappeared service ages out after a day. All six sources
-are expected. Production collectors drop demo-marked records at admission.
+remain in the inventory. Unregistered mirrors report `no-data`, which can
+notify on every poll; review source coverage before enabling delivery.
+Production collectors drop demo-marked records at admission.
 In a shared demo database, finite `demo.synthetic=true`, environment `demo`,
 non-AKS events are excluded from operational evaluation, not the continuous
 AKS demo. Map any additional scheduled jobs explicitly before adoption.
@@ -312,9 +316,14 @@ span over its `AppRequests` copy. Siblings with distinct spans and requests
 without usable IDs remain separate. Check ID overlap, service mapping,
 sampling and clock skew. Rates describe observations, not extrapolated traffic.
 
-With both `ENABLE_APPS=true` and `ENABLE_AZMON_CATALOG=true`, setup installs
-the functions and configures RTI AIOps for `combined` inputs even if Activator
-deployment is disabled. With the catalog disabled, setup selects `otel`.
+With `ENABLE_APPS=true`, setup installs the functions and configures RTI AIOps
+for `combined` inputs even if Activator or catalog deployment is disabled.
+The functions require OpenTelemetry and use [fuzzy union source resolution](https://learn.microsoft.com/en-us/kusto/query/union-operator?view=microsoft-fabric)
+for the optional mirrors. Each registered mirror joins the next query without
+reinstalling KQL. Disabling catalog sync does not exclude existing tables.
+After [syncing new tables](deployment.md#use-the-existing-eventhouse), repeat
+the preflight and verify access as each reader.
+
 For [standalone deployment](mock-apps.md#rti-aiops-real-user-roster), set
 `VITE_AIOPS_SOURCES=combined` alongside the public Entra/Kusto settings.
 For a local loopback API set the same variable on its Node process.

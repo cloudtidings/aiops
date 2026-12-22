@@ -268,7 +268,9 @@ a hosting URL between the apps' configurations.
    Add `--aiops-sources combined` after installing the monitoring functions
    and verifying each viewer's OneLake access. Use `--aiops-sources otel` to
    switch back; omitting the option preserves the current setting. The main
-   setup script selects the mode explicitly based on `ENABLE_AZMON_CATALOG`.
+   setup script always selects `combined` for RTI AIOps. Without registered
+   mirrors it still shows OpenTelemetry; [syncing the catalog](deployment.md#use-the-existing-eventhouse)
+   adds available mirrored inputs on refresh without republishing.
 3. Build from `apps/rti-aiops/packages/frontend` with `npm run build`. For the
    first deployment, from `apps/rti-aiops`, dry-run and then create the item:
 

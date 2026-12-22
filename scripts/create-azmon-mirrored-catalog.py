@@ -339,17 +339,22 @@ def tables_by_name(rows):
     return tables
 
 
-def mirror_paths(client, workspace_id, connection_id, catalog_id, apply=False):
+def mirror_paths(client, workspace_id, connection_id, catalog_id, apply=False, *, setup_attempt=None):
     workspace = f"/workspaces/{workspace_id}"
     catalog = f"{workspace}/mirroredCatalogs/{catalog_id}"
     root = f"{catalog_id}/Tables"
     deadline = client.clock() + 900
+    retried_empty = False
     while True:
         _, _, status = client.request("GET", catalog + "/mirroringStatus")
         if status.get("status") != "Running" or status.get("error"):
             raise bootstrap.FabricError("Catalog mirroring is not running. Check its status and connection.")
         expected = tables_by_name(root_tables(client, workspace, connection_id))
         mirrored = tables_by_name(list_pages(client, catalog + "/tablesMirroringStatus"))
+        if setup_attempt and not expected and not mirrored:
+            if setup_attempt == "final" or retried_empty:
+                raise EmptyRootDiscovery("No Log Analytics tables found for the running catalog.")
+            retried_empty = True
         for name, row in mirrored.items():
             if row.get("status") != "Running" or row.get("error"):
                 raise bootstrap.FabricError(f"Mirroring is not running for {name}. Check the table status.")
@@ -513,7 +518,8 @@ def deploy(args, client):
 
     catalog_id = ensure_catalog(args, client, workspace, connection)
     if target and catalog_id:
-        paths = mirror_paths(client, args.workspace_id, args.connection_id, catalog_id, args.apply)
+        paths = mirror_paths(client, args.workspace_id, args.connection_id, catalog_id, args.apply,
+                             setup_attempt=getattr(args, "setup_attempt", None))
         sync_eventhouse(client, target, paths, args.apply)
 
 
@@ -703,7 +709,7 @@ def main():
             deploy(args, client)
     except (bootstrap.FabricError, argparse.ArgumentTypeError, KeyError, TypeError, ValueError, OSError) as exc:
         if args.setup_attempt and isinstance(exc, EmptyRootDiscovery):
-            print("No Log Analytics tables visible; no catalog was created.", file=sys.stderr)
+            print("No Log Analytics tables visible; no external tables were registered.", file=sys.stderr)
             return 3
         print(f"Error: {exc}", file=sys.stderr)
         return 1

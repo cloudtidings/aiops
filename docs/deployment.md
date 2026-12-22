@@ -31,8 +31,8 @@ to keep a value in brackets. Choose a component set:
   mirrored catalog. Choose Grafana, Fabric dashboards and Fabric Operations
   Agent. Setup creates the collector and demo job without starting the job,
   updating the baseline schema or enabling other integrations.
-  **Operations Agent defaults to Yes** (`ENABLE_OPS_AGENT=true`). Choose **No**
-  if the source lacks the [required monitoring tables](#integration-stages).
+  **Operations Agent defaults to Yes** (`ENABLE_OPS_AGENT=true`). It can use
+  OpenTelemetry before any Azure Monitor tables are available.
 - **custom**: choose each stage. Disabling AKS also disables provisioning and RUM.
 - **current**: use the same stage switches as `--apply`, including their defaults.
 
@@ -84,7 +84,7 @@ export ENABLE_AZMON_IDENTITY=true ENABLE_AZMON_CONNECTION=true ENABLE_AZMON_CATA
 export ENABLE_AKS=false ENABLE_RUM=false ENABLE_EVENT_HUBS=false ENABLE_APPS=false
 export ENABLE_MONITORING=false ENABLE_SRE_AGENT=false ENABLE_DATA_AGENT=false
 export ENABLE_SRE_GRANTS=false UPDATE_SCHEMA=false
-export ENABLE_OPS_AGENT=true  # Set false if the source lacks AppRequests, AppTraces or ContainerLogV2.
+export ENABLE_OPS_AGENT=true  # Deploy stopped, pending review.
 
 az login --tenant "$AZURE_TENANT_ID"
 bash setup.sh --plan
@@ -424,13 +424,14 @@ access is verified:
   then grants and verifies **Database Viewer** and **Table Ingestor** on
   `OnCallRoster` only. It does not infer the audience from the deployer or
   grant database-wide ingestion. Review [user access](mock-apps.md#rti-aiops-real-user-roster).
-- **Combined RTI AIOps, monitoring, Data Agent, Operations Agent or SRE grants:**
-  the monitoring functions require `AppRequests`, `AppTraces` and `ContainerLogV2`.
-  With `ENABLE_AZMON_CATALOG=true`, setup checks their columns and readability
-  **after** [registering all mirrored tables](#use-the-existing-eventhouse).
-  Otherwise, prepare the [external tables](aiops-monitoring.md#2-prepare-the-database-and-mirror-azure-monitor-shortcuts)
-  in advance; the check runs before provider registration. Empty tables pass.
-  This checks the deploying identity, not freshness or access for other readers.
+- **RTI AIOps, monitoring, Data Agent, Operations Agent or SRE grants:**
+  setup installs [shared KQL functions](aiops-monitoring.md#4-install-kql-pin-the-inventory-then-opt-in-the-app)
+  that combine OpenTelemetry with each available `AppRequests`, `AppTraces`
+  and `ContainerLogV2` external table. After database bootstrap and any
+  [catalog sync](#use-the-existing-eventhouse), setup checks the three `OTEL*`
+  tables and probes each registered mirror. Missing mirrors report `no-data`;
+  an unreadable table or incompatible schema stops setup. These checks use
+  the deploying identity, not the identities of other readers.
 
 | Variable | Behavior and additional requirements |
 | --- | --- |
@@ -442,14 +443,14 @@ access is verified:
 | `PROVISION_AKS` | Defaults to `true` when AKS is enabled. Set `false` to reuse `AKS_CLUSTER` in the demo group with an existing `AKS_HELM_VALUES` file and an already configured collector federated credential. |
 | `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. If the Application Insights commands are missing, run `az extension add --name application-insights --upgrade` before setup. See [RUM privacy and costs](rum.md). |
 | `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. The [receiver identity](#event-hubs-receiver) is discovered automatically. This does **not** implement Eventstream/Kafka ingestion or projections. |
-| `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Deploys both apps, configures live access, then redeploys. With the catalog enabled, installs monitoring KQL before publishing RTI AIOps in `combined` mode, even when `ENABLE_MONITORING=false`. Otherwise explicitly selects `otel`. See [the app guide](mock-apps.md). |
+| `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Installs shared KQL, deploys both apps, configures live access, then redeploys. RTI AIOps uses `combined` even when catalog sync or Activator deployment is disabled. See [the app guide](mock-apps.md). |
 | `AZMON_AUTH_MODE` | `WorkspaceIdentity` (default) or `ServicePrincipal`. Controls every enabled Azure Monitor stage, not the two independent Fabric bootstrap grants. |
 | `ENABLE_AZMON_IDENTITY` | Grants and verifies the connection role on the selected Log Analytics workspace for the deployment SP or the Fabric workspace identity. Provisions the latter if missing. Does not create credentials. |
 | `ENABLE_AZMON_CONNECTION` | Supply `AZMON_CONNECTION_ID` to pin a connection or `AZMON_CONNECTION_NAME` to find or create one. SP mode uses `FABRIC_SP_PROFILE` and `KEY_VAULT_READER_PROFILE`, grants the reader connection **Owner**, and needs vault and secret names for creation. Workspace Identity needs none of these profiles or secrets. |
 | `ENABLE_AZMON_CATALOG` | Mirrors **all current and future tables** at the root scope and registers materialized tables in the [existing Eventhouse](#use-the-existing-eventhouse) on each run. Set `AZMON_CATALOG_NAME` and, for SP mode only, `FABRIC_SP_PROFILE`. Without the connection stage, also supply `AZMON_CONNECTION_ID` and `LOG_ANALYTICS_WORKSPACE_ID` (customer GUID). |
 | `ENABLE_MONITORING` | Installs monitoring KQL and reconciles **stopped** rules. Requires Node.js 24+ and approved `AIOPS_EMAIL` and `AIOPS_TEAMS` recipients. Delivery canary and enabling notifications remain separate approvals. |
 | `ENABLE_SRE_AGENT` | Provisions and verifies the Azure SRE Agent in the monitoring group. Interactive setup retrieves the plan digest and region for [your approval](#sre-agent-approval-and-identity). The SRE portal gates remain separate. |
-| `ENABLE_DATA_AGENT`, `ENABLE_OPS_AGENT` | Install prerequisite monitoring/SRE KQL and deploy the requested Fabric agents. Require Node.js 24+ and the monitoring tables above. Operations Agent defaults to `true` and stays [stopped pending portal review](sre-agent.md#6-operations-agent). |
+| `ENABLE_DATA_AGENT`, `ENABLE_OPS_AGENT` | Install prerequisite monitoring/SRE KQL and deploy the requested Fabric agents. Require Node.js 24+ and the OpenTelemetry schema, not a populated mirror. Operations Agent defaults to `true` and stays [stopped pending portal review](sre-agent.md#6-operations-agent). |
 | `OPS_AGENT_PROFILE` | Azure CLI directory for the Operations Agent user, not a username. Leave blank to use the current user. Required when the deployment login is a service principal and `ENABLE_OPS_AGENT=true`. |
 | `ENABLE_SRE_GRANTS` | Installs prerequisite KQL and grants ledger writer and agent reader access. Supply the [ledger app's client ID](sre-agent.md#register-the-sre-ledger-writer) in `SRE_LEDGER_CLIENT_ID`. Setup discovers `SRE_AGENT_IDENTITY_CLIENT_ID` when provisioning the agent. With `ENABLE_APPS=true`, it also [sets up the ledger credentials](#sre-ledger-credentials). |
 
@@ -865,23 +866,24 @@ Connection creation alone does not create a mirrored item or enable an agent.
 
 Fabric [lists only tables that recently received streaming data](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial#select-tables-to-expose).
 Before creating a root catalog, the helper retries an empty list once after
-30 seconds on `--apply`. Preview checks once. If discovery is still empty,
-`setup.sh` finishes the independent stages, then checks once more. If tables
-appear, setup syncs the catalog and runs the selected dependent stages normally.
+30 seconds on `--apply`. Preview checks once. Setup also retries an existing
+running catalog if both discovery and table status are empty. If still empty,
+`setup.sh` defers **only the sync**. It finishes the selected stages, including
+app publishing and Fabric agent setup, then checks once more. If tables now
+appear, setup registers them and rechecks the monitoring inputs when enabled.
 
 If the final check is also empty, **setup exits successfully with a warning**.
-It creates no catalog or external tables and lists any deferred stages:
-monitoring KQL, app publishing, monitoring rules, SRE database grants and ledger
-setup, and Fabric Data and Operations Agents. Other errors, including permission
-failures and unreadable monitoring inputs after registration, still stop setup.
+Permission failures, failed mirroring, mismatched registrations and query
+errors still stop setup. The standalone catalog command reports empty discovery
+as an error so it cannot be mistaken for a completed sync.
 
 Confirm `LOG_ANALYTICS_WORKSPACE` and `LOG_ANALYTICS_RESOURCE_GROUP` and send
 fresh logs to that source. The demo sends OpenTelemetry directly to Eventhouse,
 not to Log Analytics. From the repository root, use the printed
 [catalog-only sync command](#use-the-existing-eventhouse) with the same sign-in.
-Omit `--apply` to preview, then include it to sync. To finish deferred stages,
-rerun setup with the same targets and stage selections once the required
-tables are available. Set `RUN_DEMO=false` to avoid starting another demo job.
+Omit `--apply` to preview, then include it to sync. Run the printed monitoring
+preflight, if shown. The next query includes the newly registered sources;
+you do not need to republish the app, recreate agents or restart the demo.
 
 The [mirrored catalog script](../scripts/create-azmon-mirrored-catalog.py) uses
 the deployment SP in `FABRIC_SP_PROFILE` for `ServicePrincipal`, or the current

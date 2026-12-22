@@ -182,7 +182,7 @@ choose_components() {
           printf -v "$flag" '%s' true; continue ;;
         DEPLOY_*) ;;
         ENABLE_OPS_AGENT)
-          printf 'Fabric Operations Agent needs Node.js 24+ and a signed-in user. Choose No if the source lacks AppRequests, AppTraces or ContainerLogV2.\n' >&2 ;;
+          printf 'Fabric Operations Agent needs Node.js 24+ and a signed-in user. It can use OpenTelemetry before mirrored tables are available.\n' >&2 ;;
         *) printf -v "$flag" '%s' false; continue ;;
       esac
     elif [[ "$ENABLE_AKS" == false && ( "$flag" == PROVISION_AKS || "$flag" == ENABLE_RUM ) ]]; then
@@ -239,10 +239,8 @@ fi
 flags+=(DEPLOY_KEY_VAULT)
 export "${flags[@]}"
 
-aiops_sources=otel
-if [[ "$ENABLE_APPS" == true && "$ENABLE_AZMON_CATALOG" == true ]]; then aiops_sources=combined; fi
 install_monitoring_kql=false
-if [[ "$aiops_sources" == combined || "$ENABLE_MONITORING" == true || "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
+if [[ "$ENABLE_APPS" == true || "$ENABLE_MONITORING" == true || "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
   install_monitoring_kql=true
 fi
 
@@ -321,20 +319,18 @@ show_plan() {
   fi
   if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
     printf 'Source requirement: Fabric lists only Log Analytics tables with recent streaming data. The OTLP demo writes directly to Eventhouse.\n'
-    printf 'If discovery is still empty after 30 seconds, finish independent stages and retry once before running catalog-dependent stages.\n'
+    printf 'If discovery is still empty after 30 seconds, finish the selected stages and retry once at the end. If still empty, print sync instructions.\n'
     printf 'Mirror all current and future tables. Register all materialized tables with query acceleration in %s / %s / %s on each run.\n' "$WORKSPACE_NAME" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
   fi
   if [[ "$install_monitoring_kql" == true ]]; then
-    printf 'Monitoring KQL requires queryable external tables: AppRequests, AppTraces, ContainerLogV2.\n'
+    printf 'Shared monitoring KQL combines OpenTelemetry with any registered AppRequests, AppTraces and ContainerLogV2 tables, even when catalog sync is disabled.\n'
   fi
   if [[ "$ENABLE_OPS_AGENT" == true ]]; then
     printf 'Operations Agent: deploy stopped using %s. Requires Node.js 24+ and a signed-in Fabric user.\n' \
       "${OPS_AGENT_PROFILE:-the current Azure CLI login}"
   fi
-  if [[ "$aiops_sources" == combined ]]; then
+  if [[ "$ENABLE_APPS" == true ]]; then
     printf 'Install monitoring KQL before publishing RTI AIOps with combined Azure Monitor and OTel inputs.\n'
-  elif [[ "$ENABLE_APPS" == true ]]; then
-    printf 'Publish RTI AIOps with OTel inputs only.\n'
   fi
   if [[ "$ENABLE_SRE_AGENT" == true ]]; then
     if [[ -n "$AZURE_SUBSCRIPTION_ID" ]]; then
@@ -393,7 +389,7 @@ print("Deployment Python:", sys.version.split()[0])' || fail "BLOCKED: Set PYTHO
     check_dependency 'Microsoft Azure kubelogin' 'Install Azure kubelogin with convert-kubeconfig --login azurecli support.' azure_kubelogin
     check_dependency helm 'Install Helm and add it to PATH.' helm version --short
   fi
-  if [[ "$ENABLE_APPS" == true || "$install_monitoring_kql" == true ]]; then
+  if [[ "$install_monitoring_kql" == true ]]; then
     check_dependency 'Node.js 24+' 'Install Node.js 24 or later.' node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)'
   fi
   if [[ "$ENABLE_APPS" == true ]]; then
@@ -545,12 +541,6 @@ FABRIC_WORKSPACE_ID="${FABRIC_WORKSPACE_ID%$'\r'}"
 [[ "$FABRIC_WORKSPACE_ID" =~ $uuid_pattern ]] || fail "Fabric workspace setup returned an invalid workspace ID."
 printf 'Verified Fabric workspace access for %s.\n' "$WORKSPACE_NAME"
 workspace_args+=(--workspace-id "$FABRIC_WORKSPACE_ID")
-monitoring_args=(--workspace "$WORKSPACE_NAME" --eventhouse "$EVENTHOUSE_NAME")
-if [[ "$install_monitoring_kql" == true && "$ENABLE_AZMON_CATALOG" == false ]]; then
-  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
-    --database "$KUSTO_DATABASE" --preflight monitoring \
-    || fail "Workspace access is configured, but monitoring inputs are not ready. Run baseline to mirror the source tables or prepare them separately. See docs/deployment.md."
-fi
 for provider in "${providers[@]}"; do
   state="$(az provider show --namespace "$provider" --query registrationState -o tsv)"
   if [[ "$state" == Registered ]]; then
@@ -616,9 +606,10 @@ KUSTO_DATABASE="$(value "$OUTPUT_DIR/fabric.local.json" databaseName)"
 export KUSTO_CLUSTER_URI KUSTO_DATABASE FABRIC_WORKSPACE_ID
 "$PYTHON" scripts/grant-collector-ingestion.py --target "$OUTPUT_DIR/fabric.local.json" \
   --client-id "$COLLECTOR_CLIENT_ID" --tenant-id "$COLLECTOR_TENANT_ID" --apply
+monitoring_args=(--workspace "$WORKSPACE_NAME" --workspace-id "$FABRIC_WORKSPACE_ID" --eventhouse "$EVENTHOUSE_NAME" \
+  --database "$KUSTO_DATABASE" --app "$MONITORING_APP_NAME")
 if [[ "$ENABLE_APPS" == true ]]; then
-  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
-    --database "$KUSTO_DATABASE" --setup-oncall "$ONCALL_PRINCIPAL_ID" \
+  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --setup-oncall "$ONCALL_PRINCIPAL_ID" \
     --oncall-principal-type "$ONCALL_PRINCIPAL_TYPE" --tenant-id "$AZURE_TENANT_ID" --apply
 fi
 
@@ -697,15 +688,14 @@ try_azmon_catalog() {
   local status=0
   "${catalog_command[@]}" --apply --setup-attempt "$1" || status=$?
   case "$status" in
-    0) ;;
-    3) return 3 ;; # Only an empty source table list can be deferred.
+    0|3) return "$status" ;; # Only an empty source table list can be deferred.
     *) fail "Azure Monitor catalog sync failed (exit $status). Review the error and deployed resources before retrying." ;;
   esac
-  if [[ "$install_monitoring_kql" == true ]]; then
-    "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
-      --database "$KUSTO_DATABASE" --preflight monitoring \
-      || fail "Mirrored monitoring inputs are not readable in the selected database. See docs/aiops-monitoring.md."
-  fi
+}
+preflight_monitoring() {
+  [[ "$install_monitoring_kql" == true ]] || return 0
+  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --preflight monitoring \
+    || fail "Cannot verify OpenTelemetry or registered Azure Monitor tables in the selected database. See docs/aiops-monitoring.md."
 }
 catalog_deferred=false
 if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
@@ -716,9 +706,10 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
     --name "$AZMON_CATALOG_NAME" --eventhouse-target "$OUTPUT_DIR/fabric.local.json")
   if ! try_azmon_catalog initial; then
     catalog_deferred=true
-    printf 'Deferring Azure Monitor sync until the end of setup. Continuing with independent stages.\n' >&2
+    printf 'Deferring Azure Monitor sync until the end of setup. Continuing with OpenTelemetry and any registered tables.\n' >&2
   fi
 fi
+preflight_monitoring
 
 if [[ "$ENABLE_AKS" == true ]]; then
   if [[ "$PROVISION_AKS" == true ]]; then
@@ -794,8 +785,30 @@ if [[ "$ENABLE_EVENT_HUBS" == true ]]; then
   printf 'Broker foundation deployed. Eventstream, Kafka exporter and projections still require separate implementation.\n'
 fi
 
-provision_sre_agent() {
-  [[ "$ENABLE_SRE_AGENT" == true ]] || return 0
+if [[ "$install_monitoring_kql" == true ]]; then
+  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --install-kql --apply
+fi
+if [[ "$ENABLE_APPS" == true ]]; then
+  # Rayfin must create real hosting URLs before the SPA registration can be configured.
+  (cd apps; npm ci --ignore-scripts; npm ci --ignore-scripts --prefix rti-oncall/packages/functions; \
+    npm ci --ignore-scripts --prefix rti-aiops/packages/functions)
+  rayfin_target=(--workspace-id "$FABRIC_WORKSPACE_ID")
+  if [[ "$ENABLE_SRE_GRANTS" == true ]]; then rayfin_target+=(--tenant "$AZURE_TENANT_ID"); fi
+  for app in rti-oncall rti-aiops; do
+    item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
+    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up "${rayfin_target[@]}" --item-name "$item")
+  done
+  "$PYTHON" scripts/configure-mock-live.py --apps rti-oncall rti-aiops --aiops-sources combined
+  for app in rti-oncall rti-aiops; do
+    item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
+    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up "${rayfin_target[@]}" --item-name "$item")
+  done
+fi
+if [[ "$ENABLE_MONITORING" == true ]]; then
+  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --apply
+  printf 'Monitoring rules deployed STOPPED. Delivery canary and enablement are separate approvals.\n'
+fi
+if [[ "$ENABLE_SRE_AGENT" == true ]]; then
   "$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage apply --apply \
     --reviewed-sha256 "$SRE_REVIEWED_SHA256" --approve-region "$SRE_APPROVED_REGION"
   sre_verified="$("$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage verify --live --setup-values)" \
@@ -808,68 +821,8 @@ provision_sre_agent() {
   fi
   SRE_AGENT_IDENTITY_CLIENT_ID="$verified_client_id"
   printf '%s\n' "$sre_verified"
-}
-start_demo_job() {
-  [[ "$RUN_DEMO" == true ]] || return 0
-  az containerapp job start --name "$DEMO_JOB_NAME" --resource-group "$DEMO_RESOURCE_GROUP"
-  printf 'Demo execution started; verify completion and per-run Fabric counts before presenting data.\n'
-}
-
-# Only move these independent steps ahead of monitoring when discovery needs more time.
-if [[ "$catalog_deferred" == true ]]; then
-  provision_sre_agent
-  start_demo_job
-  printf 'Retrying Azure Monitor table discovery at the end of setup...\n'
-  if ! try_azmon_catalog final; then
-    {
-      printf 'Warning: Setup finished with Azure Monitor sync pending. No catalog or external tables were created.\n'
-      printf 'Verify the Log Analytics source (%s / %s) and send fresh logs there. The OTLP demo writes directly to Eventhouse.\n' \
-        "$LOG_ANALYTICS_RESOURCE_GROUP" "$LOG_ANALYTICS_WORKSPACE"
-      if [[ "$AZMON_AUTH_MODE" == ServicePrincipal ]]; then
-        printf 'Set FABRIC_SP_PROFILE to the same signed-in service principal profile.\n'
-      fi
-      printf 'To sync just the catalog and Eventhouse tables, run from the repository root in Bash with the same sign-in (omit --apply to preview first):\n  '
-      printf '%q ' "${catalog_command[@]}"
-      printf '%s\n' '--apply'
-      if [[ "$install_monitoring_kql" == true ]]; then
-        printf 'After sync, rerun setup with the same settings to finish monitoring KQL and these deferred stages:'
-        for flag in ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_GRANTS ENABLE_DATA_AGENT ENABLE_OPS_AGENT; do
-          if [[ "${!flag}" == true ]]; then printf ' %s' "$flag"; fi
-        done
-        printf '\n'
-      fi
-      printf 'See docs/deployment.md#use-the-existing-eventhouse. Fabric configuration: %s/fabric.local.json\n' "$OUTPUT_DIR"
-    } >&2
-    exit 0
-  fi
 fi
-
-monitoring_args+=(--database "$KUSTO_DATABASE" --app "$MONITORING_APP_NAME")
-if [[ "$install_monitoring_kql" == true ]]; then
-  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" --install-kql --apply
-fi
-if [[ "$ENABLE_APPS" == true ]]; then
-  # Rayfin must create real hosting URLs before the SPA registration can be configured.
-  (cd apps; npm ci --ignore-scripts; npm ci --ignore-scripts --prefix rti-oncall/packages/functions; \
-    npm ci --ignore-scripts --prefix rti-aiops/packages/functions)
-  rayfin_target=(--workspace-id "$FABRIC_WORKSPACE_ID")
-  if [[ "$ENABLE_SRE_GRANTS" == true ]]; then rayfin_target+=(--tenant "$AZURE_TENANT_ID"); fi
-  for app in rti-oncall rti-aiops; do
-    item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
-    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up "${rayfin_target[@]}" --item-name "$item")
-  done
-  "$PYTHON" scripts/configure-mock-live.py --apps rti-oncall rti-aiops --aiops-sources "$aiops_sources"
-  for app in rti-oncall rti-aiops; do
-    item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
-    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up "${rayfin_target[@]}" --item-name "$item")
-  done
-fi
-if [[ "$ENABLE_MONITORING" == true ]]; then
-  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" --apply
-  printf 'Monitoring rules deployed STOPPED. Delivery canary and enablement are separate approvals.\n'
-fi
-if [[ "$catalog_deferred" == false ]]; then provision_sre_agent; fi
-sre_setup_args=("${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" --resource-group "$RESOURCE_GROUP" \
+sre_setup_args=("${monitoring_args[@]}" --resource-group "$RESOURCE_GROUP" \
   --sre-agent "$SRE_AGENT_NAME" --tenant-id "$AZURE_TENANT_ID")
 if [[ "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
   "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage kql --apply
@@ -895,6 +848,36 @@ if [[ "$ENABLE_OPS_AGENT" == true ]]; then
   )
   printf 'Operations Agent deployed STOPPED. Knowledge source, playbook and start remain portal gates.\n'
 fi
-if [[ "$catalog_deferred" == false ]]; then start_demo_job; fi
+if [[ "$RUN_DEMO" == true ]]; then
+  az containerapp job start --name "$DEMO_JOB_NAME" --resource-group "$DEMO_RESOURCE_GROUP"
+  printf 'Demo execution started; verify completion and per-run Fabric counts before presenting data.\n'
+fi
+
+if [[ "$catalog_deferred" == true ]]; then
+  printf 'Retrying Azure Monitor table discovery at the end of setup...\n'
+  if try_azmon_catalog final; then
+    preflight_monitoring
+  else
+    {
+      printf 'Warning: Setup finished with Azure Monitor sync pending. No Log Analytics tables were discovered.\n'
+      printf 'Verify the Log Analytics source (%s / %s) and send fresh logs there. The OTLP demo writes directly to Eventhouse.\n' \
+        "$LOG_ANALYTICS_RESOURCE_GROUP" "$LOG_ANALYTICS_WORKSPACE"
+      if [[ "$AZMON_AUTH_MODE" == ServicePrincipal ]]; then
+        printf 'Set FABRIC_SP_PROFILE to the same signed-in service principal profile.\n'
+      fi
+      printf 'To sync just the catalog and Eventhouse tables, run from the repository root in Bash with the same sign-in (omit --apply to preview first):\n  '
+      printf '%q ' "${catalog_command[@]}"
+      printf '%s\n' '--apply'
+      if [[ "$install_monitoring_kql" == true ]]; then
+        printf 'Combined queries use OpenTelemetry now and include registered mirrors on refresh. No app or agent redeployment is needed.\n'
+        printf 'After sync, verify the inputs:\n  '
+        printf '%q ' "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}"
+        printf '%s\n' '--preflight monitoring'
+      fi
+      printf 'See docs/deployment.md#use-the-existing-eventhouse. Fabric configuration: %s/fabric.local.json\n' "$OUTPUT_DIR"
+    } >&2
+    exit 0
+  fi
+fi
 printf 'Deployment stages completed. Fabric configuration: %s/fabric.local.json\n' "$OUTPUT_DIR"
 printf 'Azure provisioning is not telemetry acceptance: verify fabric/queries.kql and any enabled integration portal gates.\n'

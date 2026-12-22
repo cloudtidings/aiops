@@ -116,10 +116,13 @@ Identity**: sign in as a user in the same tenant, without an SP profile or
 client secret. **Service Principal** remains an explicit option. Choose
 **custom** to select individual stages or omit mirroring.
 
-Press Enter to accept the displayed defaults. Answer **No** to
-`ENABLE_OPS_AGENT` (default **Yes**) if your source lacks the required
-[monitoring tables](docs/deployment.md#integration-stages). Review the summary
-and type `yes` to deploy. Pressing Enter at the final prompt cancels. See
+RTI AIOps and the Fabric agents use OpenTelemetry together with available
+Azure Monitor tables. If discovery stays empty, setup retries at the end
+and prints [sync instructions](docs/deployment.md#create-the-mirrored-catalog)
+instead of blocking the app or agents.
+
+Press Enter to accept the displayed defaults. Review the summary and type
+`yes` to deploy. Pressing Enter at the final prompt cancels. See
 [sign-in and permissions](docs/deployment.md#sign-in-and-check-permissions)
 and [private Key Vault setup](docs/deployment.md#optional-private-key-vault).
 

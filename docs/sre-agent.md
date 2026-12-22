@@ -120,6 +120,8 @@ flowchart LR
   `SeverityNumber`, `Body` (only its length), `DurationMs`, `Failed`, `TraceID`,
   `SpanID` and `Finite` from them, so the agents see OpenTelemetry, Application
   Insights and Container Insights alike and name the `Source` of each finding.
+  Missing mirrors do not block setup. The same functions serve OpenTelemetry
+  immediately and include each mirror after [registration](deployment.md#use-the-existing-eventhouse).
   The KQL stage refuses to run until all three functions exist with those
   columns and types. Column order is not part of the contract, and the real
   `AiopsRequests` does not start with `Timestamp`.
@@ -560,8 +562,9 @@ healthy signal) and whether both agents exist. Then check by hand:
 
 1. In the Eventhouse, run `SreAgentFreshness(15m)` and
    `SreAgentInvestigationsEffective() | take 5`. Expect one row per source: a
-   mirrored `AppRequests` row appears next to `OTELTraces`, and a source with only
-   unrecorded outcomes shows `invalid-data`, not `seen`.
+   mirrored `AppRequests` row appears next to `OTELTraces`. An absent mirror
+   shows `no-data`, and a source with only unrecorded outcomes shows
+   `invalid-data`, not `seen`.
 2. In the app, open **SRE Agent**. Expect: configured, ledger ready, the agent host,
    and your Data Agent and Operations Agent links as found or missing.
 3. On a test monitoring page, select **Investigate with SRE Agent**. Expect the
