@@ -142,6 +142,32 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn(f"--resource {resource} --query expiresOn -o tsv", message)
         self.assertNotIn("private", message)
 
+    def test_stale_graph_token_stops_principal_lookup_with_safe_sign_in_instructions(self):
+        error = subprocess.CalledProcessError(1, ["az"], stderr=(
+            "ERROR: Continuous access evaluation resulted in challenge with result: "
+            "InteractionRequired and code: TokenCreatedWithOutdatedPolicies\nprivate challenge details"
+        ))
+        with patch.object(bootstrap.shutil, "which", return_value="az"), patch.object(
+            bootstrap.subprocess, "run", side_effect=error,
+        ) as run:
+            with self.assertRaises(bootstrap.FabricError) as caught:
+                bootstrap.deployment_principal(bootstrap.azure_json, APP, ADMIN)
+        run.assert_called_once()
+        message = str(caught.exception)
+        self.assertIn("TokenCreatedWithOutdatedPolicies", message)
+        self.assertIn('az login --tenant "$AZURE_TENANT_ID" --scope https://graph.microsoft.com/.default', message)
+        self.assertIn("bash setup.sh --check-permissions", message)
+        self.assertNotIn("private", message)
+
+    def test_graph_access_denied_is_not_reported_as_a_stale_token(self):
+        error = subprocess.CalledProcessError(1, ["az"], stderr="ERROR: Authorization_RequestDenied")
+        with patch.object(bootstrap.shutil, "which", return_value="az"), patch.object(
+            bootstrap.subprocess, "run", side_effect=error,
+        ):
+            with self.assertRaisesRegex(bootstrap.FabricError, "Authorization_RequestDenied") as caught:
+                bootstrap.deployment_principal(bootstrap.azure_json, APP, ADMIN)
+        self.assertNotIn("az login", str(caught.exception))
+
     def client(self, responses):
         opener = QueueOpener(responses)
         return bootstrap.FabricClient(token_provider=lambda: "test-token", opener=opener, sleep=lambda seconds: None), opener

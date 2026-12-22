@@ -53,6 +53,14 @@ def azure_json(*args, profile=None):
         raise FabricError("Cannot start Azure CLI.") from exc
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or "").strip()
+        if args[:3] == ("ad", "sp", "list") and "TokenCreatedWithOutdatedPolicies" in detail:
+            detail = (
+                "Microsoft Graph rejected the deployment login's token (TokenCreatedWithOutdatedPolicies). "
+                "Sign in again as the same identity in the same Azure CLI profile (AZURE_CONFIG_DIR).\n"
+                '  User: az login --tenant "$AZURE_TENANT_ID" --scope https://graph.microsoft.com/.default\n'
+                "  Service principal: repeat your service principal sign-in instead.\n"
+                '  Then: az account set --subscription "$AZURE_SUBSCRIPTION_ID" && bash setup.sh --check-permissions'
+            )
         raise FabricError(
             f"Azure CLI {' '.join(args[:3])} failed (exit {exc.returncode}): {detail}"
         ) from exc

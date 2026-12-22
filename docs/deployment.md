@@ -248,6 +248,24 @@ Entra directory lookups use the active Azure CLI tenant. If preflight reports
 an active tenant mismatch, select the subscription in the deployment profile
 with `az account set --subscription "$AZURE_SUBSCRIPTION_ID"` and retry.
 
+If `az ad sp list` reports `InteractionRequired` with
+`TokenCreatedWithOutdatedPolicies`, Microsoft Graph rejected the deployment
+login's token under the current access policies. This does not establish
+that a role is missing. Keep the same `AZURE_CONFIG_DIR`. For a **user**
+login, run the following in the Bash session with your setup variables set:
+
+```bash
+az login --tenant "$AZURE_TENANT_ID" --scope https://graph.microsoft.com/.default &&
+az account set --subscription "$AZURE_SUBSCRIPTION_ID" &&
+bash setup.sh --check-permissions
+```
+
+For a **service principal** deployment, repeat the
+[service principal sign-in](#run-setup-from-a-service-principal-profile)
+instead of signing in as a user, then rerun the permission check. If the
+challenge persists, ask your Entra administrator to review the Microsoft
+Graph sign-in and Conditional Access results for that identity.
+
 Preflight uses the same read-only `az provider show` lookup as deployment.
 To check a provider in the current Bash session:
 
