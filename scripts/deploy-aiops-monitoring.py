@@ -178,12 +178,25 @@ def preflight(client, uri, database, stages):
                 raise Error(f'{name} must match fabric/oncall.kql in column order and types.')
 
     if 'monitoring' in stages:
-        sources = {'AppRequests': 'DurationMs, Success', 'AppTraces': 'Message', 'ContainerLogV2': 'LogMessage'}
-        for name, columns in sources.items():
-            fields, rows = read(name, f"external_table('{name}') | where TimeGenerated >= ago(15m) "
-                                      f"| project {columns} | take 1 | count")
+        def check_source(name, query):
+            fields, rows = read(name, query + ' | take 1 | count')
             if fields != [('Count', 'long')] or rows not in ([[0]], [[1]]) or type(rows[0][0]) is not int:
                 raise Error(f'Unexpected read check result for {name}.')
+
+        sources = {'AppRequests': 'DurationMs, Success', 'AppTraces': 'Message', 'ContainerLogV2': 'LogMessage'}
+        names = ', '.join(f"'{name}'" for name in sources)
+        tables = bootstrap.kusto_rows(client, uri, database,
+                                      f'.show external tables | where TableName in ({names}) | project TableName', mgmt=True)
+        registered = {row.get('TableName') for row in tables}
+        if len(registered) != len(tables) or not registered.issubset(sources):
+            raise Error('Unexpected external table inventory.')
+        for name, columns in sources.items():
+            if name not in registered:
+                print(f'{name}: not registered; combined queries will report no-data for this source.')
+                continue
+            check_source(name, f"external_table('{name}') | where TimeGenerated >= ago(15m) | project {columns}")
+        for name, timestamp in (('OTELLogs', 'Timestamp'), ('OTELTraces', 'StartTime'), ('OTELMetrics', 'Timestamp')):
+            check_source(name, f'{name} | where {timestamp} >= ago(15m)')
     print('Verified database prerequisites for the deployment identity: ' + ', '.join(stages))
 
 

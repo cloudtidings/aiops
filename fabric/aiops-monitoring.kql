@@ -1,18 +1,19 @@
-// Optional, after schema.kql and the three external Delta tables. Apply in order.
+// Apply in order after schema.kql. Resolve required inputs outside fuzzy unions.
+// Cast mirrored timestamps so missing external tables cannot split Timestamp by type.
 // Pin required source/service pairs here even when they have never reported.
 .create-merge table AiopsExpected (Source:string, Service:string)
 
 .create-or-alter function with (folder='AIOps') AiopsLogs(lookback:timespan) {
-    union
-        (OTELLogs
+    let direct=OTELLogs
         | where Timestamp between (ago(lookback) .. now())
         | project Timestamp, Source='OTELLogs', Service=tostring(ResourceAttributes['service.name']),
             SeverityNumber=toint(SeverityNumber), Body, TraceID, SpanID, ResourceAttributes, LogsAttributes,
-            Finite=tobool(ResourceAttributes['demo.synthetic']) == true and tostring(ResourceAttributes['deployment.environment.name']) == 'demo' and isempty(ResourceAttributes['k8s.cluster.name'])),
+            Finite=tobool(ResourceAttributes['demo.synthetic']) == true and tostring(ResourceAttributes['deployment.environment.name']) == 'demo' and isempty(ResourceAttributes['k8s.cluster.name']);
+    union isfuzzy=true direct,
         (external_table('AppTraces')
         | where TimeGenerated between (ago(lookback) .. now())
         | extend Level=toint(column_ifexists('SeverityLevel', int(null))), Props=parse_json(tostring(column_ifexists('Properties','')))
-        | project Timestamp=TimeGenerated, Source='AppTraces', Service=coalesce(tostring(column_ifexists('AppRoleName','')), tostring(Props['service.name'])),
+        | project Timestamp=todatetime(TimeGenerated), Source='AppTraces', Service=coalesce(tostring(column_ifexists('AppRoleName','')), tostring(Props['service.name'])),
             SeverityNumber=toint(case(Level == 0, 5, Level == 1, 9, Level == 2, 13, Level == 3, 17, Level == 4, 21, long(null))),
             Body=tostring(Message), TraceID=tostring(column_ifexists('OperationId','')), SpanID=tostring(column_ifexists('ParentId','')),
             ResourceAttributes=dynamic({}), LogsAttributes=dynamic({}), Finite=false),
@@ -20,7 +21,7 @@
         | where TimeGenerated between (ago(lookback) .. now())
         | extend Record=parse_json(tostring(LogMessage)), Meta=parse_json(tostring(column_ifexists('KubernetesMetadata','')))
         | extend Level=tolower(coalesce(tostring(column_ifexists('LogLevel','')), tostring(Record.level)))
-        | project Timestamp=TimeGenerated, Source='ContainerLogV2',
+        | project Timestamp=todatetime(TimeGenerated), Source='ContainerLogV2',
             Service=coalesce(tostring(Record['service.name']), tostring(Meta.podLabels['app.kubernetes.io/name']), tostring(column_ifexists('ContainerName',''))),
             SeverityNumber=toint(case(Level in ('critical','fatal'), 21, Level == 'error', 17, Level in ('warn','warning'), 13, Level in ('info','information'), 9, Level in ('debug','trace'), 5, long(null))),
             Body=tostring(LogMessage), TraceID=coalesce(tostring(Record.trace_id), tostring(Record.traceId)), SpanID=coalesce(tostring(Record.span_id), tostring(Record.spanId)),
@@ -30,17 +31,17 @@
 
 // Keep both copies for source health. Never collapse siblings on TraceID alone.
 .create-or-alter function with (folder='AIOps') AiopsRequestSources(lookback:timespan) {
-    union
-        (OTELTraces
+    let direct=OTELTraces
         | where StartTime between (ago(lookback) .. now()) and SpanKind == 'SPAN_KIND_SERVER'
         | project Timestamp=StartTime, Source='OTELTraces', Service=tostring(ResourceAttributes['service.name']),
             DurationMs=(EndTime-StartTime)/1ms, Failed=case(SpanStatus == 'STATUS_CODE_ERROR', true, SpanStatus in ('STATUS_CODE_OK','STATUS_CODE_UNSET'), false, bool(null)),
             TraceID, SpanID, ParentID, SpanName, ResourceAttributes, TraceAttributes,
-            Finite=tobool(ResourceAttributes['demo.synthetic']) == true and tostring(ResourceAttributes['deployment.environment.name']) == 'demo' and isempty(ResourceAttributes['k8s.cluster.name'])),
+            Finite=tobool(ResourceAttributes['demo.synthetic']) == true and tostring(ResourceAttributes['deployment.environment.name']) == 'demo' and isempty(ResourceAttributes['k8s.cluster.name']);
+    union isfuzzy=true direct,
         (external_table('AppRequests')
         | where TimeGenerated between (ago(lookback) .. now())
         | extend Props=parse_json(tostring(column_ifexists('Properties','')))
-        | project Timestamp=TimeGenerated, Source='AppRequests', Service=coalesce(tostring(column_ifexists('AppRoleName','')), tostring(Props['service.name'])),
+        | project Timestamp=todatetime(TimeGenerated), Source='AppRequests', Service=coalesce(tostring(column_ifexists('AppRoleName','')), tostring(Props['service.name'])),
             DurationMs=toreal(DurationMs), Failed=not(tobool(Success)),
             TraceID=tostring(column_ifexists('OperationId','')), SpanID=tostring(column_ifexists('Id','')), ParentID=tostring(column_ifexists('ParentId','')),
             SpanName=tostring(column_ifexists('Name','request')), ResourceAttributes=dynamic({}), TraceAttributes=dynamic({}), Finite=false)
@@ -58,14 +59,15 @@
 }
 
 .create-or-alter function with (folder='AIOps') AiopsFreshness(asOf:datetime) {
+    let workload=union
+        (AiopsLogs(1d) | where not(Finite) | project Source, Service, Timestamp),
+        (OTELTraces | where StartTime >= ago(1d) | project Timestamp=StartTime, Source='OTELTraces', ResourceAttributes),
+        (OTELMetrics | where Timestamp >= ago(1d) and isempty(ResourceAttributes['aiops.collector']) | project Timestamp, Source='OTELMetrics', ResourceAttributes);
     let seen=materialize(
-        union
-            (AiopsLogs(1d) | where not(Finite) | project Source, Service, Timestamp),
+        union isfuzzy=true workload,
             (external_table('AppRequests') | where TimeGenerated >= ago(1d)
              | extend Props=parse_json(tostring(column_ifexists('Properties','')))
-             | project Timestamp=TimeGenerated, Source='AppRequests', Service=coalesce(tostring(column_ifexists('AppRoleName','')), tostring(Props['service.name']))),
-            (OTELTraces | where StartTime >= ago(1d) | project Timestamp=StartTime, Source='OTELTraces', ResourceAttributes),
-            (OTELMetrics | where Timestamp >= ago(1d) and isempty(ResourceAttributes['aiops.collector']) | project Timestamp, Source='OTELMetrics', ResourceAttributes)
+             | project Timestamp=todatetime(TimeGenerated), Source='AppRequests', Service=coalesce(tostring(column_ifexists('AppRoleName','')), tostring(Props['service.name'])))
         | where Timestamp <= asOf
         | where not(tobool(ResourceAttributes['demo.synthetic']) == true and tostring(ResourceAttributes['deployment.environment.name']) == 'demo' and isempty(ResourceAttributes['k8s.cluster.name']))
         | extend Service=coalesce(Service, tostring(ResourceAttributes['service.name']), 'unknown')
