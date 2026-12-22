@@ -431,6 +431,7 @@ print("Deployment Python:", sys.version.split()[0])' || fail "BLOCKED: Set PYTHO
     check_dependency 'az resource show' 'Install a current Azure CLI for the selected monitoring lookups.' az resource show --help
   fi
   if [[ "$ENABLE_AKS" == true ]]; then
+    tool mktemp
     check_dependency kubectl 'Install kubectl and add it to PATH.' kubectl version --client
     check_dependency 'Microsoft Azure kubelogin' 'Install Azure kubelogin with convert-kubeconfig --login azurecli support.' azure_kubelogin
     check_dependency helm 'Install Helm and add it to PATH.' helm version --short
@@ -801,7 +802,7 @@ if [[ "$ENABLE_AKS_CONTAINER_INSIGHTS" == true || "$ENABLE_RUM" == true ]]; then
     [[ "${law,,}" == "${expected_law,,}" ]] || fail "Runtime workspace does not match LOG_ANALYTICS_RESOURCE_GROUP and LOG_ANALYTICS_WORKSPACE."
   fi
 fi
-if [[ "$ENABLE_AKS" == true ]]; then
+deploy_aks_and_rum() {
   if [[ "$PROVISION_AKS" == true ]]; then
     mkdir -p "$OUTPUT_DIR/aks"
     aks_parameters=("location=$LOCATION" \
@@ -832,7 +833,6 @@ if any(r["changeType"] == "Delete" for r in p["changes"]): sys.exit("AKS what-if
       > "$AKS_HELM_VALUES"
   fi
   export AKS_CLUSTER
-  export KUBECONFIG="${KUBECONFIG:-$OUTPUT_DIR/aks-demo.config}"
   # An existing cluster must already trust this collector identity. Never change
   # an unrelated cluster's federated credentials through the reuse path.
   az aks get-credentials --resource-group "$DEMO_RESOURCE_GROUP" --name "$AKS_CLUSTER" --file "$KUBECONFIG"
@@ -843,8 +843,8 @@ if any(r["changeType"] == "Delete" for r in p["changes"]): sys.exit("AKS what-if
     --set-string "kusto.clusterUri=$KUSTO_CLUSTER_URI" --set-string "kusto.database=$KUSTO_DATABASE" \
     --set-string "workloadIdentity.clientId=$COLLECTOR_CLIENT_ID" \
     --set-string "workloadIdentity.tenantId=$COLLECTOR_TENANT_ID" --wait --timeout 10m
-fi
-if [[ "$ENABLE_RUM" == true ]]; then
+
+  [[ "$ENABLE_RUM" == true ]] || return 0
   az deployment group create --name aiops-rum --resource-group "$RESOURCE_GROUP" \
     --template-file infra/optional/rum.bicep --parameters "logAnalyticsWorkspaceId=$law" --output none
   "$PYTHON" scripts/bootstrap-fabric.py "${workspace_args[@]}" \
@@ -870,6 +870,18 @@ if [[ "$ENABLE_RUM" == true ]]; then
     --wait --timeout 10m
   "$PYTHON" scripts/deploy-fabric-dashboard.py --workspace-id "$FABRIC_WORKSPACE_ID" \
     --database-name "$KUSTO_DATABASE" --subjects rum > "$OUTPUT_DIR/rum-dashboards.local.json"
+}
+if [[ "$ENABLE_AKS" == true ]]; then
+  # A recreated cluster can have the same name but different credentials.
+  aks_config_dir="$(mktemp -d "$OUTPUT_DIR/.aks-kubeconfig.XXXXXXXX")"
+  cleanup_aks_config() {
+    rm -f -- "$aks_config_dir/config"
+    rmdir -- "$aks_config_dir"
+  }
+  trap cleanup_aks_config EXIT
+  KUBECONFIG="$aks_config_dir/config" deploy_aks_and_rum
+  trap - EXIT
+  cleanup_aks_config
 fi
 if [[ "$ENABLE_EVENT_HUBS" == true ]]; then
   receiver_id="$("$PYTHON" scripts/bootstrap-fabric.py --event-hubs-receiver "${workspace_args[@]}")" \

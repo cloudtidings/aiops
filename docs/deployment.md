@@ -620,8 +620,14 @@ The template creates neither the monitoring foundation nor its identity.
 Do not deploy Bicep over a Terraform-managed cluster without a separate ownership
 transfer; use `PROVISION_AKS=false` to reuse one. The
 [Terraform wrapper](../infra/optional/aks-demo/main.tf) remains available for
-separate manual deployments, but is not called by the setup script. `KUBECONFIG`
-defaults to an isolated file under `output/`.
+separate manual deployments, but is not called by the setup script.
+
+For new and reused clusters, setup downloads fresh credentials into a temporary
+directory under `OUTPUT_DIR` (default `output/`). It uses that kubeconfig for
+`kubelogin`, `kubectl` and Helm, including the optional RUM upgrade, then removes
+it on success or failure. If a previous run stopped at an overwrite prompt,
+rerun setup with the same options. You do not need to delete or overwrite your
+`KUBECONFIG` or an older `output/aks-demo.config`.
 
 Setup enables [Container Insights](https://learn.microsoft.com/azure/azure-monitor/containers/kubernetes-monitoring-enable)
 on the managed cluster, **not VM Insights**. It does not install the Dependency

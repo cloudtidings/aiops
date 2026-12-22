@@ -997,7 +997,7 @@ class SetupTests(unittest.TestCase):
 
     def test_aks_rerun_preserves_existing_kubeconfig_and_cleans_up_run_credentials(self):
         for custom, fail in ((False, False), (True, False), (True, True)):
-            with self.subTest(custom=custom, fail=fail), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(custom=custom, fail=fail), tempfile.TemporaryDirectory(prefix="aks output ") as directory:
                 output = Path(directory)
                 original = output / ("shared config" if custom else "aks-demo.config")
                 original.write_text("previous cluster")
@@ -1012,6 +1012,7 @@ class SetupTests(unittest.TestCase):
                 run_config = Path(credentials[credentials.index("--file") + 1])
                 self.assertNotEqual(run_config, original)
                 self.assertFalse(run_config.exists())
+                self.assertFalse(run_config.parent.exists())
                 upgrades = [cmd for cmd in commands if cmd[:2] == ["helm", "upgrade"]]
                 if fail:
                     self.assertNotEqual(result.returncode, 0)
