@@ -261,6 +261,11 @@ elif kind in ("python", "python3.15", "python3"):
     elif args and args[0].endswith("deploy-aiops-monitoring.py") and "--preflight" in args:
         if os.environ.get("FAIL_PREFLIGHT"):
             sys.exit("Cannot read AppRequests")
+        if "--setup-values" in args:
+            final = any("--setup-attempt" in cmd and "final" in cmd
+                        for cmd in map(json.loads, Path(os.environ["COMMAND_LOG"]).read_text().splitlines()))
+            key = "FAKE_MISSING_FINAL" if final else "FAKE_MISSING_INITIAL"
+            print("MISSING_MIRRORS=" + os.environ.get(key, "none"))
     elif args and args[0].endswith("deploy-aiops-monitoring.py") and "--setup-oncall" in args:
         if os.environ.get("FAIL_ONCALL"):
             sys.exit("Fabric did not confirm OnCallRoster Table Ingestor")
@@ -1040,6 +1045,32 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(commands[check], commands[recheck])
         self.assertNotIn("Setup failed", result.stderr)
         self.assertNotIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
+
+    def test_nonempty_catalog_retries_missing_mirrors_once_after_agent_setup(self):
+        for final in ("none", "ContainerLogV2"):
+            with self.subTest(final=final):
+                result, commands = self.run_setup(
+                    ENABLE_AZMON_CATALOG="true", ENABLE_DATA_AGENT="true",
+                    LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
+                    AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
+                    FAKE_MISSING_INITIAL="AppRequests, AppTraces, ContainerLogV2", FAKE_MISSING_FINAL=final,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual([cmd[-1] for cmd in commands if "--setup-attempt" in cmd], ["initial", "final"])
+                agent, = [i for i, cmd in enumerate(commands) if "data-agent" in cmd]
+                check, recheck = [i for i, cmd in enumerate(commands) if "--preflight" in cmd]
+                self.assertLess(check, agent)
+                self.assertLess(agent, recheck)
+                self.assertEqual(sum("--install-kql" in cmd for cmd in commands), 1)
+                if final == "none":
+                    self.assertNotIn("sync pending", result.stderr)
+                    self.assertNotIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
+                else:
+                    self.assertIn("sync pending", result.stderr)
+                    self.assertIn("ContainerLogV2", result.stderr)
+                    self.assertNotIn("No Log Analytics tables were discovered", result.stderr)
+                    self.assertIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
+                    self.assertIn("--preflight monitoring", result.stderr)
 
     def test_still_empty_catalog_publishes_combined_app_and_agents_and_prints_reusable_sync_command(self):
         result, commands = self.run_setup(

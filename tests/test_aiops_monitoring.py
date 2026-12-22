@@ -93,6 +93,24 @@ class MonitoringTests(unittest.TestCase):
             m.preflight(client, 'uri', 'db', ['monitoring'])
         client.execute_schema_commands.assert_not_called()
 
+    def test_setup_values_report_only_unregistered_mirrors_not_empty_reads(self):
+        frames = [{'FrameType': 'DataSetHeader'},
+                  {'TableKind': 'PrimaryResult', 'Columns': [{'ColumnName': 'Count', 'ColumnType': 'long'}],
+                   'Rows': [[0]]},
+                  {'FrameType': 'DataSetCompletion', 'HasErrors': False}]
+        tables = ['AppRequests', 'AppTraces', 'ContainerLogV2']
+        with patch.object(m.bootstrap, 'FabricClient'), patch.object(m, 'resolve', return_value=(TARGET, 'uri')), \
+                patch.object(m.bootstrap, 'kusto_rows') as show, patch.object(m, 'query_frames', return_value=frames):
+            for registered, expected in (([], ', '.join(tables)), (tables[:2], 'ContainerLogV2'), (tables, 'none')):
+                show.return_value = [{'TableName': name} for name in registered]
+                with self.subTest(registered=registered), contextlib.redirect_stdout(io.StringIO()) as out:
+                    m.main(['--setup-values', '--preflight', 'monitoring'])
+                    self.assertIn('MISSING_MIRRORS=' + expected, out.getvalue().splitlines())
+            show.return_value = []
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                m.main(['--preflight', 'monitoring'])
+                self.assertNotIn('MISSING_MIRRORS=', out.getvalue())
+
     def test_preflight_rejects_a_different_workspace_before_querying_it(self):
         client = Mock()
         client.list_all.return_value = [{'id': str(uuid.uuid4()), 'displayName': 'Example'}]

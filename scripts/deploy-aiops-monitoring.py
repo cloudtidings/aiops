@@ -177,6 +177,7 @@ def preflight(client, uri, database, stages):
             if actual != expected or rows:
                 raise Error(f'{name} must match fabric/oncall.kql in column order and types.')
 
+    missing_mirrors = []
     if 'monitoring' in stages:
         def check_source(name, query):
             fields, rows = read(name, query + ' | take 1 | count')
@@ -192,12 +193,14 @@ def preflight(client, uri, database, stages):
             raise Error('Unexpected external table inventory.')
         for name, columns in sources.items():
             if name not in registered:
+                missing_mirrors.append(name)
                 print(f'{name}: not registered; combined queries will report no-data for this source.')
                 continue
             check_source(name, f"external_table('{name}') | where TimeGenerated >= ago(15m) | project {columns}")
         for name, timestamp in (('OTELLogs', 'Timestamp'), ('OTELTraces', 'StartTime'), ('OTELMetrics', 'Timestamp')):
             check_source(name, f'{name} | where {timestamp} >= ago(15m)')
     print('Verified database prerequisites for the deployment identity: ' + ', '.join(stages))
+    return missing_mirrors
 
 
 def setup_oncall(client, uri, args):
@@ -356,6 +359,8 @@ def main(argv=None):
     parser.add_argument('--database', default='AIops')
     parser.add_argument('--app', default='rti-aiops-app')
     parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--setup-values', action='store_true',
+                        help='Report missing mirror registrations to setup.sh with --preflight monitoring.')
     parser.add_argument('--tenant-id', type=bootstrap.uuid_argument)
     parser.add_argument('--oncall-principal-type', choices=('Group', 'User'), default='Group')
     actions = parser.add_mutually_exclusive_group()
@@ -366,6 +371,8 @@ def main(argv=None):
     for action in ('install-kql', 'enable', 'disable', 'test-delivery', 'verify-delivery', 'stop-test', 'watch'):
         actions.add_argument('--' + action, action='store_true')
     args = parser.parse_args(argv)
+    if args.setup_values and 'monitoring' not in (args.preflight or ()):
+        parser.error('--setup-values requires --preflight monitoring')
     if args.setup_oncall:
         if not args.workspace_id or not args.tenant_id or not re.fullmatch(r'[A-Za-z0-9_.-]+', args.database):
             parser.error('--setup-oncall requires --workspace-id, --tenant-id and a valid database name')
@@ -393,7 +400,9 @@ def main(argv=None):
         return
     target, uri = resolve(client, args)
     if args.preflight:
-        preflight(client, uri, args.database, args.preflight)
+        missing = preflight(client, uri, args.database, args.preflight)
+        if args.setup_values:
+            print('MISSING_MIRRORS=' + (', '.join(missing) or 'none'))
     elif args.install_kql:
         client.execute_schema_commands(uri, args.database, commands)
         watch(client, uri, args.database)
