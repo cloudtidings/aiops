@@ -119,8 +119,9 @@ client secret. **Service Principal** remains an explicit option. Choose
 **custom** to select individual stages or omit mirroring.
 
 RTI AIOps and the Fabric agents use OpenTelemetry together with available
-Azure Monitor tables. If discovery stays empty, setup retries at the end
-and prints [sync instructions](docs/deployment.md#create-the-mirrored-catalog)
+Azure Monitor tables. With catalog sync enabled, setup retries once at the
+end if discovery stays empty or a combined telemetry table is not registered.
+If any are still missing, setup prints [sync instructions](docs/deployment.md#create-the-mirrored-catalog)
 instead of blocking the app or agents.
 
 Press Enter to accept the displayed defaults. Review the summary and type

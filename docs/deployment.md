@@ -956,11 +956,20 @@ Fabric [lists only tables that recently received streaming data](https://learn.m
 Before creating a root catalog, the helper retries an empty list once after
 30 seconds on `--apply`. Preview checks once. Setup also retries an existing
 running catalog if both discovery and table status are empty. If still empty,
-`setup.sh` defers **only the sync**. It finishes the selected stages, including
-app publishing and Fabric agent setup, then checks once more. If tables now
-appear, setup registers them and rechecks the monitoring inputs when enabled.
+`setup.sh` defers **only the sync**.
 
-If the final check is also empty, **setup exits successfully with a warning**.
+With catalog sync and shared monitoring KQL enabled, setup also schedules a
+final sync if **any** of `AppRequests`, `AppTraces` or `ContainerLogV2` is not
+registered in the target database, even when it registered other tables.
+A registered table with zero recent rows does not trigger a retry. Disabling
+catalog sync still allows combined queries and never triggers a sync.
+
+Setup finishes the selected stages, including app publishing and Fabric agent
+setup, then retries the catalog once, registers newly available tables and
+rechecks the monitoring inputs. If discovery is still empty or registrations
+are still missing, **setup exits successfully with a warning** and prints
+the reason and sync instructions. For partial results it lists only the
+tables still missing from the final preflight.
 Permission failures, failed mirroring, mismatched registrations and query
 errors still stop setup. The standalone catalog command reports empty discovery
 as an error so it cannot be mistaken for a completed sync.

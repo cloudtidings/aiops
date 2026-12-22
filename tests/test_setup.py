@@ -1047,27 +1047,29 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
 
     def test_nonempty_catalog_retries_missing_mirrors_once_after_agent_setup(self):
-        for final in ("none", "ContainerLogV2"):
-            with self.subTest(final=final):
+        for initial, final in (("AppTraces", "none"), ("AppRequests, AppTraces, ContainerLogV2", "ContainerLogV2")):
+            with self.subTest(initial=initial, final=final):
                 result, commands = self.run_setup(
                     ENABLE_AZMON_CATALOG="true", ENABLE_DATA_AGENT="true",
                     LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
                     AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
-                    FAKE_MISSING_INITIAL="AppRequests, AppTraces, ContainerLogV2", FAKE_MISSING_FINAL=final,
+                    FAKE_MISSING_INITIAL=initial, FAKE_MISSING_FINAL=final,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual([cmd[-1] for cmd in commands if "--setup-attempt" in cmd], ["initial", "final"])
+                first, retry = [i for i, cmd in enumerate(commands) if "--setup-attempt" in cmd]
+                self.assertEqual([commands[first][-1], commands[retry][-1]], ["initial", "final"])
                 agent, = [i for i, cmd in enumerate(commands) if "data-agent" in cmd]
                 check, recheck = [i for i, cmd in enumerate(commands) if "--preflight" in cmd]
                 self.assertLess(check, agent)
-                self.assertLess(agent, recheck)
+                self.assertLess(agent, retry)
+                self.assertLess(retry, recheck)
                 self.assertEqual(sum("--install-kql" in cmd for cmd in commands), 1)
                 if final == "none":
                     self.assertNotIn("sync pending", result.stderr)
                     self.assertNotIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
                 else:
                     self.assertIn("sync pending", result.stderr)
-                    self.assertIn("ContainerLogV2", result.stderr)
+                    self.assertIn("Unregistered monitoring tables: ContainerLogV2.", result.stderr)
                     self.assertNotIn("No Log Analytics tables were discovered", result.stderr)
                     self.assertIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
                     self.assertIn("--preflight monitoring", result.stderr)
@@ -1128,6 +1130,7 @@ class SetupTests(unittest.TestCase):
             with self.subTest(catalog=enabled):
                 result, commands = self.run_setup(
                     ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ENABLE_AZMON_CATALOG=enabled,
+                    FAKE_MISSING_INITIAL="AppTraces" if enabled == "false" else "none",
                     LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
                     AZURE_DEPLOYMENT_APP_ID=CLIENT, FABRIC_SP_PROFILE="isolated-profile",
                     AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
