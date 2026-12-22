@@ -16,12 +16,12 @@ param collectorImage string
 param emitterImage string
 param deployDemoJob bool = true
 
-var collectorName = 'frti-collector-${nameSuffix}'
+var collectorName = 'aiops-collector-${nameSuffix}'
 
 // Platform diagnostics for the collector and demo job. Application OTLP
 // telemetry goes to Fabric instead, through the exporter.
 resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
-  name: 'frti-platform-${nameSuffix}'
+  name: 'aiops-platform-${nameSuffix}'
   location: location
   tags: tags
   properties: {
@@ -37,7 +37,7 @@ resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
 }
 
 resource environment 'Microsoft.App/managedEnvironments@2025-07-01' = {
-  name: 'frti-env-${nameSuffix}'
+  name: 'aiops-env-${nameSuffix}'
   location: location
   tags: tags
   properties: {
@@ -160,7 +160,7 @@ module demoJob './demo-job.bicep' = if (deployDemoJob) {
   params: {
     location: location
     tags: tags
-    jobName: 'frti-synthetic-${nameSuffix}'
+    jobName: 'aiops-synthetic-${nameSuffix}'
     environmentId: environment.id
     collectorEndpoint: 'https://${collector.properties.configuration.ingress.fqdn}'
     emitterImage: emitterImage
