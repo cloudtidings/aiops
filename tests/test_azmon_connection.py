@@ -139,6 +139,8 @@ class ConnectionTests(unittest.TestCase):
             elif request.method == "GET" and path == ROLES + "?continuationToken=next":
                 stale = stale_readback and requests.count(("GET", ROLES)) == 2
                 response = {"value": list(roles) if stale else list(self.roles.values())}
+            elif request.method == "GET" and path.startswith(ROLES + "/"):
+                response = self.roles[path.rsplit("/", 1)[1]]
             elif ((request.method == "POST" and path == ROLES)
                   or (request.method == "PATCH" and path.startswith(ROLES + "/"))):
                 if grant_failure:
@@ -287,8 +289,24 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(requests.count(("GET", ROLES)), 3)
         self.sleep.assert_called_once()
 
+    def test_setup_rechecks_unclear_deployment_owner_by_assignment_id_without_regranting(self):
+        for kind in ("User", None, "servicePrincipal"):
+            with self.subTest(kind=kind):
+                owner = assignment(SP, kind, assignment_id=ASSIGNMENT)
+                if kind is None:
+                    del owner["principal"]["type"]
+                requests, _, failure, output = self.run_script(
+                    setup=True, mode="WorkspaceIdentity", reuse=True, caller_role="User",
+                    roles=[owner, assignment(ADMIN)], as_json=True)
+                self.assertIsNone(failure)
+                self.assertIn(("GET", f"{ROLES}/{ASSIGNMENT}"), requests)
+                self.assertTrue(all(method == "GET" for method, _ in requests))
+                self.assertEqual(json.loads(output), {"connectionId": CONNECTION, "sourceWorkspaceId": WORKSPACE})
+
     def test_setup_rejects_wrong_or_pending_owner_before_any_grants(self):
-        for role, error in ((assignment(SP, "User"), "expected ServicePrincipal"),
+        for role, error in ((assignment(SP, "User", "User"), "expected ServicePrincipal"),
+                            (assignment(SP, "Group"), "expected ServicePrincipal"),
+                            (assignment(SP, "User", "PendingOwner"), "ownership is pending"),
                             (assignment(ADMIN, "Group"), "FABRIC_ADMIN_PRINCIPAL_ID"),
                             (assignment(ADMIN, role="PendingOwner"), "ownership is pending")):
             with self.subTest(role=role):

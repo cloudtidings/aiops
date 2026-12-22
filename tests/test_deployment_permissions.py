@@ -27,6 +27,7 @@ CAPACITY = "00000000-0000-0000-0000-000000000006"
 WORKSPACE = "00000000-0000-0000-0000-000000000007"
 IDENTITY = "00000000-0000-0000-0000-000000000008"
 CONNECTION = "00000000-0000-0000-0000-000000000009"
+CONNECTION_ROLE = "00000000-0000-0000-0000-00000000000a"
 ROOT = f"/subscriptions/{SUB}"
 DEMO = ROOT + "/resourceGroups/demo"
 CONTRIBUTOR = "b24988ac-6180-42a0-ab88-20f7382dd24c"
@@ -148,6 +149,8 @@ class PermissionTests(unittest.TestCase):
             return 200, {}, self.workspace
         if path == "/connections/" + CONNECTION:
             return 200, {}, self.connection
+        if path == f"/connections/{CONNECTION}/roleAssignments/{CONNECTION_ROLE}":
+            return 200, {}, self.connection_role
         if path.endswith("/kqlDatabases/database"):
             return 200, {}, {"properties": {"parentEventhouseItemId": "eventhouse",
                                             "queryServiceUri": "https://example.kusto.fabric.microsoft.com"}}
@@ -630,6 +633,35 @@ class PermissionTests(unittest.TestCase):
         code, text = self.run_check(**options)
         self.assertEqual(code, 1)
         self.assertIn("does not match", text)
+
+    def test_unclear_deployment_owner_requires_matching_fabric_detail_and_graph_identity(self):
+        self.caller_type = "user"
+        self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
+        self.connection["myRole"] = "Owner"
+        options = dict(ENABLE_AZMON_CONNECTION="true", LOG_ANALYTICS_RESOURCE_GROUP="logs",
+                       LOG_ANALYTICS_WORKSPACE="source", AZMON_CONNECTION_ID=CONNECTION)
+        roles = f"/connections/{CONNECTION}/roleAssignments"
+        owner = {"id": CONNECTION_ROLE, "principal": {"id": SP, "type": "User"}, "role": "Owner"}
+        self.pages[roles] = [owner]
+        self.connection_role = dict(owner, principal={"id": SP, "servicePrincipalDetails": {"aadAppId": APP}})
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 0, text)
+        self.assertIn("Warning:", text)
+        self.assertIn("AZURE_DEPLOYMENT_APP_ID", text)
+        self.assertIn("1 Owner grant change", text)
+        self.assertIn(f"AZMON_CONNECTION_LOOKUP={CONNECTION}", text)
+
+        for detail in (dict(owner, id=SP), dict(owner, role="User"), dict(owner, role="PendingOwner"),
+                       dict(owner, principal={"id": ADMIN, "type": "ServicePrincipal"}),
+                       dict(owner, principal={"id": SP, "type": "ServicePrincipalProfile"}),
+                       dict(owner, principal={"id": SP, "servicePrincipalDetails": {"aadAppId": ADMIN}}),
+                       dict(owner, principal={"id": SP, "type": "User", "userDetails": {"userPrincipalName": "private"}})):
+            with self.subTest(detail=detail):
+                self.connection_role = detail
+                code, text = self.run_check(**options)
+                self.assertEqual(code, 1, text)
+                self.assertNotIn("AZMON_CONNECTION_LOOKUP=", text)
+                self.assertNotIn("private", text)
 
     def test_catalog_only_reuse_does_not_manage_connection_access(self):
         self.caller_type = "user"
