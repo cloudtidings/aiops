@@ -129,9 +129,10 @@ Press Enter to accept the displayed defaults. Review the summary and type
 and [private Key Vault setup](docs/deployment.md#optional-private-key-vault).
 
 For automation, [`setup.sh`](setup.sh) defaults to an offline plan; `--apply`
-uses environment variables without prompting. `--check-permissions` first
-[checks local dependencies](docs/deployment.md#permission-checks) for the
-selected stages, then runs read-only Azure and Fabric checks without deploying.
+uses environment variables without prompting. `--check-permissions`, `--apply`
+and confirmed interactive runs [install missing Azure CLI tools](docs/deployment.md#permission-checks)
+for the selected stages in your active CLI profile. `--check-permissions`
+then runs read-only Azure and Fabric checks without deploying.
 After those checks, each deployment creates or reuses the Fabric workspace and
 verifies Contributor access for
 `AZURE_DEPLOYMENT_APP_ID` and Admin access for `FABRIC_ADMIN_PRINCIPAL_ID`

@@ -275,6 +275,7 @@ show_plan() {
   printf 'Demo access: grant Azure Contributor to %s on that group only if missing.\n' "${AZURE_DEPLOYMENT_APP_ID:-<AZURE_DEPLOYMENT_APP_ID>}"
   printf 'Fabric: create or reuse %s; verify Contributor for AZURE_DEPLOYMENT_APP_ID and Admin for FABRIC_ADMIN_PRINCIPAL_ID (%s) before integration checks.\n' "$WORKSPACE_NAME" "$FABRIC_ADMIN_PRINCIPAL_TYPE"
   printf 'Fabric capacity: %s; Eventhouse / database: %s / %s\n' "${FABRIC_CAPACITY_ID:-<FABRIC_CAPACITY_ID>}" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
+  printf 'Preflight installs missing Bicep and required Azure CLI extensions in the active CLI profile.\n'
   printf 'Baseline: local dependencies -> read-only permission check -> workspace access -> register providers -> create missing resource groups -> verify demo access -> Azure foundation -> Eventhouse and database -> verified ingestor grant -> collector -> separate demo job\n'
   for flag in "${flags[@]}"; do
     printf '%s=%s\n' "$flag" "${!flag}"
@@ -375,10 +376,25 @@ check_dependency() {
     dependencies_ok=false
   fi
 }
-check_az_command() {
-  local extension=$1
+ensure_az_command() {
+  local package=$1 label
+  local -a probe install
   shift
-  check_dependency "az $*" "Run 'az extension add --name $extension --upgrade'." az "$@" --help
+  if [[ "$package" == bicep ]]; then
+    label='Bicep CLI'
+    probe=(az bicep version)
+    install=(az bicep install)
+  else
+    label="az $*"
+    probe=(az "$@" --help)
+    install=(az extension add --name "$package" --yes)
+  fi
+  if ! "${probe[@]}" >/dev/null 2>&1; then
+    printf '%s unavailable. Installing locally: %s\n' "$label" "${install[*]}"
+    "${install[@]}" || fail "BLOCKED: '${install[*]}' failed. Check download access and Azure CLI profile permissions. No cloud resources changed."
+    "${probe[@]}" >/dev/null || fail "BLOCKED: '${probe[*]}' still fails after '${install[*]}'. Check the Azure CLI version and profile. No cloud resources changed."
+  fi
+  printf 'PASS: %s.\n' "$label"
 }
 azure_kubelogin() {
   local help
@@ -392,11 +408,13 @@ check_dependencies() {
   "$PYTHON" -c 'import sys
 if sys.version_info < (3,10): sys.exit(1)
 print("Deployment Python:", sys.version.split()[0])' || fail "BLOCKED: Set PYTHON to a working Python 3.10+ interpreter."
-  check_dependency 'Bicep CLI' "Run 'az bicep install'." az bicep version
-  check_az_command containerapp containerapp show
-  if [[ "$RUN_DEMO" == true ]]; then check_az_command containerapp containerapp job start; fi
-  if [[ "$DEPLOY_GRAFANA" == true ]]; then check_az_command amg grafana data-source list; fi
-  if [[ "$ENABLE_RUM" == true ]]; then check_az_command application-insights monitor app-insights component show; fi
+  ensure_az_command bicep
+  ensure_az_command containerapp containerapp show
+  if [[ "$RUN_DEMO" == true ]]; then ensure_az_command containerapp containerapp job start; fi
+  if [[ "$DEPLOY_GRAFANA" == true ]]; then ensure_az_command amg grafana data-source list; fi
+  if [[ "$ENABLE_RUM" == true ]]; then
+    check_dependency 'az resource show' 'Install a current Azure CLI for the Application Insights lookup.' az resource show --help
+  fi
   if [[ "$ENABLE_AKS" == true ]]; then
     check_dependency kubectl 'Install kubectl and add it to PATH.' kubectl version --client
     check_dependency 'Microsoft Azure kubelogin' 'Install Azure kubelogin with convert-kubeconfig --login azurecli support.' azure_kubelogin
@@ -409,7 +427,7 @@ print("Deployment Python:", sys.version.split()[0])' || fail "BLOCKED: Set PYTHO
     check_dependency npm 'Install npm with Node.js.' npm --version
     check_dependency npx 'Install npx with npm.' npx --version
   fi
-  [[ "$dependencies_ok" == true ]] || fail "Dependency check failed. Resolve blockers before deploying. No changes made."
+  [[ "$dependencies_ok" == true ]] || fail "Dependency check failed. Resolve blockers before deploying. No cloud resources changed."
 }
 
 if [[ "$DEPLOY_GRAFANA" == true && "$mode" != --check-permissions ]]; then
@@ -522,7 +540,7 @@ if [[ "$mode" == --interactive ]]; then
   confirm 'Apply this deployment? Resources may incur charges'
 fi
 
-# Probe local commands without triggering Azure CLI downloads or consuming protected input.
+# Allow only explicit installs for selected stages, without consuming protected input.
 AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no AZURE_AUTO_UPGRADE_ENABLE=no AZURE_BICEP_CHECK_VERSION=false \
   check_dependencies </dev/null
 
@@ -534,19 +552,19 @@ if [[ "$DEPLOY_KEY_VAULT" == true ]]; then providers+=(Microsoft.KeyVault Micros
 permission_status=0
 permission_report="$("$PYTHON" scripts/check-deployment-permissions.py "${providers[@]}" </dev/null)" || permission_status=$?
 printf '%s\n' "$permission_report"
-(( permission_status == 0 )) || fail "Permission check failed. Resolve blockers before deploying. No changes made."
+(( permission_status == 0 )) || fail "Permission check failed. Resolve blockers before deploying. No cloud resources changed."
 log_parameters=()
 if [[ -n "${LOG_ANALYTICS_WORKSPACE:-}" ]]; then
   reuse_logs="$(setup_value LOG_ANALYTICS_WORKSPACE_EXISTS <<< "$permission_report")"
   [[ "$reuse_logs" == true || "$reuse_logs" == false ]] \
-    || fail "Could not verify the selected Log Analytics workspace. No changes made."
+    || fail "Could not verify the selected Log Analytics workspace. No cloud resources changed."
   log_parameters=("logAnalyticsResourceGroup=$LOG_ANALYTICS_RESOURCE_GROUP" \
     "logAnalyticsWorkspaceName=$LOG_ANALYTICS_WORKSPACE" "reuseLogAnalyticsWorkspace=$reuse_logs")
 fi
 if [[ -n "$PLATFORM_DCR_NAME" ]]; then
   reuse_dcr="$(setup_value PLATFORM_DCR_EXISTS <<< "$permission_report")"
   [[ "$reuse_dcr" == true || "$reuse_dcr" == false ]] \
-    || fail "Could not verify the selected platform DCR. No changes made."
+    || fail "Could not verify the selected platform DCR. No cloud resources changed."
   log_parameters+=("platformDcrName=$PLATFORM_DCR_NAME" "reusePlatformDcr=$reuse_dcr")
 fi
 if [[ "$mode" == --check-permissions ]]; then exit 0; fi
@@ -791,9 +809,11 @@ if [[ "$ENABLE_RUM" == true ]]; then
     --namespace-name "$hub_namespace" --name "$hub_name" --query id -o tsv)"
   az role assignment create --assignee-object-id "$COLLECTOR_PRINCIPAL_ID" \
     --assignee-principal-type ServicePrincipal --role "Azure Event Hubs Data Receiver" --scope "$hub_id" --output none
-  connection_string="$(az monitor app-insights component show --app "$insights" \
-    --resource-group "$RESOURCE_GROUP" --query connectionString -o tsv)"
-  [[ -n "$connection_string" ]] || fail "Application Insights returned no connection string."
+  connection_string="$(az resource show --resource-group "$RESOURCE_GROUP" --name "$insights" \
+    --resource-type Microsoft.Insights/components --api-version 2020-02-02 --query properties.ConnectionString -o tsv)" \
+    || fail "Failed to read the Application Insights connection string for $insights."
+  connection_string="${connection_string%$'\r'}"
+  [[ -n "$connection_string" && "$connection_string" != null ]] || fail "Application Insights returned no connection string."
   helm upgrade otel-demo k8s/otel-demo --namespace otel-demo --reuse-values \
     --set rum.enabled=true --set-string "rum.connectionString=$connection_string" \
     --set rum.bridge.enabled=true --set-string "rum.bridge.eventHubNamespace=$hub_namespace.servicebus.windows.net" \

@@ -117,9 +117,20 @@ if kind in os.environ.get("FAIL_TOOLS", "").split():
 if kind == "kubelogin" and args == ["convert-kubeconfig", "--help"]:
     print(os.environ.get("KUBELOGIN_HELP", "--login string: devicecode, azurecli, spn"))
 elif kind == "az":
-    if args[-1:] == ["--help"]:
+    if args[:2] in (["bicep", "install"], ["extension", "add"]):
+        package = "bicep" if args[0] == "bicep" else args[args.index("--name") + 1]
+        if os.environ.get("FAIL_AZ_INSTALL") == package:
+            sys.exit("Download failed")
+        if os.environ.get("BROKEN_AZ_INSTALL") != package:
+            Path(__file__).with_name(package + ".installed").touch()
+        sys.exit(0)
+    if args[-1:] == ["--help"] or args == ["bicep", "version"]:
         assert os.environ.get("AZURE_EXTENSION_USE_DYNAMIC_INSTALL") == "no"
-        sys.exit(2 if os.environ.get("MISSING_AZ_COMMAND") in args else 0)
+        if set(args).intersection(os.environ.get("MISSING_AZ_COMMANDS", "").split()):
+            package = "amg" if args[0] == "grafana" else args[0]
+            if not Path(__file__).with_name(package + ".installed").exists():
+                sys.exit(2)
+        sys.exit(0)
     if args[:2] == ["account", "show"]:
         print(os.environ["AZURE_TENANT_ID"])
     elif args[:2] == ["provider", "show"]:
@@ -182,7 +193,10 @@ elif kind == "az":
         assert selector["query"] == selector["current"]["text"] == selector["current"]["value"] == database
     elif args[:3] == ["eventhubs", "eventhub", "show"]:
         print("/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.EventHub/namespaces/rum-test/eventhubs/browser-rum")
-    elif args[:3] == ["monitor", "app-insights", "component"]:
+    elif args[:2] == ["resource", "show"]:
+        assert args[args.index("--resource-type") + 1] == "Microsoft.Insights/components"
+        assert args[args.index("--name") + 1] == "rum-insights"
+        assert args[args.index("--query") + 1] == "properties.ConnectionString"
         print("InstrumentationKey=00000000-0000-0000-0000-000000000000;")
 elif kind in ("python", "python3.15", "python3"):
     if args and args[0].endswith("check-deployment-permissions.py"):
@@ -471,7 +485,7 @@ class SetupTests(unittest.TestCase):
         self.assert_read_only_preflight(
             commands, ["az", "containerapp", "job", "start", "--help"],
             ["az", "grafana", "data-source", "list", "--help"],
-            ["az", "monitor", "app-insights", "component", "show", "--help"],
+            ["az", "resource", "show", "--help"],
             ["kubectl", "version", "--client"], ["kubelogin", "convert-kubeconfig", "--help"],
             ["helm", "version", "--short"], ["node", "-e"], ["npm", "--version"], ["npx", "--version"],
         )
@@ -501,12 +515,39 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(any(cmd[0] in ("npm", "npx", "helm", "kubectl", "kubelogin")
                              or "scripts/check-deployment-permissions.py" in cmd for cmd in commands))
 
-    def test_missing_grafana_command_reports_the_extension_without_installing_it(self):
-        result, commands = self.run_setup("--check-permissions", DEPLOY_GRAFANA="true", MISSING_AZ_COMMAND="grafana")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("az extension add --name amg", result.stderr)
-        self.assertFalse(any(cmd[:2] == ["az", "extension"] or "scripts/check-deployment-permissions.py" in cmd
-                             for cmd in commands))
+    def test_permission_check_installs_and_rechecks_missing_azure_tools_in_deployment_profile(self):
+        result, commands = self.run_setup(
+            "--check-permissions", DEPLOY_GRAFANA="true", ENABLE_AKS="true", ENABLE_RUM="true", RUN_DEMO="true",
+            MISSING_AZ_COMMANDS="bicep containerapp grafana", AZURE_CONFIG_DIR="deployment-profile",
+            OPS_AGENT_PROFILE="ops user", EXPECT_OPS_PROFILE="ops user",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(commands[-1][:2], ["python", "scripts/check-deployment-permissions.py"])
+        self.assertFalse(any("application-insights" in cmd or "app-insights" in cmd for cmd in commands))
+        for install, probe in (
+            (["bicep", "install"], ["bicep", "version"]),
+            (["extension", "add", "--name", "containerapp", "--yes"], ["containerapp", "show", "--help"]),
+            (["extension", "add", "--name", "amg", "--yes"], ["grafana", "data-source", "list", "--help"]),
+        ):
+            self.assertEqual(commands.count(["az", *install]), 1)
+            index = commands.index(["az", *install])
+            self.assertEqual(commands[index - 1], ["az", *probe])
+            self.assertEqual(commands[index + 1], ["az", *probe])
+
+    def test_failed_or_ineffective_azure_install_blocks_before_cloud_access(self):
+        for mode, command, failure in (
+            ("--apply", "bicep", {"FAIL_AZ_INSTALL": "bicep"}),
+            ("--interactive", "containerapp", {"BROKEN_AZ_INSTALL": "containerapp"}),
+        ):
+            with self.subTest(mode=mode):
+                result, commands = self.run_setup(
+                    mode, answers=("",) * 7 + ("current", "yes"), MISSING_AZ_COMMANDS=command, **failure,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("BLOCKED:", result.stderr)
+                self.assertIn(command, result.stderr)
+                self.assertTrue(any(cmd[1:3] in (["bicep", "install"], ["extension", "add"]) for cmd in commands))
+                self.assertFalse(any("scripts/check-deployment-permissions.py" in cmd for cmd in commands))
 
     def test_permission_failure_precedes_profile_changes_workspace_and_all_writes(self):
         for mode in ("--apply", "--interactive", "--check-permissions"):
@@ -798,6 +839,8 @@ class SetupTests(unittest.TestCase):
         self.assertIn("reusePlatformDcr=true", runtime)
         insights = next(cmd for cmd in commands if "infra/optional/rum.bicep" in cmd)
         self.assertIn("logAnalyticsWorkspaceId=/subscriptions/test/resourceGroups/source-logs/providers/Microsoft.OperationalInsights/workspaces/shared", insights)
+        rum_helm = next(cmd for cmd in commands if "rum.enabled=true" in cmd)
+        self.assertIn("rum.connectionString=InstrumentationKey=00000000-0000-0000-0000-000000000000;", rum_helm)
         plan = next(cmd for cmd in commands if cmd[:4] == ["az", "deployment", "group", "what-if"])
         self.assertIn("--no-pretty-print", plan)
         bootstrap, rum, receiver = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("bootstrap-fabric.py")

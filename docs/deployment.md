@@ -219,16 +219,21 @@ Workspace Identity default.
 
 #### Permission checks
 
-`bash setup.sh --plan` is offline. `bash setup.sh --check-permissions` first
-checks the local tools for the selected stages. The same checks run before
-writes in `--apply` and after final confirmation in `--interactive`.
+`bash setup.sh --plan` is offline and installs nothing. `--check-permissions`,
+`--apply` and confirmed `--interactive` runs check local tools before contacting
+Azure or Fabric. **These checks can install local dependencies** in the active
+Azure CLI profile (`AZURE_CONFIG_DIR`). `--check-permissions` makes no cloud changes.
 
-- All deployments need Python 3.10+, Azure CLI, Bicep (`az bicep version`)
-  and `az containerapp show`. Starting the demo also needs `az containerapp job start`.
-- Grafana and RUM need the Grafana and Application Insights CLI commands,
-  respectively. Setup checks command help with automatic extension installation
-  disabled. If a command is missing, run the suggested `az extension add` command
-  and retry.
+- Install Azure CLI and Python 3.10+ yourself. Setup runs `az bicep install`
+  if `az bicep version` fails.
+- Setup uses built-in Container Apps commands when available. It installs the
+  `containerapp` extension only if `az containerapp show` or, with `RUN_DEMO=true`,
+  `az containerapp job start` is unavailable.
+- With `DEPLOY_GRAFANA=true`, setup installs the `amg` extension if
+  `az grafana data-source list` is unavailable.
+- With `ENABLE_RUM=true`, setup uses the built-in `az resource show` to read
+  the Application Insights connection string. No `application-insights`
+  extension or preview package is required.
 - AKS, including reuse of an existing cluster, needs `kubectl`, Helm and
   [Microsoft Azure kubelogin](https://azure.github.io/kubelogin/) with
   `convert-kubeconfig --login azurecli` support. These probes do not contact
@@ -236,7 +241,12 @@ writes in `--apply` and after final confirmation in `--interactive`.
 - Apps and stages that install monitoring KQL need Node.js 24+. Only apps
   also need `npm` and `npx`. The checks do not download or sign in to Rayfin.
 
-Resolve any `BLOCKED` dependencies before retrying. Once the local checks pass,
+Setup does not upgrade working tools. It rechecks each command after installation
+and stops before cloud checks if installation or verification fails. If blocked,
+check download access and write permissions for the active CLI profile, then
+retry `bash setup.sh --check-permissions` in the same shell.
+
+Once the local checks pass,
 setup reads the selected profiles, provider and resource state, effective Azure actions,
 Fabric roles, capacity or workspace, database administration and enabled
 integration prerequisites. It neither switches the active subscription nor
@@ -324,8 +334,8 @@ Before deploying Bicep, setup checks `RESOURCE_GROUP` and
 groups in `LOCATION` and reuses existing groups without updating them. A failed
 or inconclusive lookup stops the deployment. `--plan` makes no Azure calls.
 
-`--check-permissions` reports planned group creation and grants without making
-changes. On apply, [demo access setup](../scripts/setup-demo-access.py) checks
+`--check-permissions` reports planned group creation and grants without applying
+them. On apply, [demo access setup](../scripts/setup-demo-access.py) checks
 the deployment service principal's direct and inherited Azure **Contributor**
 or **Owner** access. If neither is present, it grants and verifies **Contributor**
 on `DEMO_RESOURCE_GROUP` only. It stops on unverified or conditional access
@@ -511,13 +521,13 @@ access is verified:
 
 | Variable | Behavior and additional requirements |
 | --- | --- |
-| `DEPLOY_GRAFANA` | Defaults to `true`; provisions Grafana, configures the managed-identity data source, and imports the three dashboards. Set `false` to omit it. If the Grafana commands are missing, run `az extension add --name amg --upgrade` before setup. |
+| `DEPLOY_GRAFANA` | Defaults to `true`; installs the `amg` CLI extension if needed, provisions Grafana, configures the managed-identity data source, and imports the three dashboards. Set `false` to omit it. |
 | `DEPLOY_FABRIC_DASHBOARDS` | Defaults to `true`; publishes the baseline native dashboards. |
 | `RUN_DEMO` | Starts one manual job in the demo group. It does not wait for telemetry acceptance. |
 | `UPDATE_SCHEMA` | Defaults to `true`; applies the reviewed baseline schema to an existing database. Set `false` to reuse the existing schema unchanged. |
 | `ENABLE_AKS` | Provisions the demo cluster through the [Bicep template](../infra/optional/aks-demo.bicep), then installs the chart. Requires Helm, kubectl, kubelogin, and `AKS_ADMIN_PRINCIPAL_ID`; Terraform is not required. |
 | `PROVISION_AKS` | Defaults to `true` when AKS is enabled. Set `false` to reuse `AKS_CLUSTER` in the demo group with an existing `AKS_HELM_VALUES` file and an already configured collector federated credential. |
-| `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. If the Application Insights commands are missing, run `az extension add --name application-insights --upgrade` before setup. See [RUM privacy and costs](rum.md). |
+| `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
 | `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. The [receiver identity](#event-hubs-receiver) is discovered automatically. This does **not** implement Eventstream/Kafka ingestion or projections. |
 | `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Installs shared KQL, deploys both apps, configures live access, then redeploys. RTI AIOps uses `combined` even when catalog sync or Activator deployment is disabled. See [the app guide](mock-apps.md). |
 | `AZMON_AUTH_MODE` | `WorkspaceIdentity` (default) or `ServicePrincipal`. Controls every enabled Azure Monitor stage, not the two independent Fabric bootstrap grants. |
@@ -625,8 +635,9 @@ end-to-end acceptance have not been executed for this repository.
 
 ## Prerequisites
 
-- A current Azure CLI, Bicep CLI available through `az bicep`, and Python 3.10 or
-  later on the deployment workstation. Python uses only its standard library.
+- A current Azure CLI and Python 3.10 or later on the deployment workstation.
+  The main script [installs missing Bicep and CLI extensions](#permission-checks).
+  Python uses only its standard library.
 - An Azure subscription and a region supporting the selected Fabric and Managed
   Grafana services. The examples use `westeurope`; confirm availability and data
   residency for your tenant.
@@ -660,7 +671,7 @@ end-to-end acceptance have not been executed for this repository.
 
 Run the commands from the repository root. Use a dedicated demo resource group
 and Fabric workspace so the final cleanup does not affect other workloads.
-If the Bicep CLI is missing, install it with `az bicep install` before compiling.
+For the manual steps below, run `az bicep install` before compiling if Bicep is missing.
 
 ## 1. Select the tenant and subscription
 
