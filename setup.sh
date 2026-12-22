@@ -322,7 +322,7 @@ show_plan() {
     fi
     if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
       printf 'Azure Monitor connection: %s. Existing connections must match the selected source and credential.\n' \
-        "${AZMON_CONNECTION_ID:-reuse a unique visible match or create ${AZMON_CONNECTION_NAME:-<connection>}}"
+        "${AZMON_CONNECTION_ID:-reuse a unique visible match${AZMON_CONNECTION_NAME:+ or create $AZMON_CONNECTION_NAME}}"
       printf 'Verify or grant connection Owner for AZURE_DEPLOYMENT_APP_ID and FABRIC_ADMIN_PRINCIPAL_ID (%s).\n' \
         "$FABRIC_ADMIN_PRINCIPAL_TYPE"
     fi
@@ -467,21 +467,18 @@ if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
     require KEY_VAULT_READER_PROFILE 'Azure CLI directory signed in as the user to grant connection Owner'
   fi
   if [[ "$mode" == --interactive && -z "${AZMON_CONNECTION_ID:-}" ]]; then
-    ask "AZMON_CONNECTION_ID (existing UUID, or Enter to find or create a $AZMON_AUTH_MODE connection)"
+    ask "AZMON_CONNECTION_ID (existing UUID, or Enter to search for a $AZMON_AUTH_MODE connection)"
     export AZMON_CONNECTION_ID="$REPLY"
+    if [[ -z "$AZMON_CONNECTION_ID" && -z "${AZMON_CONNECTION_NAME:-}" ]]; then
+      ask "AZMON_CONNECTION_NAME (name to create if missing, or Enter to reuse only)"
+      export AZMON_CONNECTION_NAME="$REPLY"
+    fi
   fi
-  if [[ -z "${AZMON_CONNECTION_ID:-}" ]]; then
-    if [[ "$mode" != --check-permissions ]]; then require AZMON_CONNECTION_NAME; fi
-  else
-    require AZMON_CONNECTION_ID
-  fi
-fi
-if [[ "$DEPLOY_KEY_VAULT" == true || ( "$ENABLE_AZMON_CONNECTION" == true && "$AZMON_AUTH_MODE" == ServicePrincipal &&
-      -z "${AZMON_CONNECTION_ID:-}" && "$mode" != --check-permissions ) ]]; then
-  require AZURE_KEY_VAULT_NAME
-  require AZURE_KEY_VAULT_SECRET_NAME 'secret name only, never the value'
+  if [[ -n "${AZMON_CONNECTION_ID:-}" ]]; then require AZMON_CONNECTION_ID; fi
 fi
 if [[ "$DEPLOY_KEY_VAULT" == true ]]; then
+  require AZURE_KEY_VAULT_NAME
+  require AZURE_KEY_VAULT_SECRET_NAME 'secret name only, never the value'
   require KEY_VAULT_VNET_RESOURCE_GROUP 'resource group of the existing VNet'
   require KEY_VAULT_VNET_NAME 'existing virtual network'
   require KEY_VAULT_SUBNET_NAME 'existing non-delegated private endpoint subnet'
@@ -576,6 +573,24 @@ if [[ -n "$PLATFORM_DCR_NAME" ]]; then
   log_parameters+=("platformDcrName=$PLATFORM_DCR_NAME" "reusePlatformDcr=$reuse_dcr")
 fi
 if [[ "$mode" == --check-permissions ]]; then exit 0; fi
+
+if [[ "$ENABLE_AZMON_CONNECTION" == true && -z "${AZMON_CONNECTION_ID:-}" ]]; then
+  connection_lookup="$(setup_value AZMON_CONNECTION_LOOKUP <<< "$permission_report")"
+  if [[ "$reuse_logs" == true && "$connection_lookup" =~ $uuid_pattern ]]; then
+    export AZMON_CONNECTION_ID="$connection_lookup"
+    printf 'Reusing verified Azure Monitor connection %s.\n' "$AZMON_CONNECTION_ID"
+  elif [[ ( "$reuse_logs" == true && "$connection_lookup" == none ) ||
+          ( "$reuse_logs" == false && "$connection_lookup" == deferred ) ]]; then
+    [[ "${AZMON_CONNECTION_NAME:-}" =~ [^[:space:]] ]] \
+      || fail "No matching connection confirmed. Set AZMON_CONNECTION_ID to reuse one or AZMON_CONNECTION_NAME to allow creation."
+    if [[ "$AZMON_AUTH_MODE" == ServicePrincipal && "$DEPLOY_KEY_VAULT" == false ]]; then
+      require AZURE_KEY_VAULT_NAME
+      require AZURE_KEY_VAULT_SECRET_NAME 'secret name only, never the value'
+    fi
+  else
+    fail "Inconclusive Azure Monitor connection lookup. No cloud resources changed."
+  fi
+fi
 
 # Reuse the selected CLI profile; never initiate or replace a shared login.
 az account set --subscription "$AZURE_SUBSCRIPTION_ID"

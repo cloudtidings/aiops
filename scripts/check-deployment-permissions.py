@@ -372,6 +372,7 @@ def check_monitor(checks, arm, deployment_id, workspace_principal, mode):
             if owners:
                 changes = azmon.connection_owner_plan(client, item, owners)
                 print(f"PASS: Existing Azure Monitor {mode} connection verified; {len(changes)} Owner grant change(s) planned.")
+                print(f"AZMON_CONNECTION_LOOKUP={item['id']}")
             else:
                 print(f"PASS: Existing Azure Monitor {mode} connection and required access match.")
             return
@@ -390,6 +391,8 @@ def check_monitor(checks, arm, deployment_id, workspace_principal, mode):
             checks.actions(source_access, scope, identity.ACTIONS)
     if reader:
         checks.unknown("Key Vault reader access and network reachability. No secret value is retrieved by this check.")
+    if connection:
+        print("AZMON_CONNECTION_LOOKUP=" + ("none" if source_id else "deferred"))
     return reader[1] if reader else None
 
 

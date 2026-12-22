@@ -11,6 +11,7 @@ SP = "ServicePrincipal"
 WORKSPACE = "WorkspaceIdentity"
 DEFAULT_AUTH_MODE = WORKSPACE
 SOURCE_TYPE = "AzureMonitorMirroredCatalog"
+CONNECTION_ROLES = ("User", "UserWithReshare", "Owner")
 SKILL_HEADER = {"x-ms-fabric-skill": "azmon-mirroredcatalogs-operations-cli"}
 workspace_principal = bootstrap.workspace_principal
 
@@ -33,16 +34,21 @@ def verify_user(user):
                     "For service principal mirroring, set AZMON_AUTH_MODE=ServicePrincipal.")
 
 
-def connection_matches(item, source_id, mode):
+def connection_target_matches(item, source_id, mode):
     details = item.get("connectionDetails") or {}
     return (details.get("type") == SOURCE_TYPE
             and (details.get("path") or "").split(";", 1)[0].lower() == source_id.lower()
-            and (item.get("credentialDetails") or {}).get("credentialType") == mode
-            and item.get("myRole") in ("User", "UserWithReshare", "Owner"))
+            and (item.get("credentialDetails") or {}).get("credentialType") == mode)
 
 
-def matching_connection(items, source_id, mode):
-    matches = [item for item in items if connection_matches(item, source_id, mode)]
+def matching_connection(items, source_id, mode, *, for_setup=False):
+    # Setup verifies candidates by ID before reuse. A name collision or unconfirmed
+    # access must not be mistaken for permission to create a second connection.
+    name = os.environ.get("AZMON_CONNECTION_NAME") if for_setup else None
+    matches = [item for item in items
+               if (name and (item.get("displayName") or "").casefold() == name.casefold())
+               or (connection_target_matches(item, source_id, mode)
+                   and (for_setup or item.get("myRole") in CONNECTION_ROLES))]
     if len(matches) > 1:
         raise Error("Multiple matching connections are visible; specify AZMON_CONNECTION_ID or --connection-id.")
     return matches[0] if matches else None
@@ -51,7 +57,8 @@ def matching_connection(items, source_id, mode):
 def get_connection(client, connection_id, source_id, mode):
     connection_id = str(uuid.UUID(connection_id))
     _, _, item = client.request("GET", "/connections/" + connection_id)
-    if item.get("id", "").lower() != connection_id or not connection_matches(item, source_id, mode):
+    if (item.get("id", "").lower() != connection_id or not connection_target_matches(item, source_id, mode)
+            or item.get("myRole") not in CONNECTION_ROLES):
         raise Error(f"The connection does not match the requested ID, source, {mode} credential or required access.")
     return item
 
@@ -59,7 +66,7 @@ def get_connection(client, connection_id, source_id, mode):
 def resolve_connection(client, source_id, mode):
     connection_id = os.environ.get("AZMON_CONNECTION_ID")
     if not connection_id:
-        match = matching_connection(client.list_all("/connections"), source_id, mode)
+        match = matching_connection(client.list_all("/connections"), source_id, mode, for_setup=True)
         if not match:
             return None
         connection_id = match["id"]
@@ -87,11 +94,12 @@ def connection_role(assignment, principal_id, kind, label):
     principal = assignment.get("principal") if isinstance(assignment, dict) else None
     if (not isinstance(principal, dict) or str(principal.get("id")).lower() != principal_id
             or principal.get("type") != kind):
-        raise Error(f"Fabric did not confirm the expected {kind} principal for {label} on the connection.")
+        raise Error(f"The saved connection role for {label} does not match the expected {kind}. "
+                    "Check the Entra object ID and principal type in the selected tenant.")
     role = assignment.get("role")
     if role == "PendingOwner":
         raise Error(f"Connection ownership is pending for {label}; update the connection credentials before retrying.")
-    if role not in ("User", "UserWithReshare", "Owner"):
+    if role not in CONNECTION_ROLES:
         raise Error(f"Unknown connection role for {label}; review it before retrying.")
     return role
 

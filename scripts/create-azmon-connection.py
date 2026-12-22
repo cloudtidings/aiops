@@ -61,14 +61,17 @@ def service_principal_credentials():
 
 def share_connection(client, connection, owners):
     changes = azmon.connection_owner_plan(client, connection, owners)
-    for principal_id, (method, path, body) in changes.items():
-        grant = client.mutate(method, path, body, result=True)
-        kind, label = owners[principal_id]
-        if azmon.connection_role(grant, principal_id, kind, label) != "Owner":
-            raise Error(f"Fabric did not confirm connection Owner access for {label}.")
+    for method, path, body in changes.values():
+        client.mutate(method, path, body)
     if changes:
-        missing = azmon.connection_owner_plan(client, connection, owners)
-        if missing:
+        # Verify the saved principals and roles, not the write response. Never replay grants while waiting.
+        for attempt in range(4):
+            missing = azmon.connection_owner_plan(client, connection, owners)
+            if not missing:
+                break
+            if attempt < 3:
+                client.sleep(5)
+        else:
             labels = ", ".join(owners[principal_id][1] for principal_id in missing)
             raise Error(f"Fabric did not confirm connection Owner access for {labels}.")
     for principal_id, (_, label) in owners.items():
