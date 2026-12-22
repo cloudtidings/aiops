@@ -304,9 +304,13 @@ class ConnectionTests(unittest.TestCase):
                 self.assertEqual(json.loads(output), {"connectionId": CONNECTION, "sourceWorkspaceId": WORKSPACE})
 
     def test_setup_rejects_wrong_or_pending_owner_before_any_grants(self):
+        wrong_app = assignment(SP, "ServicePrincipal", "User")
+        wrong_app["principal"]["servicePrincipalDetails"] = {"aadAppId": ADMIN}
         for role, error in ((assignment(SP, "User", "User"), "expected ServicePrincipal"),
                             (assignment(SP, "Group"), "expected ServicePrincipal"),
-                            (assignment(SP, "User", "PendingOwner"), "ownership is pending"),
+                            (assignment(SP, "ServicePrincipal", "PendingOwner"), "ownership is pending"),
+                            (assignment(SP, "User", assignment_id="invalid"), "assignment ID"),
+                            (wrong_app, "does not match AZURE_DEPLOYMENT_APP_ID"),
                             (assignment(ADMIN, "Group"), "FABRIC_ADMIN_PRINCIPAL_ID"),
                             (assignment(ADMIN, role="PendingOwner"), "ownership is pending")):
             with self.subTest(role=role):

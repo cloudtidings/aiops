@@ -957,8 +957,16 @@ rechecks up to three times at five-second intervals without repeating writes.
 Unconfirmed ownership stops setup. For `PendingOwner`, the affected principal
 must update the connection credentials. If setup stopped after creation,
 retry with the connection ID printed in the error. Setup retains verified
-Owners and grants only missing or lower roles.
+Owners, adds missing Owners and upgrades lower roles.
 Catalog-only runs with `ENABLE_AZMON_CONNECTION=false` do not change ownership.
+
+If Fabric lists the deployment app's **Owner** as `User`, omits the principal
+type or varies the capitalization, setup reads the individual assignment.
+It warns and retains the grant only when both reads confirm the same assignment
+ID, active **Owner** role and exact service principal object ID resolved by
+Microsoft Graph. Conflicting identity details or duplicate assignments stop
+setup. This exception never authorizes a role upgrade and does not apply to
+the Fabric admin or Key Vault reader.
 
 **Service Principal only:** for creation, set `AZURE_KEY_VAULT_NAME` and
 `AZURE_KEY_VAULT_SECRET_NAME` to an existing secret for the deployment app.

@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import sys
 import uuid
 
 from azure_deployment import Error, bootstrap
@@ -90,17 +91,53 @@ def connection_owners(deployment_id, reader):
     return owners
 
 
-def connection_role(assignment, principal_id, kind, label):
-    principal = assignment.get("principal") if isinstance(assignment, dict) else None
-    if (not isinstance(principal, dict) or str(principal.get("id")).lower() != principal_id
-            or principal.get("type") != kind):
-        raise Error(f"The saved connection role for {label} does not match the expected {kind}. "
-                    "Check the Entra object ID and principal type in the selected tenant.")
+def connection_assignment_id(assignment, label):
+    try:
+        return str(uuid.UUID(str(assignment.get("id"))))
+    except ValueError as exc:
+        raise Error(f"Cannot verify or upgrade {label} without a valid connection role assignment ID.") from exc
+
+
+def check_deployment_principal(principal, principal_id):
+    if not isinstance(principal, dict) or str(principal.get("id")).lower() != principal_id:
+        raise Error("The connection role does not match the Entra object ID resolved for AZURE_DEPLOYMENT_APP_ID.")
+    reported = principal.get("type")
+    if reported is not None and (not isinstance(reported, str) or reported.casefold() not in ("", "user", SP.casefold())):
+        raise Error("Conflicting connection principal type for AZURE_DEPLOYMENT_APP_ID; expected ServicePrincipal.")
+    details = principal.get("servicePrincipalDetails")
+    if (any(principal.get(key) for key in ("userDetails", "groupDetails", "servicePrincipalProfileDetails"))
+            or (details is not None and not isinstance(details, dict))):
+        raise Error("Fabric returned conflicting connection identity details for AZURE_DEPLOYMENT_APP_ID.")
+    if details and "aadAppId" in details and str(details["aadAppId"]).lower() != os.environ["AZURE_DEPLOYMENT_APP_ID"].lower():
+        raise Error("The application ID in the connection role does not match AZURE_DEPLOYMENT_APP_ID.")
+
+
+def connection_role(client, path, assignment, principal_id, kind, label):
     role = assignment.get("role")
     if role == "PendingOwner":
         raise Error(f"Connection ownership is pending for {label}; update the connection credentials before retrying.")
     if role not in CONNECTION_ROLES:
         raise Error(f"Unknown connection role for {label}; review it before retrying.")
+    principal = assignment["principal"]
+    if kind == SP:
+        check_deployment_principal(principal, principal_id)
+    if principal.get("type") == kind:
+        return role
+    if kind != SP or role != "Owner":
+        raise Error(f"The saved connection role for {label} does not match the expected {kind}. "
+                    "Setup will not change a mismatched principal.")
+
+    # Only retain an existing Owner: the list and the individual assignment must
+    # independently match the deployment object ID resolved by Microsoft Graph.
+    assignment_id = connection_assignment_id(assignment, label)
+    status, _, detail = client.request("GET", f"{path}/{assignment_id}")
+    if (status != 200 or not isinstance(detail, dict) or str(detail.get("id")).lower() != assignment_id
+            or detail.get("role") != "Owner"):
+        raise Error("Fabric did not confirm the same active Owner assignment for AZURE_DEPLOYMENT_APP_ID.")
+    check_deployment_principal(detail.get("principal"), principal_id)
+    reported = principal.get("type") or "no principal type"
+    print(f"Warning: Fabric listed {reported} instead of ServicePrincipal for AZURE_DEPLOYMENT_APP_ID. "
+          "Verified the existing Owner by assignment ID and Entra object ID; leaving it unchanged.", file=sys.stderr)
     return role
 
 
@@ -127,11 +164,8 @@ def connection_owner_plan(client, connection, owners):
         existing = current.get(principal_id)
         if existing is None:
             changes[principal_id] = ("POST", path, {"principal": {"id": principal_id, "type": kind}, "role": "Owner"})
-        elif connection_role(existing, principal_id, kind, label) != "Owner":
-            try:
-                assignment_id = str(uuid.UUID(str(existing.get("id"))))
-            except ValueError as exc:
-                raise Error(f"Cannot upgrade {label} without a valid connection role assignment ID.") from exc
+        elif connection_role(client, path, existing, principal_id, kind, label) != "Owner":
+            assignment_id = connection_assignment_id(existing, label)
             changes[principal_id] = ("PATCH", f"{path}/{assignment_id}", {"role": "Owner"})
     if changes and connection["myRole"] != "Owner":
         caller = "service principal" if connection["credentialDetails"]["credentialType"] == SP else "signed-in user"
