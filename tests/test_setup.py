@@ -721,15 +721,17 @@ class SetupTests(unittest.TestCase):
         self.assertEqual([cmd for cmd in commands if cmd[0] in ("npm", "npx")],
                          [["npm", "--version"], ["npx", "--version"]])
 
-    def test_missing_monitoring_source_blocks_agent_before_provider_registration(self):
+    def test_failed_monitoring_read_blocks_agent_after_database_bootstrap(self):
         result, commands = self.run_setup(ENABLE_DATA_AGENT="true", FAIL_PREFLIGHT="true",
                                           WORKSPACE_NAME="Custom Workspace", WORKSPACE_ID=CLIENT,
                                           FABRIC_ADMIN_PRINCIPAL_TYPE="Group", KUSTO_DATABASE="CustomDB")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Cannot read AppRequests", result.stderr)
         access = next(cmd for cmd in commands if "--workspace-only" in cmd)
+        database = next(cmd for cmd in commands if "scripts/bootstrap-fabric.py" in cmd and "--workspace-only" not in cmd)
         check = next(cmd for cmd in commands if "--preflight" in cmd)
-        self.assertLess(commands.index(access), commands.index(check))
+        self.assertLess(commands.index(access), commands.index(database))
+        self.assertLess(commands.index(database), commands.index(check))
         self.assertEqual(access[access.index("--workspace-id") + 1], CLIENT)
         self.assertEqual(access[access.index("--admin-principal-type") + 1], "Group")
         self.assertIn("monitoring", check)
@@ -738,7 +740,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(check[check.index("--workspace") + 1], "Custom Workspace")
         self.assertEqual(check[check.index("--workspace-id") + 1], CLIENT)
         self.assertEqual(check[check.index("--database") + 1], "CustomDB")
-        self.assertFalse(any(cmd[:3] == ["az", "provider", "register"] for cmd in commands))
+        self.assertFalse(any("--install-kql" in cmd or "scripts/setup-sre-agent.py" in cmd for cmd in commands))
 
     def test_grafana_create_and_dashboard_bindings(self):
         result, commands = self.run_setup(DEPLOY_GRAFANA="true", GRAFANA_ADMIN_PRINCIPAL_ID=CLIENT,
@@ -916,7 +918,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn("monitoring", commands[preflight])
         self.assertFalse(any("--install-kql" in cmd for cmd in commands))
 
-    def test_empty_catalog_retries_after_independent_stages_then_runs_dependent_stages_once(self):
+    def test_empty_catalog_retries_after_agents_and_checks_new_inputs_without_redeploying(self):
         result, commands = self.run_setup(
             "--interactive", answers=("",) * 7 + ("current", "", "yes", "yes"),
             ENABLE_AZMON_CATALOG="true", ENABLE_AZMON_CONNECTION="true", AZMON_CONNECTION_NAME="connection",
@@ -933,16 +935,19 @@ class SetupTests(unittest.TestCase):
             index, = [i for i, cmd in enumerate(commands) if token in cmd]
             self.assertLess(first, index)
             self.assertLess(index, final)
-        check, = [i for i, cmd in enumerate(commands) if "--preflight" in cmd]
+        check, recheck = [i for i, cmd in enumerate(commands) if "--preflight" in cmd]
         install, = [i for i, cmd in enumerate(commands) if "--install-kql" in cmd]
         agent, = [i for i, cmd in enumerate(commands) if "data-agent" in cmd]
-        self.assertLess(final, check)
+        self.assertLess(first, check)
         self.assertLess(check, install)
         self.assertLess(install, agent)
+        self.assertLess(agent, final)
+        self.assertLess(final, recheck)
+        self.assertEqual(commands[check], commands[recheck])
         self.assertNotIn("Setup failed", result.stderr)
         self.assertNotIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
 
-    def test_still_empty_catalog_prints_reusable_sync_command_without_publishing_dependents(self):
+    def test_still_empty_catalog_publishes_combined_app_and_agents_and_prints_reusable_sync_command(self):
         result, commands = self.run_setup(
             ENABLE_AZMON_CATALOG="true", FAKE_CATALOG_INITIAL="3", FAKE_CATALOG_FINAL="3",
             AZMON_AUTH_MODE="ServicePrincipal", FABRIC_SP_PROFILE="isolated profile",
@@ -950,20 +955,29 @@ class SetupTests(unittest.TestCase):
             AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="mirror $logs",
             WORKSPACE_NAME="My Workspace", RUN_DEMO="true", ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT,
             ENABLE_MONITORING="true", AIOPS_EMAIL="hidden@example.org", AIOPS_TEAMS="hidden@example.org",
-            ENABLE_OPS_AGENT="true", ENABLE_SRE_GRANTS="true", SRE_LEDGER_CLIENT_ID=LEDGER_APP,
+            ENABLE_DATA_AGENT="true", ENABLE_OPS_AGENT="true", ENABLE_SRE_GRANTS="true", SRE_LEDGER_CLIENT_ID=LEDGER_APP,
             SRE_AGENT_IDENTITY_CLIENT_ID=SRE_IDENTITY,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sum("--eventhouse-target" in cmd for cmd in commands), 2)
         self.assertIn("--eventhouse-target", commands[-1])
-        self.assertFalse(any("--preflight" in cmd or "--install-kql" in cmd or "--stage" in cmd
-                             or "scripts/setup-sre-ledger.py" in cmd or "up" in cmd
-                             or ("scripts/deploy-aiops-monitoring.py" in cmd and "--setup-oncall" not in cmd)
-                             for cmd in commands))
+        check, = [i for i, cmd in enumerate(commands) if "--preflight" in cmd]
+        install, = [i for i, cmd in enumerate(commands) if "--install-kql" in cmd]
+        publish = [i for i, cmd in enumerate(commands) if cmd[0] == "npx" and "up" in cmd]
+        self.assertEqual(len(publish), 4)
+        self.assertLess(check, install)
+        self.assertLess(install, publish[0])
+        configure, = [cmd for cmd in commands if "--aiops-sources" in cmd]
+        self.assertEqual(configure[configure.index("--aiops-sources") + 1], "combined")
+        self.assertEqual([cmd[cmd.index("--stage") + 1] for cmd in commands if "scripts/setup-sre-agent.py" in cmd],
+                         ["kql", "grants", "data-agent", "ops-agent"])
+        self.assertEqual(sum("scripts/setup-sre-ledger.py" in cmd for cmd in commands), 1)
+        self.assertIn("Monitoring rules deployed STOPPED", result.stdout)
         self.assertNotIn("Setup failed", result.stderr)
         self.assertNotIn("hidden@example.org", result.stderr + result.stdout)
-        self.assertIn("sync", result.stderr)
-        self.assertIn("ENABLE_OPS_AGENT", result.stderr)
+        self.assertIn("sync pending", result.stderr)
+        self.assertIn("OpenTelemetry", result.stderr)
+        self.assertNotIn("rerun setup", result.stderr)
         self.assertIn("FABRIC_SP_PROFILE", result.stderr)
         retry = shlex.split(next(line for line in result.stderr.splitlines()
                                  if "scripts/create-azmon-mirrored-catalog.py" in line))
@@ -984,9 +998,9 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(sum("--eventhouse-target" in cmd for cmd in commands), attempts)
                 self.assertNotIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
 
-    def test_apps_install_combined_inputs_before_publishing_only_when_mirroring(self):
-        for enabled, sources in (("true", "combined"), ("false", "otel")):
-            with self.subTest(sources=sources):
+    def test_apps_install_combined_inputs_before_publishing_with_or_without_catalog_sync(self):
+        for enabled in ("true", "false"):
+            with self.subTest(catalog=enabled):
                 result, commands = self.run_setup(
                     ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ENABLE_AZMON_CATALOG=enabled,
                     LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
@@ -996,7 +1010,7 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertFalse(any("scripts/setup-sre-ledger.py" in cmd for cmd in commands))
                 configure = next(cmd for cmd in commands if "scripts/configure-mock-live.py" in cmd)
-                self.assertEqual(configure[configure.index("--aiops-sources") + 1], sources)
+                self.assertEqual(configure[configure.index("--aiops-sources") + 1], "combined")
                 bootstrap = next(i for i, cmd in enumerate(commands)
                                  if "scripts/bootstrap-fabric.py" in cmd and "--workspace-only" not in cmd)
                 access = next(cmd for cmd in commands if "--setup-oncall" in cmd)
@@ -1009,13 +1023,10 @@ class SetupTests(unittest.TestCase):
                 self.assertLess(bootstrap, commands.index(access))
                 self.assertLess(commands.index(access), publish)
                 checks = [cmd[cmd.index("--preflight") + 1:] for cmd in commands if "--preflight" in cmd]
-                if enabled == "true":
-                    self.assertEqual(checks, [["monitoring"]])
-                    install = next(i for i, cmd in enumerate(commands) if "--install-kql" in cmd)
-                    self.assertLess(install, publish)
-                else:
-                    self.assertEqual(checks, [])
-                    self.assertFalse(any("--install-kql" in cmd for cmd in commands))
+                self.assertEqual(checks, [["monitoring"]])
+                install = next(i for i, cmd in enumerate(commands) if "--install-kql" in cmd)
+                self.assertLess(install, publish)
+                self.assertEqual(any("--eventhouse-target" in cmd for cmd in commands), enabled == "true")
 
     def test_catalog_without_connection_stage_still_requires_an_id_before_cloud_calls(self):
         result, commands = self.run_setup(

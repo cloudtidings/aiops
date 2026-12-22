@@ -281,6 +281,19 @@ class CatalogTests(unittest.TestCase):
             catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=False)
         client.execute_schema_commands.assert_not_called()
 
+    def test_running_catalog_with_no_tables_defers_only_empty_discovery_during_setup(self):
+        client = Mock()
+        client.clock.return_value = 0
+        client.request.return_value = 200, {}, {"status": "Running"}
+        with patch.object(catalog, "list_pages", side_effect=[[], [], [], [], [], []]):
+            for attempt in ("initial", "final"):
+                with self.subTest(attempt=attempt), self.assertRaises(catalog.EmptyRootDiscovery):
+                    catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=True, setup_attempt=attempt)
+        client.sleep.assert_called_once_with(30)
+        client.request.return_value = 200, {}, {"status": "Failed"}
+        with self.assertRaisesRegex(catalog.bootstrap.FabricError, "not running"):
+            catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=True, setup_attempt="final")
+
     def test_all_mirrors_preview_create_verify_reuse_and_add_future_tables(self):
         client = Mock()
         paths = {name: f"{ITEM}/Tables/dbo/{name}" for name in ("AppRequests", "Custom_CL")}

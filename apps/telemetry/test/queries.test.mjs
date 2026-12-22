@@ -24,6 +24,27 @@ test('browser and server share bounded queries and bundle building', async () =>
 });
 
 const combined = { ...target, sources: 'combined' };
+test('combined queries return OpenTelemetry evidence before any mirror is registered', async () => {
+  const t = new Date().toISOString();
+  const queries = createTelemetryQueries(async (csl) => {
+    if (csl.startsWith('AiopsRequests(7d)')) return [{ t, service: 'api', sources: ['OTELTraces'],
+      requests: 1, valid: 1, errors: 0, avgMs: 12, p50: 12, p95: 12, p99: 12 }];
+    if (csl.startsWith('AiopsRequestSources(60m)')) return [{ t, service: 'api', source: 'OTELTraces',
+      requests: 1, valid: 1, errors: 0, p95: 12 }];
+    if (csl.includes('AiopsRequests(60m)')) return [{ source: 'OTELTraces', service: 'api', traceId: 't', spanId: 's',
+      spanKind: 'SPAN_KIND_SERVER', status: 'STATUS_CODE_OK', startTime: t, durationMs: 12 }];
+    if (csl.startsWith('AiopsLogs(60m)')) return [{ source: 'OTELLogs', service: 'api', ts: t,
+      traceId: 't', spanId: 's', severity: 'INFO', body: 'ready' }];
+    return [];
+  });
+  const bundle = await queries.fetchBundle({ target: combined });
+  assert.deepEqual(bundle.requestInputs.AppRequests, []);
+  assert.equal(bundle.requestInputs.OTELTraces[0].requests, 1);
+  assert.deepEqual(bundle.history.points[0].sources, ['OTELTraces']);
+  assert.equal(bundle.logs[0].source, 'OTELLogs');
+  assert.equal(bundle.spans.t[0].logCount, 1);
+});
+
 test('combined evidence and cached history preserve source, correlation and missing signals', async () => {
   const t = new Date().toISOString();
   const calls = [];
