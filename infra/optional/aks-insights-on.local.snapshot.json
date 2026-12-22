@@ -1,0 +1,192 @@
+{
+  "predictedResources": [
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/demo/providers/Microsoft.ContainerService/managedClusters/demo-aks-observability",
+      "type": "Microsoft.ContainerService/managedClusters",
+      "name": "demo-aks-observability",
+      "apiVersion": "2026-07-01",
+      "location": "australiaeast",
+      "sku": {
+        "name": "Base",
+        "tier": "Free"
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "tags": {
+        "Project": "fabric-rti-monitoring",
+        "Purpose": "Observability demo",
+        "ManagedBy": "Bicep"
+      },
+      "properties": {
+        "dnsPrefix": "demo-aks-observability",
+        "nodeResourceGroup": "demo-aks-nodes",
+        "enableRBAC": true,
+        "disableLocalAccounts": true,
+        "azureMonitorProfile": {
+          "containerInsights": {
+            "enabled": true,
+            "logAnalyticsWorkspaceResourceId": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/logs/providers/Microsoft.OperationalInsights/workspaces/shared",
+            "disablePrometheusMetricsScraping": true
+          }
+        },
+        "aadProfile": {
+          "managed": true,
+          "enableAzureRBAC": true,
+          "tenantID": "00000000-0000-0000-0000-000000000003"
+        },
+        "apiServerAccessProfile": {
+          "enablePrivateCluster": false,
+          "authorizedIPRanges": []
+        },
+        "oidcIssuerProfile": {
+          "enabled": true
+        },
+        "securityProfile": {
+          "workloadIdentity": {
+            "enabled": true
+          }
+        },
+        "autoUpgradeProfile": {
+          "upgradeChannel": "patch",
+          "nodeOSUpgradeChannel": "NodeImage"
+        },
+        "nodeProvisioningProfile": {
+          "mode": "Manual"
+        },
+        "agentPoolProfiles": [
+          {
+            "name": "system",
+            "mode": "System",
+            "type": "VirtualMachineScaleSets",
+            "count": 1,
+            "vmSize": "Standard_D2ds_v5",
+            "osType": "Linux",
+            "osSKU": "AzureLinux",
+            "osDiskType": "Ephemeral",
+            "osDiskSizeGB": 64,
+            "enableAutoScaling": false,
+            "tags": {
+              "Project": "fabric-rti-monitoring",
+              "Purpose": "Observability demo",
+              "ManagedBy": "Bicep"
+            },
+            "upgradeSettings": {
+              "maxSurge": "10%"
+            }
+          }
+        ],
+        "networkProfile": {
+          "networkPlugin": "azure",
+          "networkPluginMode": "overlay",
+          "networkDataplane": "cilium",
+          "networkPolicy": "cilium",
+          "loadBalancerSku": "standard",
+          "outboundType": "loadBalancer"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/demo/providers/Microsoft.Insights/dataCollectionRules/MSCI-westus2-demo-aks-observability",
+      "type": "Microsoft.Insights/dataCollectionRules",
+      "name": "MSCI-westus2-demo-aks-observability",
+      "apiVersion": "2024-03-11",
+      "location": "westus2",
+      "kind": "Linux",
+      "tags": {
+        "Project": "fabric-rti-monitoring",
+        "Purpose": "Observability demo",
+        "ManagedBy": "Bicep"
+      },
+      "properties": {
+        "dataSources": {
+          "extensions": [
+            {
+              "name": "ContainerInsightsExtension",
+              "extensionName": "ContainerInsights",
+              "streams": [
+                "Microsoft-ContainerLogV2"
+              ],
+              "extensionSettings": {
+                "dataCollectionSettings": {
+                  "interval": "1m",
+                  "namespaceFilteringMode": "Off",
+                  "namespaces": [],
+                  "enableContainerLogV2": true
+                }
+              }
+            }
+          ]
+        },
+        "destinations": {
+          "logAnalytics": [
+            {
+              "name": "workspace",
+              "workspaceResourceId": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/logs/providers/Microsoft.OperationalInsights/workspaces/shared"
+            }
+          ]
+        },
+        "dataFlows": [
+          {
+            "streams": [
+              "Microsoft-ContainerLogV2"
+            ],
+            "destinations": [
+              "workspace"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/demo/providers/Microsoft.ContainerService/managedClusters/demo-aks-observability/providers/Microsoft.Insights/dataCollectionRuleAssociations/ContainerInsightsExtension",
+      "type": "Microsoft.Insights/dataCollectionRuleAssociations",
+      "name": "ContainerInsightsExtension",
+      "apiVersion": "2024-03-11",
+      "properties": {
+        "dataCollectionRuleId": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/demo/providers/Microsoft.Insights/dataCollectionRules/MSCI-westus2-demo-aks-observability"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/demo/providers/Microsoft.ContainerService/managedClusters/demo-aks-observability/providers/Microsoft.Authorization/roleAssignments/05ccf935-1937-5c67-95e6-b902e36d3094",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "05ccf935-1937-5c67-95e6-b902e36d3094",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b",
+        "principalId": "00000000-0000-0000-0000-000000000002",
+        "principalType": "User"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/demo/providers/Microsoft.ContainerService/managedClusters/demo-aks-observability/providers/Microsoft.Authorization/roleAssignments/70155a6d-87ce-5096-9f7f-a13b584492f1",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "70155a6d-87ce-5096-9f7f-a13b584492f1",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000001/providers/Microsoft.Authorization/roleDefinitions/4abbcc35-e782-43d8-92c5-2d3f1bd2253f",
+        "principalId": "00000000-0000-0000-0000-000000000002",
+        "principalType": "User"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/monitoring/providers/Microsoft.ManagedIdentity/userAssignedIdentities/collector/federatedIdentityCredentials/demo-aks-observability-collector",
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials",
+      "name": "collector/demo-aks-observability-collector",
+      "apiVersion": "2023-01-31",
+      "properties": {
+        "issuer": "[reference('/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/demo/providers/Microsoft.ContainerService/managedClusters/demo-aks-observability', '2026-07-01').oidcIssuerProfile.issuerURL]",
+        "subject": "system:serviceaccount:otel-demo:otel-collector",
+        "audiences": [
+          "api://AzureADTokenExchange"
+        ]
+      }
+    }
+  ],
+  "diagnostics": [],
+  "outputs": {
+    "aksNodeResourceGroup": "demo-aks-nodes",
+    "aksClusterName": "demo-aks-observability",
+    "aksOidcIssuerUrl": "[reference('/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/demo/providers/Microsoft.ContainerService/managedClusters/demo-aks-observability', '2026-07-01').oidcIssuerProfile.issuerURL]"
+  }
+}

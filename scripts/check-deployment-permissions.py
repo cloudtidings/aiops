@@ -111,6 +111,12 @@ def group_actions(checks):
             demo.update({"Microsoft.Resources/deployments/whatIf/action",
                          "Microsoft.ContainerService/managedClusters/write", ASSIGN})
             monitoring.add("Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/write")
+            if enabled("ENABLE_AKS_CONTAINER_INSIGHTS"):
+                demo.update({"Microsoft.Insights/dataCollectionRules/read",
+                             "Microsoft.Insights/dataCollectionRules/write",
+                             "Microsoft.Insights/dataCollectionRuleAssociations/write"})
+                if not os.environ.get("LOG_ANALYTICS_WORKSPACE"):
+                    monitoring.add(WORKSPACE_READ)
         checks.unknown("AKS credentials, Kubernetes authorization and API server connectivity.")
     if enabled("ENABLE_EVENT_HUBS") or enabled("ENABLE_RUM"):
         monitoring.update({"Microsoft.EventHub/namespaces/write", "Microsoft.EventHub/namespaces/eventhubs/write",

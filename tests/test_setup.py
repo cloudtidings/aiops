@@ -167,7 +167,9 @@ elif kind == "az":
             "demoJobName": "demo-job",
             "grafanaPrincipalId": "00000000-0000-0000-0000-000000000004",
             "grafanaResourceName": "grafana",
-            "platformLogAnalyticsWorkspaceId": "/subscriptions/test/resourceGroups/source-logs/providers/Microsoft.OperationalInsights/workspaces/shared",
+            "platformLogAnalyticsWorkspaceId": os.environ.get(
+                "FAKE_LAW_ARM_ID", f"/subscriptions/{os.environ['AZURE_SUBSCRIPTION_ID']}/resourceGroups/monitoring"
+                "/providers/Microsoft.OperationalInsights/workspaces/aiops-platform-generated"),
             "aksClusterName": "demo-aks-observability",
             "eventHubNamespaceName": "rum-test",
             "eventHubName": "browser-rum",
@@ -862,10 +864,12 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(len(imports), 3)
 
     def test_aks_provisions_only_demo_group_and_reuses_monitoring_identity(self):
+        workspace = (f"/subscriptions/{CLIENT}/resourceGroups/source-logs"
+                     "/providers/Microsoft.OperationalInsights/workspaces/shared")
         result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT, ENABLE_RUM="true",
                                           ENABLE_EVENT_HUBS="true", FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID=RECEIVER,
                                           LOG_ANALYTICS_RESOURCE_GROUP="source-logs", LOG_ANALYTICS_WORKSPACE="shared",
-                                          PLATFORM_DCR_NAME="existing-rule", LOCATION="australiaeast",
+                                          PLATFORM_DCR_NAME="existing-rule", LOCATION="australiaeast", FAKE_LAW_ARM_ID=workspace,
                                           WORKSPACE_NAME="Custom Workspace", EVENTHOUSE_NAME="CustomTelemetry")
         self.assertEqual(result.returncode, 0, result.stderr)
         runtime = next(cmd for cmd in commands if "deployCollector=true" in cmd)
@@ -874,7 +878,6 @@ class SetupTests(unittest.TestCase):
         self.assertIn("reuseLogAnalyticsWorkspace=true", runtime)
         self.assertIn("platformDcrName=existing-rule", runtime)
         self.assertIn("reusePlatformDcr=true", runtime)
-        workspace = "/subscriptions/test/resourceGroups/source-logs/providers/Microsoft.OperationalInsights/workspaces/shared"
         insights = next(cmd for cmd in commands if "infra/optional/rum.bicep" in cmd)
         self.assertIn(f"logAnalyticsWorkspaceId={workspace}", insights)
         rum_helm = next(cmd for cmd in commands if "rum.enabled=true" in cmd)
@@ -908,12 +911,32 @@ class SetupTests(unittest.TestCase):
         self.assertIn(f"workloadIdentity.clientId={CLIENT}", helm)
         self.assertIn("kusto.database=CustomTelemetry", helm)
 
-    def test_aks_container_insights_requires_the_workspace_region_even_without_rum(self):
-        result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT,
-                                          FAKE_LAW_LOCATION="null", ALREADY_REGISTERED="1")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Log Analytics workspace location", result.stderr)
-        self.assertFalse(any("infra/optional/aks-demo.bicep" in cmd for cmd in commands))
+    def test_aks_and_platform_rules_share_the_generated_workspace_without_mirroring_or_rum(self):
+        result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT, ALREADY_REGISTERED="1",
+                                          PLATFORM_DCR_NAME="platform", FAKE_DCR_EXISTS="false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        runtime = next(cmd for cmd in commands if "deployCollector=true" in cmd)
+        self.assertIn("platformDcrName=platform", runtime)
+        self.assertIn("reusePlatformDcr=false", runtime)
+        self.assertFalse(any(arg.startswith("logAnalyticsWorkspaceName=") for arg in runtime))
+        workspace = (f"/subscriptions/{CLIENT}/resourceGroups/monitoring"
+                     "/providers/Microsoft.OperationalInsights/workspaces/aiops-platform-generated")
+        plan, deployment = [cmd for cmd in commands if "infra/optional/aks-demo.bicep" in cmd]
+        for cmd in (plan, deployment):
+            self.assertIn(f"logAnalyticsWorkspaceId={workspace}", cmd)
+
+    def test_aks_container_insights_rejects_a_different_workspace_or_unknown_region(self):
+        for settings, message in (
+            (dict(LOG_ANALYTICS_RESOURCE_GROUP="source-logs", LOG_ANALYTICS_WORKSPACE="shared"),
+             "LOG_ANALYTICS_WORKSPACE"),
+            (dict(FAKE_LAW_LOCATION="null"), "Log Analytics workspace location"),
+        ):
+            with self.subTest(settings=settings):
+                result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT,
+                                                  ALREADY_REGISTERED="1", **settings)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(any("infra/optional/aks-demo.bicep" in cmd for cmd in commands))
 
     def test_aks_opt_out_and_reuse_skip_container_insights_but_still_install_otel(self):
         for options in (dict(ENABLE_AKS_CONTAINER_INSIGHTS="false", AKS_ADMIN_PRINCIPAL_ID=CLIENT),

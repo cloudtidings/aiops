@@ -7,6 +7,12 @@ param clusterName string = 'demo-aks-observability'
 @minLength(1)
 param collectorIdentityId string
 
+@description('Runtime Log Analytics workspace ARM ID. Leave empty to omit AKS Container Insights.')
+param logAnalyticsWorkspaceId string = ''
+
+@description('Region of the selected Log Analytics workspace, which may differ from the AKS region.')
+param logAnalyticsWorkspaceLocation string = ''
+
 @description('Entra object ID receiving Cluster Admin and Cluster User on this cluster only.')
 @minLength(36)
 @maxLength(36)
@@ -24,7 +30,9 @@ param tags object = {
   ManagedBy: 'Bicep'
 }
 
-resource cluster 'Microsoft.ContainerService/managedClusters@2025-07-01' = {
+var enableContainerInsights = !empty(logAnalyticsWorkspaceId)
+
+resource cluster 'Microsoft.ContainerService/managedClusters@2026-07-01' = {
   name: clusterName
   location: location
   tags: tags
@@ -40,6 +48,13 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2025-07-01' = {
     nodeResourceGroup: '${resourceGroup().name}-aks-nodes'
     enableRBAC: true
     disableLocalAccounts: true
+    azureMonitorProfile: enableContainerInsights ? {
+      containerInsights: {
+        enabled: true
+        logAnalyticsWorkspaceResourceId: logAnalyticsWorkspaceId
+        disablePrometheusMetricsScraping: true
+      }
+    } : null
     aadProfile: {
       managed: true
       enableAzureRBAC: true
@@ -90,6 +105,56 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2025-07-01' = {
       loadBalancerSku: 'standard'
       outboundType: 'loadBalancer'
     }
+  }
+}
+
+var containerLogStreams = [ 'Microsoft-ContainerLogV2' ]
+
+resource containerInsightsRule 'Microsoft.Insights/dataCollectionRules@2024-03-11' = if (enableContainerInsights) {
+  name: take('MSCI-${logAnalyticsWorkspaceLocation}-${clusterName}', 64)
+  location: !empty(logAnalyticsWorkspaceLocation) ? logAnalyticsWorkspaceLocation : fail('Container Insights requires the Log Analytics workspace location.')
+  tags: tags
+  kind: 'Linux'
+  properties: {
+    dataSources: {
+      extensions: [
+        {
+          name: 'ContainerInsightsExtension'
+          extensionName: 'ContainerInsights'
+          streams: containerLogStreams
+          extensionSettings: {
+            dataCollectionSettings: {
+              interval: '1m'
+              namespaceFilteringMode: 'Off'
+              namespaces: []
+              enableContainerLogV2: true
+            }
+          }
+        }
+      ]
+    }
+    destinations: {
+      logAnalytics: [
+        {
+          name: 'workspace'
+          workspaceResourceId: logAnalyticsWorkspaceId
+        }
+      ]
+    }
+    dataFlows: [
+      {
+        streams: containerLogStreams
+        destinations: [ 'workspace' ]
+      }
+    ]
+  }
+}
+
+resource containerInsightsAssociation 'Microsoft.Insights/dataCollectionRuleAssociations@2024-03-11' = if (enableContainerInsights) {
+  name: 'ContainerInsightsExtension'
+  scope: cluster
+  properties: {
+    dataCollectionRuleId: containerInsightsRule.id
   }
 }
 

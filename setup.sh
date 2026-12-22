@@ -42,6 +42,7 @@ ENABLE_AZMON_CONNECTION="${ENABLE_AZMON_CONNECTION:-true}"
 ENABLE_AZMON_CATALOG="${ENABLE_AZMON_CATALOG:-true}"
 ENABLE_AKS="${ENABLE_AKS:-true}"
 PROVISION_AKS="${PROVISION_AKS:-true}"
+ENABLE_AKS_CONTAINER_INSIGHTS="${ENABLE_AKS_CONTAINER_INSIGHTS:-true}"
 ENABLE_RUM="${ENABLE_RUM:-true}"
 ENABLE_EVENT_HUBS="${ENABLE_EVENT_HUBS:-true}"
 ENABLE_APPS="${ENABLE_APPS:-true}"
@@ -151,13 +152,14 @@ output() {
   local result
   result="$(az deployment group show --resource-group "${3:-$RESOURCE_GROUP}" --name "$1" \
     --query "properties.outputs.$2.value" -o tsv)" || fail "Failed to read $2 from deployment $1."
+  result="${result%$'\r'}"
   [[ -n "$result" && "$result" != null ]] || fail "Deployment $1 returned no $2."
   printf '%s\n' "$result"
 }
 
 flags=(DEPLOY_GRAFANA DEPLOY_FABRIC_DASHBOARDS RUN_DEMO UPDATE_SCHEMA
   ENABLE_AZMON_IDENTITY ENABLE_AZMON_CONNECTION ENABLE_AZMON_CATALOG ENABLE_AKS PROVISION_AKS
-  ENABLE_RUM ENABLE_EVENT_HUBS ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_AGENT
+  ENABLE_AKS_CONTAINER_INSIGHTS ENABLE_RUM ENABLE_EVENT_HUBS ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_AGENT
   ENABLE_DATA_AGENT ENABLE_OPS_AGENT ENABLE_SRE_GRANTS)
 for flag in "${flags[@]}" DEPLOY_KEY_VAULT; do
   [[ "${!flag}" == true || "${!flag}" == false ]] || fail "$flag must be true or false."
@@ -192,6 +194,8 @@ choose_components() {
     elif [[ "$ENABLE_AKS" == false && ( "$flag" == PROVISION_AKS || "$flag" == ENABLE_RUM ) ]]; then
       printf -v "$flag" '%s' false
       continue
+    elif [[ "$flag" == ENABLE_AKS_CONTAINER_INSIGHTS && "$PROVISION_AKS" == false ]]; then
+      continue
     fi
     prompt_switch "$flag"
   done
@@ -225,6 +229,9 @@ export KUSTO_DATABASE="${KUSTO_DATABASE:-$EVENTHOUSE_NAME}"
 if [[ "$mode" == --interactive ]]; then
   prompt_default KUSTO_DATABASE
   choose_components
+fi
+if [[ "$ENABLE_AKS" == false || "$PROVISION_AKS" == false ]]; then
+  ENABLE_AKS_CONTAINER_INSIGHTS=false
 fi
 azmon_enabled=false
 if [[ "$ENABLE_AZMON_IDENTITY" == true || "$ENABLE_AZMON_CONNECTION" == true || "$ENABLE_AZMON_CATALOG" == true ]]; then
@@ -307,7 +314,10 @@ show_plan() {
     printf 'Platform DCR (preview): reuse %s / %s or create it in the workspace region. Disable overlapping diagnostic logs before switching.\n' \
       "$log_group" "$PLATFORM_DCR_NAME"
   else
-    printf 'Platform logs: use the Container Apps diagnostic setting (no DCR).\n'
+    printf 'Platform logs: use the Container Apps diagnostic setting (no platform DCR).\n'
+  fi
+  if [[ "$ENABLE_AKS_CONTAINER_INSIGHTS" == true ]]; then
+    printf 'AKS Container Insights: send eligible container stdout/stderr to ContainerLogV2 in the same Log Analytics workspace (billable). OpenTelemetry still goes directly to Eventhouse.\n'
   fi
   if [[ "$azmon_enabled" == true ]]; then
     printf 'Azure Monitor: AZMON_AUTH_MODE=%s.\n' "$AZMON_AUTH_MODE"
@@ -417,8 +427,8 @@ print("Deployment Python:", sys.version.split()[0])' || fail "BLOCKED: Set PYTHO
   ensure_az_command containerapp containerapp show
   if [[ "$RUN_DEMO" == true ]]; then ensure_az_command containerapp containerapp job start; fi
   if [[ "$DEPLOY_GRAFANA" == true ]]; then ensure_az_command amg grafana data-source list; fi
-  if [[ "$ENABLE_RUM" == true ]]; then
-    check_dependency 'az resource show' 'Install a current Azure CLI for the Application Insights lookup.' az resource show --help
+  if [[ "$ENABLE_RUM" == true || "$ENABLE_AKS_CONTAINER_INSIGHTS" == true ]]; then
+    check_dependency 'az resource show' 'Install a current Azure CLI for the selected monitoring lookups.' az resource show --help
   fi
   if [[ "$ENABLE_AKS" == true ]]; then
     check_dependency kubectl 'Install kubectl and add it to PATH.' kubectl version --client
@@ -784,6 +794,13 @@ if [[ -n "$catalog_pending" ]]; then
   printf 'Retrying Azure Monitor sync at the end of setup. Continuing with OpenTelemetry and any registered tables.\n' >&2
 fi
 
+if [[ "$ENABLE_AKS_CONTAINER_INSIGHTS" == true || "$ENABLE_RUM" == true ]]; then
+  law="$(output "$RUNTIME_DEPLOYMENT" platformLogAnalyticsWorkspaceId)"
+  if [[ -n "${LOG_ANALYTICS_WORKSPACE:-}" ]]; then
+    expected_law="/subscriptions/$AZURE_SUBSCRIPTION_ID/resourceGroups/$LOG_ANALYTICS_RESOURCE_GROUP/providers/Microsoft.OperationalInsights/workspaces/$LOG_ANALYTICS_WORKSPACE"
+    [[ "${law,,}" == "${expected_law,,}" ]] || fail "Runtime workspace does not match LOG_ANALYTICS_RESOURCE_GROUP and LOG_ANALYTICS_WORKSPACE."
+  fi
+fi
 if [[ "$ENABLE_AKS" == true ]]; then
   if [[ "$PROVISION_AKS" == true ]]; then
     mkdir -p "$OUTPUT_DIR/aks"
@@ -792,6 +809,13 @@ if [[ "$ENABLE_AKS" == true ]]; then
       "collectorIdentityId=$COLLECTOR_IDENTITY_ID" "adminPrincipalId=$AKS_ADMIN_PRINCIPAL_ID" \
       "adminPrincipalType=$AKS_ADMIN_PRINCIPAL_TYPE" \
       "authorizedIpRanges=${AKS_AUTHORIZED_IP_RANGES:-[]}")
+    if [[ "$ENABLE_AKS_CONTAINER_INSIGHTS" == true ]]; then
+      law_location="$(az resource show --ids "$law" --api-version 2023-09-01 --query location -o tsv)" \
+        || fail "Failed to read the Log Analytics workspace location for AKS Container Insights."
+      law_location="${law_location%$'\r'}"
+      [[ -n "$law_location" && "$law_location" != null ]] || fail "Missing Log Analytics workspace location for AKS Container Insights."
+      aks_parameters+=("logAnalyticsWorkspaceId=$law" "logAnalyticsWorkspaceLocation=$law_location")
+    fi
     az deployment group what-if --resource-group "$DEMO_RESOURCE_GROUP" \
       --template-file infra/optional/aks-demo.bicep --parameters "${aks_parameters[@]}" \
       --result-format FullResourcePayloads --no-pretty-print --output json > "$OUTPUT_DIR/aks/plan.local.json"
@@ -821,7 +845,6 @@ if any(r["changeType"] == "Delete" for r in p["changes"]): sys.exit("AKS what-if
     --set-string "workloadIdentity.tenantId=$COLLECTOR_TENANT_ID" --wait --timeout 10m
 fi
 if [[ "$ENABLE_RUM" == true ]]; then
-  law="$(output "$RUNTIME_DEPLOYMENT" platformLogAnalyticsWorkspaceId)"
   az deployment group create --name aiops-rum --resource-group "$RESOURCE_GROUP" \
     --template-file infra/optional/rum.bicep --parameters "logAnalyticsWorkspaceId=$law" --output none
   "$PYTHON" scripts/bootstrap-fabric.py "${workspace_args[@]}" \

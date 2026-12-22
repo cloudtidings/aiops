@@ -88,6 +88,9 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
   AKS, with `ENABLE_AKS_CONTAINER_INSIGHTS=false` as the opt-out.
   Use managed identity, the runtime Log Analytics workspace resource ID and a
   cluster-scoped collection rule association for `Microsoft-ContainerLogV2`.
+  All setup collection rules must use `LOG_ANALYTICS_WORKSPACE` in
+  `LOG_ANALYTICS_RESOURCE_GROUP` when specified. Otherwise share the one
+  generated platform workspace; never provision a separate AKS destination.
   Keep direct OpenTelemetry export to Eventhouse. Do not install the classic
   Dependency Agent, change node extensions or modify a bring-your-own cluster.
   Retain the current subscription and region inputs and validate offline.
