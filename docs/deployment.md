@@ -536,7 +536,7 @@ access is verified:
 | `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Installs shared KQL, deploys both apps, configures live access, then redeploys. RTI AIOps uses `combined` even when catalog sync or Activator deployment is disabled. See [the app guide](mock-apps.md). |
 | `AZMON_AUTH_MODE` | `WorkspaceIdentity` (default) or `ServicePrincipal`. Controls every enabled Azure Monitor stage, not the two independent Fabric bootstrap grants. |
 | `ENABLE_AZMON_IDENTITY` | Grants and verifies the connection role on the selected Log Analytics workspace for the deployment SP or the Fabric workspace identity. Provisions the latter if missing. Does not create credentials. |
-| `ENABLE_AZMON_CONNECTION` | Supply `AZMON_CONNECTION_ID` to pin a connection or `AZMON_CONNECTION_NAME` to find or create one. SP mode uses `FABRIC_SP_PROFILE` and `KEY_VAULT_READER_PROFILE`, grants the reader connection **Owner**, and needs vault and secret names for creation. Workspace Identity needs none of these profiles or secrets. |
+| `ENABLE_AZMON_CONNECTION` | Supply `AZMON_CONNECTION_ID` to pin a connection or `AZMON_CONNECTION_NAME` to find or create one. Both modes [ensure connection Owner](#create-the-azure-monitor-connection) for the deployment app and Fabric admin. SP mode also grants the Key Vault reader Owner and needs vault and secret names for creation. |
 | `ENABLE_AZMON_CATALOG` | Mirrors **all current and future tables** at the root scope and registers materialized tables in the [existing Eventhouse](#use-the-existing-eventhouse) on each run. Set `AZMON_CATALOG_NAME` and, for SP mode only, `FABRIC_SP_PROFILE`. Without the connection stage, also supply `AZMON_CONNECTION_ID` and `LOG_ANALYTICS_WORKSPACE_ID` (customer GUID). |
 | `ENABLE_MONITORING` | Installs monitoring KQL and reconciles **stopped** rules. Requires Node.js 24+ and approved `AIOPS_EMAIL` and `AIOPS_TEAMS` recipients. Delivery canary and enabling notifications remain separate approvals. |
 | `ENABLE_SRE_AGENT` | Provisions and verifies the Azure SRE Agent in the monitoring group. Interactive setup retrieves the plan digest and region for [your approval](#sre-agent-approval-and-identity). The SRE portal gates remain separate. |
@@ -859,9 +859,8 @@ collector's managed identity.
   Fabric and Log Analytics. Setup uses the target Fabric workspace's identity
   as the credential. A workspace **Admin** can provision it if missing.
   Interactive setup asks separately about provisioning and the source grant.
-  There is no SP profile, secret, vault or connection Owner grant for this
-  path. The main script still grants the deployment app **Contributor** and
-  the designated user or group **Admin** on the Fabric workspace.
+  No SP profile, secret or vault is needed. The deployment app and designated
+  admin are connection Owners, not the credential used to read Log Analytics.
 - **`ServicePrincipal`**: the main script reuses the single-tenant
   `AZURE_DEPLOYMENT_APP_ID`. Fabric must allow the SP to call Fabric APIs
   and, for a new connection, create connections. Use the two
@@ -916,36 +915,54 @@ The main script handles role upgrades before this stage.
 The [connection helper](../scripts/create-azmon-connection.py) uses the mode
 selected above. It reuses only a visible Azure Monitor connection matching
 the source and credential type. A connection may be invisible until the caller
-has a role on it. Grant **User** for visibility and reuse, or pin a reviewed
-connection with `AZMON_CONNECTION_ID` to avoid duplicates. Multiple matches
-require an explicit ID. Before creating a connection, the helper checks
+has a role on it. Set `AZMON_CONNECTION_ID` to pin a reviewed connection and
+avoid duplicates. Multiple matches or a different name from
+`AZMON_CONNECTION_NAME` require an explicit ID before sharing.
+Before creating a connection, the helper checks
 [supported connection types](https://learn.microsoft.com/en-us/rest/api/fabric/core/connections/list-supported-connection-types)
 and stops if the selected credential or parameters are unavailable or ambiguous.
 It never switches credentials automatically.
 
+With `ENABLE_AZMON_CONNECTION=true`, `setup.sh` ensures **Owner** on the
+new or reused Fabric connection for both of these principals in either mode:
+
+- The deployment service principal. Setup resolves `AZURE_DEPLOYMENT_APP_ID`
+  (client ID) to its Entra **object ID** in the deployment tenant.
+- `FABRIC_ADMIN_PRINCIPAL_ID`, the configured user or security group object ID
+  (`FABRIC_ADMIN_PRINCIPAL_TYPE=User` or `Group`).
+
+These are connection permissions, separate from Fabric workspace and Azure
+roles. An Owner can manage credentials, share and delete the connection.
+`--check-permissions` reads existing assignments without changing them.
+**User** access is enough to reuse a connection if all required Owners are
+already in place. To add missing Owners or upgrade **User** or
+**UserWithReshare**, the signed-in user (Workspace Identity mode) or
+`FABRIC_SP_PROFILE` (SP mode) must be a connection **Owner**. If blocked,
+ask an existing Owner to grant that access. Setup reads back changes and stops
+if ownership is not confirmed. For `PendingOwner`, the affected principal
+must update the connection credentials. Retry with the same `AZMON_CONNECTION_ID`.
+Catalog-only runs with `ENABLE_AZMON_CONNECTION=false` do not change ownership.
+
 **Service Principal only:** for creation, set `AZURE_KEY_VAULT_NAME` and
 `AZURE_KEY_VAULT_SECRET_NAME` to an existing secret for the deployment app.
 The user in `KEY_VAULT_READER_PROFILE` needs secret read access. The SP in
-`FABRIC_SP_PROFILE` creates the connection. Even on reuse, the script grants
-the reader user connection **Owner**, including upgrading an existing User or
-UserWithReshare role. An Owner can manage credentials, share, and delete the
-connection, so make sure the reader profile is signed in as the intended Fabric
-admin. The service principal must be an Owner
-of a reused connection to grant or upgrade ownership. If Fabric reports
-`PendingOwner`, ownership is not yet effective and the script reports failure.
-On success, the script prints the connection name and ID after Owner access is
-confirmed.
+`FABRIC_SP_PROFILE` creates the connection. Even on reuse, the helper also
+ensures connection **Owner** for the reader user. If the reader is the
+configured admin, one assignment covers both.
 
 **Workspace Identity only:** use the main user login and set
 `FABRIC_WORKSPACE_ID` to the workspace with the provisioned identity.
 No Key Vault or SP login is used.
 
 The standalone command below can **write immediately**. Set the source, tenant
-and subscription explicitly and review the intended connection first:
+and subscription explicitly and review the intended connection first.
+`setup.sh` passes `--grant-setup-owners` automatically. For standalone use,
+include it to grant the two configured Owners or omit it to leave only the
+SP-mode reader grant enabled.
 
 ```bash
 export AZMON_CONNECTION_NAME='<connection name>'
-python3 scripts/create-azmon-connection.py --auth-mode "$AZMON_AUTH_MODE"
+python3 scripts/create-azmon-connection.py --auth-mode "$AZMON_AUTH_MODE" --grant-setup-owners
 ```
 
 For SP creation the API request contains the secret; do not enable HTTP request logging or share

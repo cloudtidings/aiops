@@ -603,21 +603,51 @@ class PermissionTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("does not advertise WorkspaceIdentity", text)
 
-    def test_workspace_connection_reuse_checks_selected_credential_and_not_sp_sharing(self):
+    def test_workspace_connection_checks_deployment_and_admin_owners_not_the_workspace_identity(self):
         self.caller_type = "user"
         self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
         del self.pages[CONNECTORS]
         options = dict(ENABLE_AZMON_CONNECTION="true", AZMON_AUTH_MODE="WorkspaceIdentity",
                        LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
                        AZMON_CONNECTION_ID=CONNECTION)
+        roles = f"/connections/{CONNECTION}/roleAssignments"
+        self.pages[roles] = [dict(grant, role="Owner") for grant in GRANTS]
         code, text = self.run_check(**options)
         self.assertEqual(code, 0, text)
         self.assertIn("Existing Azure Monitor WorkspaceIdentity connection", text)
         self.assertFalse(any("role" in args and DEMO not in args for args, _ in self.cli_calls))
+        self.pages[roles].pop(0)
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1, text)
+        self.assertIn("must be a connection Owner", text)
+        self.connection["myRole"] = "Owner"
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 0, text)
+        self.assertIn("1 Owner grant change", text)
         self.connection["credentialDetails"]["credentialType"] = "ServicePrincipal"
         code, text = self.run_check(**options)
         self.assertEqual(code, 1)
         self.assertIn("does not match", text)
+
+    def test_catalog_only_reuse_does_not_manage_connection_access(self):
+        self.caller_type = "user"
+        self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
+        code, text = self.run_check(ENABLE_AZMON_CATALOG="true", AZMON_CONNECTION_ID=CONNECTION,
+                                    LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
+                                    LOG_ANALYTICS_WORKSPACE_ID=WORKSPACE)
+        self.assertEqual(code, 0, text)
+        self.assertNotIn(f"/connections/{CONNECTION}/roleAssignments",
+                         [call.args[0] for call in self.client.list_all.call_args_list])
+
+    def test_workspace_connection_with_different_name_requires_explicit_id_before_sharing(self):
+        self.caller_type = "user"
+        self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
+        self.connection.update(displayName="other", myRole="Owner")
+        self.pages["/connections"] = [self.connection]
+        code, text = self.run_check(ENABLE_AZMON_CONNECTION="true", AZMON_CONNECTION_NAME="requested",
+                                    LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
+        self.assertEqual(code, 1, text)
+        self.assertIn("AZMON_CONNECTION_ID", text)
 
     def test_arm_read_errors_distinguish_tls_timeouts_and_non_json_without_echoing_private_details(self):
         with patch.dict(os.environ, self.env), patch.object(azure.bootstrap, "azure_cli_token", return_value="test"):

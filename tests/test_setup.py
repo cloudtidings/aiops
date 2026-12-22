@@ -251,8 +251,10 @@ elif kind in ("python", "python3.15", "python3"):
             assert sys.stdin.readline().strip() == "only-for-the-seed-helper"
     elif args and args[0].endswith("create-azmon-connection.py"):
         assert "--json" in args
+        assert "--grant-setup-owners" in args
         assert args[args.index("--auth-mode") + 1] == os.environ["AZMON_AUTH_MODE"]
-        keys = ["LOG_ANALYTICS_RESOURCE_GROUP", "LOG_ANALYTICS_WORKSPACE", "FABRIC_WORKSPACE_ID"]
+        keys = ["LOG_ANALYTICS_RESOURCE_GROUP", "LOG_ANALYTICS_WORKSPACE", "FABRIC_WORKSPACE_ID",
+                "AZURE_DEPLOYMENT_APP_ID", "FABRIC_ADMIN_PRINCIPAL_ID", "FABRIC_ADMIN_PRINCIPAL_TYPE"]
         if os.environ["AZMON_AUTH_MODE"] == "ServicePrincipal":
             keys += ["FABRIC_SP_PROFILE", "KEY_VAULT_READER_PROFILE"]
         for key in keys:
@@ -971,6 +973,7 @@ class SetupTests(unittest.TestCase):
         options = dict(ENABLE_AZMON_CONNECTION="true", LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
         result, commands = self.run_setup("--plan", **options)
         self.assertIn("AZMON_AUTH_MODE=WorkspaceIdentity", result.stdout)
+        self.assertIn("connection Owner for AZURE_DEPLOYMENT_APP_ID and FABRIC_ADMIN_PRINCIPAL_ID", result.stdout)
         self.assertEqual(commands, [])
         result, commands = self.run_setup("--check-permissions", **options)
         self.assertEqual(result.returncode, 0, result.stderr)

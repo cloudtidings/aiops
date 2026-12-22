@@ -59,36 +59,37 @@ def service_principal_credentials():
     }
 
 
-def share_connection(client, connection, reader, reader_id):
-    path = f"/connections/{connection['id']}/roleAssignments"
-    existing = azmon.reader_assignment(client, connection, reader_id)
-    if existing and existing["role"] == "Owner":
-        print(f"Existing connection Owner access retained for {reader['name']}.")
-        return
-    if existing:
-        assignment_id = str(uuid.UUID(existing["id"]))
-        grant = client.mutate("PATCH", f"{path}/{assignment_id}", {"role": "Owner"}, result=True)
-    else:
-        grant = client.mutate("POST", path, {"principal": {"id": reader_id, "type": "User"}, "role": "Owner"},
-                              result=True)
-    if grant.get("role") == "PendingOwner":
-        raise Error("The user's connection ownership is pending; credentials must be updated before it becomes effective.")
-    if (grant.get("principal", {}).get("id", "").lower() != reader_id
-            or grant.get("principal", {}).get("type") != "User" or grant.get("role") != "Owner"):
-        raise Error("Fabric did not confirm the requested connection Owner role.")
-    print(f"Connection Owner access granted to {reader['name']}.")
+def share_connection(client, connection, owners):
+    changes = azmon.connection_owner_plan(client, connection, owners)
+    for principal_id, (method, path, body) in changes.items():
+        grant = client.mutate(method, path, body, result=True)
+        kind, label = owners[principal_id]
+        if azmon.connection_role(grant, principal_id, kind, label) != "Owner":
+            raise Error(f"Fabric did not confirm connection Owner access for {label}.")
+    if changes:
+        missing = azmon.connection_owner_plan(client, connection, owners)
+        if missing:
+            labels = ", ".join(owners[principal_id][1] for principal_id in missing)
+            raise Error(f"Fabric did not confirm connection Owner access for {labels}.")
+    for principal_id, (_, label) in owners.items():
+        if principal_id in changes:
+            print(f"Connection Owner access granted to {label}.")
+        else:
+            print(f"Existing connection Owner access retained for {label}.")
 
 
-def setup_connection(mode, grant_private_secret):
+def setup_connection(mode, grant_private_secret, grant_setup_owners):
     env = os.environ
     reader = None
     if mode == azmon.WORKSPACE:
         if grant_private_secret:
             raise Error("WorkspaceIdentity does not use a Key Vault credential.")
         azmon.verify_user(account())
-        profile = None
-    else:
-        profile = service_principal_profile()
+    elif grant_setup_owners:
+        # Resolve the app under the deployment login, not the separate Fabric SP profile.
+        account()
+    deployment_id = ArmReader().deployment_principal() if grant_setup_owners else None
+    profile = service_principal_profile() if mode == azmon.SP else None
     source_id = bootstrap.azure_json(
         "monitor", "log-analytics", "workspace", "show", "--subscription", env["AZURE_SUBSCRIPTION_ID"],
         "--resource-group", env["LOG_ANALYTICS_RESOURCE_GROUP"], "--workspace-name", env["LOG_ANALYTICS_WORKSPACE"],
@@ -106,6 +107,7 @@ def setup_connection(mode, grant_private_secret):
             raise Error("No Fabric workspace identity. Enable ENABLE_AZMON_IDENTITY or provision it first.")
     else:
         reader = reader_identity()
+    owners = azmon.connection_owners(deployment_id, reader)
     connection = azmon.resolve_connection(client, source_id, mode)
     if connection:
         connection_id = connection["id"]
@@ -138,9 +140,9 @@ def setup_connection(mode, grant_private_secret):
         connection = azmon.get_connection(client, connection_id, source_id, mode)
         print(f"Connection created: {connection['displayName']} ({connection_id})", flush=True)
 
-    if reader:
+    if owners:
         try:
-            share_connection(client, connection, *reader)
+            share_connection(client, connection, owners)
         except (Error, OSError, ValueError, KeyError, TypeError) as error:
             raise Error(
                 f"Connection {connection_id} exists, but access was not confirmed: {error}\n"
@@ -153,13 +155,16 @@ def setup_connection(mode, grant_private_secret):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     azmon.add_auth_mode(parser)
+    parser.add_argument("--grant-setup-owners", action="store_true",
+                        help="Ensure connection Owner for the service principal of AZURE_DEPLOYMENT_APP_ID "
+                             "and the user or group in FABRIC_ADMIN_PRINCIPAL_ID.")
     parser.add_argument("--grant-private-secret", action="store_true",
                         help="Grant the reader access to the setup-managed private secret only for a new SP connection.")
     parser.add_argument("--json", action="store_true", help="Print only verified IDs as JSON; send progress to stderr.")
     args = parser.parse_args()
     try:
         with contextlib.redirect_stdout(sys.stderr) if args.json else contextlib.nullcontext():
-            result = setup_connection(args.auth_mode, args.grant_private_secret)
+            result = setup_connection(args.auth_mode, args.grant_private_secret, args.grant_setup_owners)
     except (Error, KeyError, TypeError, ValueError, OSError) as exc:
         raise SystemExit(f"Connection setup failed: {exc}") from exc
     if args.json:

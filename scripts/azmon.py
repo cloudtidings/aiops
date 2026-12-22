@@ -62,29 +62,74 @@ def resolve_connection(client, source_id, mode):
         match = matching_connection(client.list_all("/connections"), source_id, mode)
         if not match:
             return None
-        # Changing ownership of a differently named connection needs an explicit target.
-        name = os.environ.get("AZMON_CONNECTION_NAME")
-        if mode == SP and name and match.get("displayName") != name:
-            raise Error("An existing SP connection has a different name. Review it and set AZMON_CONNECTION_ID to share it.")
         connection_id = match["id"]
     return get_connection(client, connection_id, source_id, mode)
 
 
-def reader_assignment(client, connection, reader_id):
-    if connection["myRole"] not in ("Owner", "UserWithReshare"):
-        raise Error("The service principal needs a connection sharing role.")
-    path = f"/connections/{connection['id']}/roleAssignments"
-    existing = next((item for item in client.list_all(path)
-                     if item["principal"].get("type") == "User"
-                     and item["principal"]["id"].lower() == reader_id), None)
-    role = existing["role"] if existing else None
+def connection_owners(deployment_id, reader):
+    owners = {}
+    if deployment_id:
+        admin_id = str(uuid.UUID(os.environ["FABRIC_ADMIN_PRINCIPAL_ID"]))
+        admin_type = os.environ.get("FABRIC_ADMIN_PRINCIPAL_TYPE", "User")
+        if admin_type not in ("User", "Group"):
+            raise Error("FABRIC_ADMIN_PRINCIPAL_TYPE must be User or Group.")
+        owners[deployment_id] = (SP, "the service principal for AZURE_DEPLOYMENT_APP_ID")
+        owners[admin_id] = (admin_type, "FABRIC_ADMIN_PRINCIPAL_ID")
+    if reader:
+        user, reader_id = reader
+        if reader_id in owners and owners[reader_id][0] != "User":
+            raise Error("The Key Vault reader user cannot also be a service principal or group.")
+        owners.setdefault(reader_id, ("User", user.get("name") or "the Key Vault reader"))
+    return owners
+
+
+def connection_role(assignment, principal_id, kind, label):
+    principal = assignment.get("principal") if isinstance(assignment, dict) else None
+    if (not isinstance(principal, dict) or str(principal.get("id")).lower() != principal_id
+            or principal.get("type") != kind):
+        raise Error(f"Fabric did not confirm the expected {kind} principal for {label} on the connection.")
+    role = assignment.get("role")
     if role == "PendingOwner":
-        raise Error("The user's connection ownership is pending; credentials must be updated before it becomes effective.")
-    if role not in (None, "User", "UserWithReshare", "Owner"):
-        raise Error(f"The user has connection role {role}; review it before retrying.")
-    if role != "Owner" and connection["myRole"] != "Owner":
-        raise Error("The service principal must be a connection Owner to grant or update Owner access.")
-    return existing
+        raise Error(f"Connection ownership is pending for {label}; update the connection credentials before retrying.")
+    if role not in ("User", "UserWithReshare", "Owner"):
+        raise Error(f"Unknown connection role for {label}; review it before retrying.")
+    return role
+
+
+def connection_owner_plan(client, connection, owners):
+    name = os.environ.get("AZMON_CONNECTION_NAME")
+    if not os.environ.get("AZMON_CONNECTION_ID") and name and connection.get("displayName") != name:
+        raise Error("The connection has a different name. Review it and set AZMON_CONNECTION_ID to share it.")
+
+    path = f"/connections/{connection['id']}/roleAssignments"
+    current = {}
+    for assignment in client.list_all(path):
+        principal = assignment.get("principal")
+        if not isinstance(principal, dict) or not isinstance(principal.get("id"), str) or not principal["id"]:
+            raise Error("Fabric returned a connection role assignment without a principal ID.")
+        principal_id = principal["id"].lower()
+        if principal_id not in owners:
+            continue
+        if principal_id in current:
+            raise Error(f"Multiple connection role assignments for {owners[principal_id][1]}. Review connection access.")
+        current[principal_id] = assignment
+
+    changes = {}
+    for principal_id, (kind, label) in owners.items():
+        existing = current.get(principal_id)
+        if existing is None:
+            changes[principal_id] = ("POST", path, {"principal": {"id": principal_id, "type": kind}, "role": "Owner"})
+        elif connection_role(existing, principal_id, kind, label) != "Owner":
+            try:
+                assignment_id = str(uuid.UUID(str(existing.get("id"))))
+            except ValueError as exc:
+                raise Error(f"Cannot upgrade {label} without a valid connection role assignment ID.") from exc
+            changes[principal_id] = ("PATCH", f"{path}/{assignment_id}", {"role": "Owner"})
+    if changes and connection["myRole"] != "Owner":
+        caller = "service principal" if connection["credentialDetails"]["credentialType"] == SP else "signed-in user"
+        raise Error(f"The {caller} must be a connection Owner to grant or update Owner access. "
+                    "Ask an existing connection Owner to grant access before retrying.")
+    return changes
 
 
 def connection_details(client, source_id, mode):

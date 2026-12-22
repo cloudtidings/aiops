@@ -314,8 +314,9 @@ def check_log_workspace(checks, arm, group, source):
     return None, scope
 
 
-def check_monitor(checks, arm, principal, mode):
+def check_monitor(checks, arm, deployment_id, workspace_principal, mode):
     env = os.environ
+    principal = workspace_principal if mode == azmon.WORKSPACE else deployment_id
     setup = enabled("ENABLE_AZMON_IDENTITY")
     connection = enabled("ENABLE_AZMON_CONNECTION")
     catalog = enabled("ENABLE_AZMON_CATALOG")
@@ -362,14 +363,17 @@ def check_monitor(checks, arm, principal, mode):
         return
     if not connection and (not env.get("AZMON_CONNECTION_ID") or not env.get("LOG_ANALYTICS_WORKSPACE_ID")):
         raise Error("Catalog reuse requires AZMON_CONNECTION_ID and LOG_ANALYTICS_WORKSPACE_ID.")
-    reader = reader_identity()[1] if connection and mode == azmon.SP else None
+    reader = reader_identity() if connection and mode == azmon.SP else None
+    owners = azmon.connection_owners(deployment_id, reader) if connection else {}
     if source_id:
         client = fabric_client(profile, azmon=True)
         item = azmon.resolve_connection(client, source_id, mode)
         if item:
-            if reader:
-                azmon.reader_assignment(client, item, reader)
-            print(f"PASS: Existing Azure Monitor {mode} connection and required access match.")
+            if owners:
+                changes = azmon.connection_owner_plan(client, item, owners)
+                print(f"PASS: Existing Azure Monitor {mode} connection verified; {len(changes)} Owner grant change(s) planned.")
+            else:
+                print(f"PASS: Existing Azure Monitor {mode} connection and required access match.")
             return
         azmon.connection_details(client, source_id, mode)
         print(f"PASS: Fabric advertises {mode} for Azure Monitor.")
@@ -386,7 +390,7 @@ def check_monitor(checks, arm, principal, mode):
             checks.actions(source_access, scope, identity.ACTIONS)
     if reader:
         checks.unknown("Key Vault reader access and network reachability. No secret value is retrieved by this check.")
-    return reader
+    return reader[1] if reader else None
 
 
 def check_ops_agent(checks, caller):
@@ -435,8 +439,7 @@ def main(providers):
         workspace_principal = check_workspace(checks, fabric_client(azmon=mode == azmon.WORKSPACE), principal, mode)
         reader = None
         if mode or os.environ.get("LOG_ANALYTICS_WORKSPACE"):
-            source_principal = workspace_principal if mode == azmon.WORKSPACE else principal
-            reader = check_monitor(checks, arm, source_principal, mode)
+            reader = check_monitor(checks, arm, principal, workspace_principal, mode)
         elif os.environ.get("PLATFORM_DCR_NAME"):
             check_platform_dcr(checks, arm, arm.group(os.environ["RESOURCE_GROUP"]), group_exists)
         if enabled("DEPLOY_KEY_VAULT"):

@@ -323,6 +323,8 @@ show_plan() {
     if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
       printf 'Azure Monitor connection: %s. Existing connections must match the selected source and credential.\n' \
         "${AZMON_CONNECTION_ID:-reuse a unique visible match or create ${AZMON_CONNECTION_NAME:-<connection>}}"
+      printf 'Verify or grant connection Owner for AZURE_DEPLOYMENT_APP_ID and FABRIC_ADMIN_PRINCIPAL_ID (%s).\n' \
+        "$FABRIC_ADMIN_PRINCIPAL_TYPE"
     fi
   fi
   if [[ "$DEPLOY_KEY_VAULT" == true ]]; then
@@ -729,7 +731,7 @@ if [[ "$ENABLE_AZMON_IDENTITY" == true ]]; then
 fi
 if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
   connection_output="$OUTPUT_DIR/azmon-connection.pending.local.json"
-  connection_args=(--auth-mode "$AZMON_AUTH_MODE" --json)
+  connection_args=(--auth-mode "$AZMON_AUTH_MODE" --grant-setup-owners --json)
   if [[ "$DEPLOY_KEY_VAULT" == true ]]; then connection_args+=(--grant-private-secret); fi
   "$PYTHON" scripts/create-azmon-connection.py "${connection_args[@]}" > "$connection_output"
   AZMON_CONNECTION_ID="$(value "$connection_output" connectionId)"

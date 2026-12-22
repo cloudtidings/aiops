@@ -20,15 +20,28 @@ USER = "33333333-3333-4333-8333-333333333333"
 CONNECTION = "44444444-4444-4444-8444-444444444444"
 WORKSPACE = "55555555-5555-4555-8555-555555555555"
 FABRIC = "66666666-6666-4666-8666-666666666666"
+SP = "77777777-7777-4777-8777-777777777777"
+ADMIN = "88888888-8888-4888-8888-888888888888"
+ASSIGNMENT = "99999999-9999-4999-8999-999999999999"
+ROLES = f"connections/{CONNECTION}/roleAssignments"
+
+
+def assignment(principal_id, kind="User", role="Owner", assignment_id=None):
+    return {"id": assignment_id or principal_id, "principal": {"id": principal_id, "type": kind}, "role": role}
 
 
 class ConnectionTests(unittest.TestCase):
     def run_script(self, *, reuse=False, mismatch=False, grant_failure=False,
                    existing_role="Owner", caller_role="Owner", grant_role="Owner", as_json=False,
                    expected_source=WORKSPACE, mode="ServicePrincipal", credential=None, supported=None,
-                   discover=False, user_type="user", required_extra=False):
+                   discover=False, user_type="user", required_extra=False, setup=False,
+                   admin_id=ADMIN, admin_type="User", roles=None, persist=True):
         requests = []
         commands = []
+        if roles is None:
+            roles = [assignment(USER, role=existing_role)] if reuse else []
+        self.roles = {entry["id"]: entry for entry in roles}
+        argv = [str(SCRIPT)] + (["--json"] if as_json else [])
         env = {
             "AZURE_CONFIG_DIR": "user-profile" if mode == "WorkspaceIdentity" else "sp-profile",
             "AZURE_SUBSCRIPTION_ID": FABRIC,
@@ -42,6 +55,12 @@ class ConnectionTests(unittest.TestCase):
         if mode == "WorkspaceIdentity":
             env["FABRIC_SP_PROFILE"] = "unused-sp"
             del env["KEY_VAULT_READER_PROFILE"], env["AZURE_DEPLOYMENT_APP_ID"]
+        if setup:
+            argv.append("--grant-setup-owners")
+            env.update(AZURE_CONFIG_DIR="user-profile", AZURE_DEPLOYMENT_APP_ID=APP,
+                       FABRIC_ADMIN_PRINCIPAL_ID=admin_id, FABRIC_ADMIN_PRINCIPAL_TYPE=admin_type)
+            if mode == "ServicePrincipal":
+                env["FABRIC_SP_PROFILE"] = "sp-profile"
         if reuse or mismatch or grant_failure:
             env["AZMON_CONNECTION_ID"] = CONNECTION
 
@@ -57,6 +76,10 @@ class ConnectionTests(unittest.TestCase):
                 output = json.dumps(WORKSPACE)
             elif args[1:4] == ["ad", "signed-in-user", "show"]:
                 output = json.dumps(USER)
+            elif args[1:4] == ["ad", "sp", "list"]:
+                self.assertEqual(profile, "user-profile")
+                self.assertEqual(args[4:6], ["--filter", f"appId eq '{APP}'"])
+                output = json.dumps([{"appId": APP, "id": SP}])
             elif args[1:4] == ["keyvault", "secret", "show"]:
                 output = "test-secret"
             elif args[1:3] == ["account", "get-access-token"]:
@@ -102,35 +125,35 @@ class ConnectionTests(unittest.TestCase):
                 response = {"id": CONNECTION, "displayName": "example"}
             elif request.method == "GET" and path == f"connections/{CONNECTION}":
                 response = item
-            elif request.method == "GET" and path == f"connections/{CONNECTION}/roleAssignments":
-                response = ({"value": [{"id": USER, "principal": {"id": USER, "type": "User"},
-                                        "role": existing_role}]}
-                            if reuse else {"value": [], "continuationToken": "next"})
-            elif request.method == "GET" and path.endswith("?continuationToken=next"):
-                response = {"value": []}
-            elif request.method == "POST" and path == f"connections/{CONNECTION}/roleAssignments":
+            elif request.method == "GET" and path == ROLES:
+                response = {"value": [], "continuationToken": "next"}
+            elif request.method == "GET" and path == ROLES + "?continuationToken=next":
+                response = {"value": list(self.roles.values())}
+            elif ((request.method == "POST" and path == ROLES)
+                  or (request.method == "PATCH" and path.startswith(ROLES + "/"))):
                 if grant_failure:
                     raise urllib.error.HTTPError(
                         request.full_url, 403, "Forbidden", {}, io.BytesIO(b'{"errorCode":"Denied"}')
                     )
-                self.assertEqual(json.loads(request.data), {
-                    "principal": {"id": USER, "type": "User"}, "role": "Owner",
-                })
-                response = {"principal": {"id": USER, "type": "User"}, "role": grant_role}
-            elif request.method == "PATCH" and path == f"connections/{CONNECTION}/roleAssignments/{USER}":
-                if grant_failure:
-                    raise urllib.error.HTTPError(
-                        request.full_url, 403, "Forbidden", {}, io.BytesIO(b'{"errorCode":"Denied"}')
-                    )
-                self.assertEqual(json.loads(request.data), {"role": "Owner"})
-                response = {"principal": {"id": USER, "type": "User"}, "role": grant_role}
+                body = json.loads(request.data)
+                if request.method == "POST":
+                    principal = body.pop("principal")
+                    role_id = principal["id"]
+                    self.assertNotIn(role_id, self.roles)
+                else:
+                    role_id = path.rsplit("/", 1)[1]
+                    principal = self.roles[role_id]["principal"]
+                self.assertEqual(body, {"role": "Owner"})
+                response = {"id": role_id, "principal": principal, "role": grant_role}
+                if persist:
+                    self.roles[role_id] = response
             else:
                 raise AssertionError((request.method, path))
             result = io.BytesIO(json.dumps(response).encode())
             result.status, result.headers = 200, {}
             return result
 
-        with patch("sys.argv", [str(SCRIPT)] + (["--json"] if as_json else [])), \
+        with patch("sys.argv", argv), \
                 patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]), \
                 patch.dict(os.environ, env, clear=True), patch("shutil.which", return_value="az"), \
                 patch("subprocess.run", side_effect=fake_az), \
@@ -153,6 +176,7 @@ class ConnectionTests(unittest.TestCase):
         self.assertIn(f"Connection setup succeeded: example ({CONNECTION})", output)
         self.assertIn("Connection Owner access granted to admin.", output)
         self.assertIn(("POST", f"connections/{CONNECTION}/roleAssignments"), requests)
+        self.assertEqual(self.roles, {USER: assignment(USER)})
         self.assertEqual(next(profile for args, profile in commands if args[1:4] == [
             "keyvault", "secret", "show",
         ]), "reader-profile")
@@ -176,6 +200,66 @@ class ConnectionTests(unittest.TestCase):
                 self.assertFalse(any("roleAssignments" in path for _, path in requests))
                 self.assertEqual(requests.count(("POST", "connections")), 0 if options else 1)
                 self.assertEqual(requests[-1], ("GET", f"connections/{CONNECTION}"))
+
+    def test_setup_verifies_deployment_and_admin_owners_after_creation_in_both_modes(self):
+        for mode, kind in (("WorkspaceIdentity", "Group"), ("ServicePrincipal", "User")):
+            with self.subTest(mode=mode):
+                deployment = assignment(SP, "ServicePrincipal")
+                requests, commands, failure, output = self.run_script(
+                    mode=mode, setup=True, admin_type=kind, as_json=True,
+                    roles=[deployment] if mode == "ServicePrincipal" else [])
+                self.assertIsNone(failure)
+                self.assertEqual(json.loads(output), {"connectionId": CONNECTION, "sourceWorkspaceId": WORKSPACE})
+                expected = [deployment, assignment(ADMIN, kind)]
+                if mode == "ServicePrincipal":
+                    expected.append(assignment(USER))
+                else:
+                    self.assertEqual({profile for _, profile in commands}, {"user-profile"})
+                    self.assertFalse(any("keyvault" in args for args, _ in commands))
+                self.assertCountEqual(self.roles.values(), expected)
+                self.assertEqual(requests.count(("POST", ROLES)), 2)
+                self.assertEqual(requests.count(("GET", ROLES)), 2)
+
+    def test_setup_upgrades_by_assignment_id_and_retains_owners_on_rerun(self):
+        unrelated = assignment(USER, role="User")
+        roles = [unrelated, assignment(SP, "ServicePrincipal", "User", ASSIGNMENT),
+                 assignment(ADMIN, role="UserWithReshare")]
+        requests, _, failure, _ = self.run_script(mode="WorkspaceIdentity", setup=True, discover=True, roles=roles)
+        self.assertIsNone(failure)
+        self.assertCountEqual([path for method, path in requests if method == "PATCH"],
+                              [f"{ROLES}/{ASSIGNMENT}", f"{ROLES}/{ADMIN}"])
+        self.assertCountEqual(self.roles.values(), [unrelated, assignment(SP, "ServicePrincipal", "Owner", ASSIGNMENT),
+                                                   assignment(ADMIN)])
+        requests, _, failure, _ = self.run_script(
+            mode="WorkspaceIdentity", setup=True, reuse=True, caller_role="User", roles=self.roles.values())
+        self.assertIsNone(failure)
+        self.assertTrue(all(method == "GET" for method, _ in requests))
+
+    def test_setup_shares_once_when_admin_is_also_the_reader(self):
+        requests, commands, failure, _ = self.run_script(
+            setup=True, reuse=True, admin_id=USER, roles=[assignment(SP, "ServicePrincipal")])
+        self.assertIsNone(failure)
+        self.assertEqual(requests.count(("POST", ROLES)), 1)
+        self.assertEqual(self.roles[USER], assignment(USER))
+        self.assertFalse(any("keyvault" in args for args, _ in commands))
+
+    def test_setup_rejects_wrong_or_pending_admin_before_any_grants(self):
+        for role, error in ((assignment(ADMIN, "Group"), "FABRIC_ADMIN_PRINCIPAL_ID"),
+                            (assignment(ADMIN, role="PendingOwner"), "ownership is pending")):
+            with self.subTest(role=role):
+                requests, _, failure, output = self.run_script(
+                    setup=True, mode="WorkspaceIdentity", reuse=True, roles=[role], as_json=True)
+                self.assertIn(error, failure)
+                self.assertTrue(all(method == "GET" for method, _ in requests))
+                self.assertEqual(output, "")
+
+    def test_setup_does_not_return_ids_when_owner_readback_is_missing(self):
+        requests, _, failure, output = self.run_script(
+            setup=True, mode="WorkspaceIdentity", reuse=True, roles=[], persist=False, as_json=True)
+        self.assertIn(("POST", ROLES), requests)
+        self.assertIn("did not confirm", failure)
+        self.assertIn(f"AZMON_CONNECTION_ID={CONNECTION}", failure)
+        self.assertEqual(output, "")
 
     def test_unsupported_or_mismatched_authentication_never_falls_back_or_reads_secrets(self):
         for options in ({"supported": ["ServicePrincipal"]}, {"required_extra": True},
