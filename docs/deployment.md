@@ -248,23 +248,29 @@ Entra directory lookups use the active Azure CLI tenant. If preflight reports
 an active tenant mismatch, select the subscription in the deployment profile
 with `az account set --subscription "$AZURE_SUBSCRIPTION_ID"` and retry.
 
-If `az ad sp list` reports `InteractionRequired` with
-`TokenCreatedWithOutdatedPolicies`, Microsoft Graph rejected the deployment
-login's token under the current access policies. This does not establish
-that a role is missing. Keep the same `AZURE_CONFIG_DIR`. For a **user**
-login, run the following in the Bash session with your setup variables set:
+If `az ad sp list` reports `TokenCreatedWithOutdatedPolicies`, Microsoft
+Graph rejected the deployment login's token. `az account show` confirms
+the selected tenant and subscription, not Graph access. For a **user**
+login, use the same Bash session and `AZURE_CONFIG_DIR` as setup. Keep
+**both slashes** before `.default`: Azure CLI appends `/.default` to the
+AzureCloud Graph resource `https://graph.microsoft.com/`.
 
 ```bash
-az login --tenant "$AZURE_TENANT_ID" --scope https://graph.microsoft.com/.default &&
+az login --tenant "$AZURE_TENANT_ID" --scope "https://graph.microsoft.com//.default" &&
 az account set --subscription "$AZURE_SUBSCRIPTION_ID" &&
-bash setup.sh --check-permissions
+az ad sp list --filter "appId eq '$AZURE_DEPLOYMENT_APP_ID'" --query 'length(@)' -o tsv
 ```
+
+The last command tests the same Graph lookup as setup without printing
+principal details. Expect `1` before retrying `bash setup.sh --check-permissions`.
+If it returns `0`, verify the application client ID and tenant. If the IDs
+were entered only at interactive setup prompts, set them in this shell first.
 
 For a **service principal** deployment, repeat the
 [service principal sign-in](#run-setup-from-a-service-principal-profile)
-instead of signing in as a user, then rerun the permission check. If the
-challenge persists, ask your Entra administrator to review the Microsoft
-Graph sign-in and Conditional Access results for that identity.
+instead of signing in as a user, then repeat the Graph lookup. If the
+challenge persists after sign-in, ask your Entra administrator to review
+the Azure CLI sign-in for Microsoft Graph and its Conditional Access results.
 
 Preflight uses the same read-only `az provider show` lookup as deployment.
 To check a provider in the current Bash session:

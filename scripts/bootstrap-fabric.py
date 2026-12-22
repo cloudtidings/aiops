@@ -57,9 +57,11 @@ def azure_json(*args, profile=None):
             detail = (
                 "Microsoft Graph rejected the deployment login's token (TokenCreatedWithOutdatedPolicies). "
                 "Sign in again as the same identity in the same Azure CLI profile (AZURE_CONFIG_DIR).\n"
-                '  User: az login --tenant "$AZURE_TENANT_ID" --scope https://graph.microsoft.com/.default\n'
+                '  User (keep both slashes before .default): az login --tenant "$AZURE_TENANT_ID" '
+                '--scope "https://graph.microsoft.com//.default"\n'
                 "  Service principal: repeat your service principal sign-in instead.\n"
-                '  Then: az account set --subscription "$AZURE_SUBSCRIPTION_ID" && bash setup.sh --check-permissions'
+                '  Then: az account set --subscription "$AZURE_SUBSCRIPTION_ID" && bash setup.sh --check-permissions\n'
+                "  If it persists, check the Microsoft Graph sign-in with your Entra administrator."
             )
         raise FabricError(
             f"Azure CLI {' '.join(args[:3])} failed (exit {exc.returncode}): {detail}"

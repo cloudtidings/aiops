@@ -155,7 +155,7 @@ class BootstrapTests(unittest.TestCase):
         run.assert_called_once()
         message = str(caught.exception)
         self.assertIn("TokenCreatedWithOutdatedPolicies", message)
-        self.assertIn('az login --tenant "$AZURE_TENANT_ID" --scope https://graph.microsoft.com/.default', message)
+        self.assertIn('az login --tenant "$AZURE_TENANT_ID" --scope "https://graph.microsoft.com//.default"', message)
         self.assertIn("bash setup.sh --check-permissions", message)
         self.assertNotIn("private", message)
 

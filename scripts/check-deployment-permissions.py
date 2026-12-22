@@ -412,7 +412,7 @@ def main(providers):
     try:
         arm = ArmReader()
         caller = account()
-        print(f"PASS: Azure CLI {caller['type']} in the configured tenant and subscription.")
+        print(f"Azure CLI profile: {caller['type']} in the configured tenant and subscription.")
         mode = None
         if any(enabled(flag) for flag in ("ENABLE_AZMON_IDENTITY", "ENABLE_AZMON_CONNECTION", "ENABLE_AZMON_CATALOG")):
             mode = azmon.auth_mode(os.environ.get("AZMON_AUTH_MODE", azmon.DEFAULT_AUTH_MODE))
@@ -430,7 +430,7 @@ def main(providers):
                                "ledger registration if the client secret is missing.")
         checks.unknown("Tenant-level Fabric policies, Azure Policy, deny assignments and actual writes are not tested.")
         principal = arm.deployment_principal()
-        print("PASS: Deployment service principal resolved in Entra.")
+        print("PASS: Microsoft Graph resolved the deployment service principal in Entra.")
         group_exists, vault_registered = check_azure(checks, arm, providers, caller, principal)
         workspace_principal = check_workspace(checks, fabric_client(azmon=mode == azmon.WORKSPACE), principal, mode)
         reader = None
