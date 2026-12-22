@@ -8,6 +8,8 @@ param collectorIdentityClientId string
 param logAnalyticsWorkspaceName string = ''
 param logAnalyticsResourceGroup string = resourceGroup().name
 param reuseLogAnalyticsWorkspace bool = true
+param platformDcrName string = ''
+param reusePlatformDcr bool = false
 
 @minLength(1)
 param kustoClusterUri string
@@ -21,6 +23,8 @@ param deployDemoJob bool = true
 
 var collectorName = 'aiops-collector-${nameSuffix}'
 var workspaceName = empty(logAnalyticsWorkspaceName) ? 'aiops-platform-${nameSuffix}' : logAnalyticsWorkspaceName
+var usePlatformDcr = !empty(platformDcrName)
+var createPlatformDcr = usePlatformDcr && !reusePlatformDcr
 
 // The selected workspace can belong to a different resource group.
 module logs './log-analytics.bicep' = if (!reuseLogAnalyticsWorkspace) {
@@ -33,9 +37,23 @@ module logs './log-analytics.bicep' = if (!reuseLogAnalyticsWorkspace) {
   }
 }
 
-var workspaceId = reuseLogAnalyticsWorkspace
-  ? resourceId(logAnalyticsResourceGroup, 'Microsoft.OperationalInsights/workspaces', workspaceName)
-  : logs!.outputs.workspaceId
+resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
+  name: workspaceName
+  scope: resourceGroup(logAnalyticsResourceGroup)
+}
+
+var workspaceId = reuseLogAnalyticsWorkspace ? workspace.id : logs!.outputs.workspaceId
+
+module createRule './platform-dcr.bicep' = if (createPlatformDcr) {
+  name: 'platform-dcr-${nameSuffix}'
+  scope: resourceGroup(logAnalyticsResourceGroup)
+  params: {
+    ruleName: platformDcrName
+    workspaceId: workspaceId
+    location: createPlatformDcr ? workspace.location : location
+    tags: tags
+  }
+}
 
 resource environment 'Microsoft.App/managedEnvironments@2025-07-01' = {
   name: 'aiops-env-${nameSuffix}'
@@ -55,7 +73,7 @@ resource environment 'Microsoft.App/managedEnvironments@2025-07-01' = {
   }
 }
 
-resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (!usePlatformDcr) {
   name: 'platform-logs'
   scope: environment
   properties: {
@@ -72,6 +90,25 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
       }
     ]
   }
+}
+
+resource platformDcr 'Microsoft.Insights/dataCollectionRules@2024-03-11' existing = if (usePlatformDcr) {
+  name: platformDcrName
+  scope: resourceGroup(logAnalyticsResourceGroup)
+}
+
+// Check the actual destination even if the rule appeared after preflight.
+var targets = usePlatformDcr ? (platformDcr!.properties.destinations.?logAnalytics ?? []) : []
+
+resource platformLogs 'Microsoft.Insights/dataCollectionRuleAssociations@2024-03-11' = if (usePlatformDcr) {
+  name: 'platform-logs'
+  scope: environment
+  properties: {
+    dataCollectionRuleId: length(targets) == 1 && targets[0].workspaceResourceId =~ workspaceId
+      ? platformDcr.id
+      : fail('The platform DCR must target the selected Log Analytics workspace.')
+  }
+  dependsOn: [ createRule ]
 }
 
 resource collector 'Microsoft.App/containerApps@2025-07-01' = {

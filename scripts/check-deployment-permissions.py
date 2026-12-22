@@ -15,8 +15,7 @@ identity = load_script("setup-azmon-deployment-identity")
 demo_access = load_script("setup-demo-access")
 ASSIGN = "Microsoft.Authorization/roleAssignments/write"
 DEPLOY = {"Microsoft.Resources/deployments/read", "Microsoft.Resources/deployments/write"}
-LOG_DESTINATION = {"Microsoft.OperationalInsights/workspaces/read",
-                   "Microsoft.OperationalInsights/workspaces/sharedKeys/action"}
+WORKSPACE_READ = "Microsoft.OperationalInsights/workspaces/read"
 
 
 def enabled(name):
@@ -91,10 +90,13 @@ def group_actions(checks):
         "Microsoft.ManagedIdentity/userAssignedIdentities/write",
         "Microsoft.ManagedIdentity/userAssignedIdentities/assign/action",
         "Microsoft.App/managedEnvironments/write", "Microsoft.App/containerApps/write",
-        "Microsoft.Insights/diagnosticSettings/write",
     }
+    if os.environ.get("PLATFORM_DCR_NAME"):
+        monitoring.add("Microsoft.Insights/dataCollectionRuleAssociations/write")
+    if not os.environ.get("PLATFORM_DCR_NAME") or enabled("ENABLE_RUM"):
+        monitoring.add("Microsoft.Insights/diagnosticSettings/write")
     if not os.environ.get("LOG_ANALYTICS_WORKSPACE"):
-        monitoring.add("Microsoft.OperationalInsights/workspaces/write")
+        monitoring.update({WORKSPACE_READ, "Microsoft.OperationalInsights/workspaces/write"})
     demo = DEPLOY | {"Microsoft.App/jobs/write"}
     if enabled("RUN_DEMO"):
         demo.add("Microsoft.App/jobs/start/action")
@@ -237,9 +239,48 @@ def check_workspace(checks, client, principal, mode):
     return workspace_principal
 
 
+def check_platform_dcr(checks, arm, group, group_exists, workspace_id=None):
+    name = resource_name(os.environ["PLATFORM_DCR_NAME"])
+    rule_id = group + "/providers/Microsoft.Insights/dataCollectionRules/" + name
+    rule = arm.get(rule_id, "2024-03-11", optional=True)
+    if rule is None:
+        checks.actions(arm, group if group_exists else arm.root, DEPLOY | {
+            "Microsoft.Insights/dataCollectionRules/read", "Microsoft.Insights/dataCollectionRules/write"})
+        print(f"PLAN: Create platform DCR {rule_id} in the Log Analytics workspace region.")
+    else:
+        if str(rule.get("id", "")).lower() != rule_id.lower() or rule.get("kind") != "PlatformTelemetry":
+            raise Error(f"Expected a PlatformTelemetry DCR at {rule_id}.")
+        properties = rule["properties"]
+        destinations = properties["destinations"]["logAnalytics"]
+        if len(destinations) != 1:
+            raise Error(f"Platform DCR {name} must have a single Log Analytics destination.")
+        destination = destinations[0]
+        target = str(destination["workspaceResourceId"]).lower()
+        if (not target.startswith(group.lower() + "/providers/microsoft.operationalinsights/workspaces/")
+                or workspace_id and target != workspace_id.lower()):
+            raise Error(f"Platform DCR {name} does not target the selected Log Analytics workspace.")
+        sources = {str(s).lower() for source in properties["dataSources"]["platformTelemetry"]
+                   for s in source["streams"]}
+        routed = {str(s).lower() for flow in properties["dataFlows"] if flow["destinations"] == [destination["name"]]
+                  for s in flow["streams"]}
+        streams = sources & routed
+        prefix = "microsoft.app/managedenvironments:logs-"
+        if prefix + "group-all" not in streams and not {prefix + "containerappconsolelogs",
+                                                         prefix + "containerappsystemlogs"} <= streams:
+            raise Error(f"Platform DCR {name} must route Container Apps console and system logs to the workspace.")
+        if not workspace_id:
+            checks.unknown("Bicep will verify the generated workspace ID before associating the platform DCR.")
+        print(f"PLAN: Reuse platform DCR {rule_id} without modifying it.")
+    print("PLATFORM_DCR_EXISTS=" + ("true" if rule is not None else "false"))
+    print("Before switching to a DCR, disable overlapping Container Apps diagnostic logs to avoid duplicate ingestion.")
+
+
 def check_log_workspace(checks, arm, group, source):
     """Return the customer ID (not the ARM ID) and the scope for checking access."""
     env = os.environ
+    destination_actions = {WORKSPACE_READ}
+    if not env.get("PLATFORM_DCR_NAME"):
+        destination_actions.add("Microsoft.OperationalInsights/workspaces/sharedKeys/action")
     workspace = arm.get(source, "2023-09-01", optional=True)
     if workspace is not None:
         if str(workspace.get("id", "")).lower() != source.lower():
@@ -247,7 +288,7 @@ def check_log_workspace(checks, arm, group, source):
         customer = str(uuid.UUID(str(workspace["properties"]["customerId"])))
         if env.get("LOG_ANALYTICS_WORKSPACE_ID") and env["LOG_ANALYTICS_WORKSPACE_ID"].lower() != customer:
             raise Error("LOG_ANALYTICS_WORKSPACE_ID does not match the selected source.")
-        checks.actions(arm, source, LOG_DESTINATION)
+        checks.actions(arm, source, destination_actions)
         print(f"PLAN: Reuse Log Analytics workspace {source} for platform diagnostics.")
         return customer, source
 
@@ -263,7 +304,7 @@ def check_log_workspace(checks, arm, group, source):
         scope = arm.root
     elif str(target_group.get("id", "")).lower() != group.lower():
         raise Error("Cannot verify LOG_ANALYTICS_RESOURCE_GROUP: unexpected resource group ID.")
-    checks.actions(arm, scope, DEPLOY | LOG_DESTINATION | {"Microsoft.OperationalInsights/workspaces/write"})
+    checks.actions(arm, scope, DEPLOY | destination_actions | {"Microsoft.OperationalInsights/workspaces/write"})
     print(f"PLAN: Create Log Analytics workspace {source} for platform diagnostics.")
     return None, scope
 
@@ -292,6 +333,8 @@ def check_monitor(checks, arm, principal, mode):
         print("PASS: Fabric service-principal profile and tenant match.")
     source_id, scope = check_log_workspace(checks, arm, group, source)
     print("LOG_ANALYTICS_WORKSPACE_EXISTS=" + ("true" if source_id else "false"))
+    if env.get("PLATFORM_DCR_NAME"):
+        check_platform_dcr(checks, arm, group, scope != arm.root, source)
     source_access = ArmReader(profile) if connection and profile and not setup else arm
     if source_id and source_access is not arm:
         customer = source_access.get(source, "2023-09-01")["properties"]["customerId"]
@@ -389,6 +432,8 @@ def main(providers):
         if mode or os.environ.get("LOG_ANALYTICS_WORKSPACE"):
             source_principal = workspace_principal if mode == azmon.WORKSPACE else principal
             reader = check_monitor(checks, arm, source_principal, mode)
+        elif os.environ.get("PLATFORM_DCR_NAME"):
+            check_platform_dcr(checks, arm, arm.group(os.environ["RESOURCE_GROUP"]), group_exists)
         if enabled("DEPLOY_KEY_VAULT"):
             check_vault(checks, arm, group_exists, vault_registered, reader)
     except Error as exc:

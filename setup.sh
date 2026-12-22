@@ -33,6 +33,7 @@ DEPLOY_KEY_VAULT="${DEPLOY_KEY_VAULT:-false}"
 RUN_DEMO="${RUN_DEMO:-true}"
 UPDATE_SCHEMA="${UPDATE_SCHEMA:-true}"
 export AZMON_AUTH_MODE="${AZMON_AUTH_MODE:-WorkspaceIdentity}"
+export PLATFORM_DCR_NAME="${PLATFORM_DCR_NAME:-}"
 ENABLE_AZMON_IDENTITY="${ENABLE_AZMON_IDENTITY:-true}"
 ENABLE_AZMON_CONNECTION="${ENABLE_AZMON_CONNECTION:-true}"
 ENABLE_AZMON_CATALOG="${ENABLE_AZMON_CATALOG:-true}"
@@ -268,7 +269,7 @@ if [[ "$ENABLE_SRE_AGENT" == true && "$mode" != --check-permissions && -n "$AZUR
 fi
 
 show_plan() {
-  local flag
+  local flag log_group="$RESOURCE_GROUP"
   printf 'Target: %s / %s / %s\n' "$AZURE_SUBSCRIPTION_ID" "$RESOURCE_GROUP" "$LOCATION"
   printf 'Demo job and AKS resource group: %s\n' "$DEMO_RESOURCE_GROUP"
   printf 'Demo access: grant Azure Contributor to %s on that group only if missing.\n' "${AZURE_DEPLOYMENT_APP_ID:-<AZURE_DEPLOYMENT_APP_ID>}"
@@ -292,10 +293,17 @@ show_plan() {
     fi
   fi
   if [[ "$azmon_enabled" == true || -n "${LOG_ANALYTICS_WORKSPACE:-}" ]]; then
+    log_group="${LOG_ANALYTICS_RESOURCE_GROUP:-<resource group>}"
     printf 'Log Analytics: reuse %s / %s for platform diagnostics and optional RUM, or create the named workspace if missing.\n' \
-      "${LOG_ANALYTICS_RESOURCE_GROUP:-<resource group>}" "${LOG_ANALYTICS_WORKSPACE:-<workspace>}"
+      "$log_group" "${LOG_ANALYTICS_WORKSPACE:-<workspace>}"
   else
     printf 'Log Analytics: use the generated platform workspace in %s for diagnostics and optional RUM.\n' "$RESOURCE_GROUP"
+  fi
+  if [[ -n "$PLATFORM_DCR_NAME" ]]; then
+    printf 'Platform DCR (preview): reuse %s / %s or create it in the workspace region. Disable overlapping diagnostic logs before switching.\n' \
+      "$log_group" "$PLATFORM_DCR_NAME"
+  else
+    printf 'Platform logs: use the Container Apps diagnostic setting (no DCR).\n'
   fi
   if [[ "$azmon_enabled" == true ]]; then
     printf 'Azure Monitor: AZMON_AUTH_MODE=%s.\n' "$AZMON_AUTH_MODE"
@@ -534,6 +542,12 @@ if [[ -n "${LOG_ANALYTICS_WORKSPACE:-}" ]]; then
     || fail "Could not verify the selected Log Analytics workspace. No changes made."
   log_parameters=("logAnalyticsResourceGroup=$LOG_ANALYTICS_RESOURCE_GROUP" \
     "logAnalyticsWorkspaceName=$LOG_ANALYTICS_WORKSPACE" "reuseLogAnalyticsWorkspace=$reuse_logs")
+fi
+if [[ -n "$PLATFORM_DCR_NAME" ]]; then
+  reuse_dcr="$(setup_value PLATFORM_DCR_EXISTS <<< "$permission_report")"
+  [[ "$reuse_dcr" == true || "$reuse_dcr" == false ]] \
+    || fail "Could not verify the selected platform DCR. No changes made."
+  log_parameters+=("platformDcrName=$PLATFORM_DCR_NAME" "reusePlatformDcr=$reuse_dcr")
 fi
 if [[ "$mode" == --check-permissions ]]; then exit 0; fi
 

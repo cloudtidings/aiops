@@ -30,8 +30,14 @@ param logAnalyticsWorkspaceName string = ''
 @description('Resource group of the Log Analytics workspace in this subscription.')
 param logAnalyticsResourceGroup string = resourceGroup().name
 
-@description('Use an existing workspace without deploying anything to its resource group.')
+@description('Use an existing workspace without deploying the workspace resource.')
 param reuseLogAnalyticsWorkspace bool = false
+
+@description('Platform telemetry DCR in the Log Analytics resource group. Leave empty to use diagnostic settings.')
+param platformDcrName string = ''
+
+@description('Skip rule deployment when the selected platform DCR already exists.')
+param reusePlatformDcr bool = false
 
 @description('Keep true for the original single-resource-group deployment. The main setup script deploys the job separately in its demo resource group.')
 param deployDemoJob bool = true
@@ -138,6 +144,8 @@ module collector './modules/collector.bicep' = if (deployCollector) {
     logAnalyticsWorkspaceName: logAnalyticsWorkspaceName
     logAnalyticsResourceGroup: logAnalyticsResourceGroup
     reuseLogAnalyticsWorkspace: reuseLogAnalyticsWorkspace
+    platformDcrName: platformDcrName
+    reusePlatformDcr: reusePlatformDcr
     kustoClusterUri: kustoClusterUri
     kustoDatabase: kustoDatabase
     collectorImage: collectorImage
