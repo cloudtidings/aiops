@@ -116,6 +116,12 @@ if kind in os.environ.get("FAIL_TOOLS", "").split():
     sys.exit(7)
 if kind == "kubelogin" and args == ["convert-kubeconfig", "--help"]:
     print(os.environ.get("KUBELOGIN_HELP", "--login string: devicecode, azurecli, spn"))
+elif kind == "kubelogin":
+    config = Path(args[args.index("--kubeconfig") + 1])
+    assert config.read_text() == "fresh AKS credentials"
+    config.write_text("converted AKS credentials")
+elif (kind == "kubectl" and args[0] == "apply") or (kind == "helm" and args[0] == "upgrade"):
+    assert Path(os.environ["KUBECONFIG"]).read_text() == "converted AKS credentials"
 elif kind == "az":
     if args[:2] in (["bicep", "install"], ["extension", "add"]):
         package = "bicep" if args[0] == "bicep" else args[args.index("--name") + 1]
@@ -133,6 +139,13 @@ elif kind == "az":
         sys.exit(0)
     if args[:2] == ["account", "show"]:
         print(os.environ["AZURE_TENANT_ID"])
+    elif args[:2] == ["aks", "get-credentials"]:
+        config = Path(args[args.index("--file") + 1])
+        if config.exists():
+            sys.exit("A different object named demo-aks-observability already exists in your kubeconfig file.")
+        config.write_text("fresh AKS credentials")
+        if os.environ.get("FAIL_AKS_CREDENTIALS"):
+            sys.exit("AKS credential download failed")
     elif args[:2] == ["provider", "show"]:
         provider = args[args.index("--namespace") + 1]
         registered = os.environ.get("ALREADY_REGISTERED") or any(
@@ -315,7 +328,7 @@ class SetupTests(unittest.TestCase):
                        DEMO_RESOURCE_GROUP="rg-observability-demo-apps",
                        FOUNDATION_DEPLOYMENT="aiops-foundation", RUNTIME_DEPLOYMENT="aiops-runtime",
                        DEMO_DEPLOYMENT="aiops-demo",
-                       OUTPUT_DIR=bash_path(folder / "output"), PYTHON="fake-python",
+                       OUTPUT_DIR=bash_path(folder / "output"), KUBECONFIG="", PYTHON="fake-python",
                        DEPLOY_GRAFANA="false", COMMAND_LOG=str(log), FAKE_SRE_CLIENT_ID=SRE_IDENTITY,
                        FAKE_BIN=bash_path(folder), SETUP_SCRIPT=bash_path(ROOT / "setup.sh"))
             for flag in ("ENABLE_AZMON_IDENTITY", "ENABLE_AZMON_CONNECTION", "ENABLE_AZMON_CATALOG",
@@ -981,6 +994,32 @@ class SetupTests(unittest.TestCase):
         self.assertIn("Broker foundation deployed", result.stdout)
         self.assertEqual(sum("--install-kql" in cmd for cmd in commands), 1)
         self.assertIn("Deployment stages completed", result.stdout)
+
+    def test_aks_rerun_preserves_existing_kubeconfig_and_cleans_up_run_credentials(self):
+        for custom, fail in ((False, False), (True, False), (True, True)):
+            with self.subTest(custom=custom, fail=fail), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                original = output / ("shared config" if custom else "aks-demo.config")
+                original.write_text("previous cluster")
+                result, commands = self.run_setup(
+                    ENABLE_AKS="true", PROVISION_AKS="false", AKS_CLUSTER="demo-aks-observability",
+                    AKS_HELM_VALUES=bash_path(ROOT / "k8s/otel-demo/values.yaml"), ENABLE_RUM="true",
+                    ALREADY_REGISTERED="1", OUTPUT_DIR=bash_path(output),
+                    KUBECONFIG=bash_path(original) if custom else "", FAIL_AKS_CREDENTIALS="1" if fail else "",
+                )
+                self.assertEqual(original.read_text(), "previous cluster")
+                credentials, = [cmd for cmd in commands if cmd[:3] == ["az", "aks", "get-credentials"]]
+                run_config = Path(credentials[credentials.index("--file") + 1])
+                self.assertNotEqual(run_config, original)
+                self.assertFalse(run_config.exists())
+                upgrades = [cmd for cmd in commands if cmd[:2] == ["helm", "upgrade"]]
+                if fail:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("AKS credential download failed", result.stderr)
+                    self.assertFalse(upgrades)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(len(upgrades), 2)
 
     def test_aks_deletion_what_if_is_not_deployed(self):
         result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT,
