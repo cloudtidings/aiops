@@ -24,6 +24,15 @@ param deployManagedGrafana bool = false
 @description('Opt in to cloud collector hosting, a manual synthetic telemetry job and platform diagnostics. Enable after Fabric setup and managed identity grants.')
 param deployCollector bool = false
 
+@description('Log Analytics workspace for platform diagnostics. Leave empty for the generated platform workspace name.')
+param logAnalyticsWorkspaceName string = ''
+
+@description('Resource group of the Log Analytics workspace in this subscription.')
+param logAnalyticsResourceGroup string = resourceGroup().name
+
+@description('Use an existing workspace without deploying anything to its resource group.')
+param reuseLogAnalyticsWorkspace bool = false
+
 @description('Keep true for the original single-resource-group deployment. The main setup script deploys the job separately in its demo resource group.')
 param deployDemoJob bool = true
 
@@ -126,6 +135,9 @@ module collector './modules/collector.bicep' = if (deployCollector) {
     nameSuffix: uniqueString(resourceGroup().id)
     collectorIdentityId: collectorIdentity.id
     collectorIdentityClientId: collectorIdentity.properties.clientId
+    logAnalyticsWorkspaceName: logAnalyticsWorkspaceName
+    logAnalyticsResourceGroup: logAnalyticsResourceGroup
+    reuseLogAnalyticsWorkspace: reuseLogAnalyticsWorkspace
     kustoClusterUri: kustoClusterUri
     kustoDatabase: kustoDatabase
     collectorImage: collectorImage

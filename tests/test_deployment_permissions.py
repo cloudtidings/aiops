@@ -59,6 +59,7 @@ class PermissionTests(unittest.TestCase):
         self.caller_type = "servicePrincipal"
         self.active_tenant = TENANT
         self.workspace = dict(WS)
+        self.log_workspace = {"id": SOURCE, "properties": {"customerId": WORKSPACE}}
         self.connection = {"id": CONNECTION, "myRole": "User",
                            "credentialDetails": {"credentialType": "WorkspaceIdentity"},
                            "connectionDetails": {"type": "AzureMonitorMirroredCatalog", "path": WORKSPACE + ";endpoint"}}
@@ -118,8 +119,14 @@ class PermissionTests(unittest.TestCase):
             return {"value": self.permissions}
         if path.endswith("/resources"):
             return {"value": self.resources}
-        if path.endswith("/workspaces/source"):
-            return {"properties": {"customerId": WORKSPACE}}
+        if path == SOURCE_GROUP:
+            return {"id": path}
+        if path == SOURCE:
+            if isinstance(self.log_workspace, azure.Error):
+                raise self.log_workspace
+            if self.log_workspace is None and not optional:
+                raise azure.Error("Log Analytics workspace not found")
+            return self.log_workspace
         if path in (ROOT + "/resourceGroups/monitoring", DEMO):
             return None if self.new_group or (path == DEMO and self.new_demo) else {"id": path}
         raise AssertionError(path)
@@ -154,6 +161,46 @@ class PermissionTests(unittest.TestCase):
         self.assertIn("UNVERIFIED: Database Admin", text)
         self.assertNotIn("roleAssignments/write", text)
         self.assertNotIn("create workspaces", text)
+
+    def test_platform_logs_need_workspace_write_only_when_creating_in_the_target_group(self):
+        self.permissions[0]["notActions"].append("Microsoft.OperationalInsights/workspaces/write")
+        options = dict(LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 0, text)
+        self.assertIn("LOG_ANALYTICS_WORKSPACE_EXISTS=true", text)
+        self.assertIn(SOURCE, text)
+        self.log_workspace = None
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1, text)
+        self.assertIn(f"Missing at {SOURCE_GROUP}: Microsoft.OperationalInsights/workspaces/write", text)
+        code, text = self.run_check()
+        self.assertEqual(code, 1, text)
+        self.assertIn("resourceGroups/monitoring: Microsoft.OperationalInsights/workspaces/write", text)
+
+    def test_new_log_workspace_defers_customer_id_checks_without_looking_up_a_connection(self):
+        self.caller_type = "user"
+        self.permissions = [{"actions": ["*"]}]
+        self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
+        self.log_workspace = None
+        options = dict(ENABLE_AZMON_IDENTITY="true", ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_CATALOG="true",
+                       LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 0, text)
+        self.assertIn("LOG_ANALYTICS_WORKSPACE_EXISTS=false", text)
+        self.assertIn(SOURCE, text)
+        self.assertNotIn("/connections", [call.args[0] for call in self.client.list_all.call_args_list])
+        for pin in ({"LOG_ANALYTICS_WORKSPACE_ID": WORKSPACE}, {"AZMON_CONNECTION_ID": CONNECTION}):
+            code, text = self.run_check(**options, **pin)
+            self.assertEqual(code, 1, text)
+            self.assertIn(next(iter(pin)), text)
+
+    def test_invalid_or_denied_workspace_lookup_never_plans_creation(self):
+        for response in (azure.Error("ARM HTTP 403"), {}, dict(self.log_workspace, id=SOURCE + "-wrong")):
+            with self.subTest(response=response):
+                self.log_workspace = response
+                code, text = self.run_check(LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
+                self.assertEqual(code, 1, text)
+                self.assertNotIn("LOG_ANALYTICS_WORKSPACE_EXISTS=false", text)
 
     def test_entra_lookups_are_tenant_scoped_but_role_checks_use_the_subscription(self):
         self.assignment = True

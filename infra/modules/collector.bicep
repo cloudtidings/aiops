@@ -5,6 +5,9 @@ param tags object
 param nameSuffix string
 param collectorIdentityId string
 param collectorIdentityClientId string
+param logAnalyticsWorkspaceName string = ''
+param logAnalyticsResourceGroup string = resourceGroup().name
+param reuseLogAnalyticsWorkspace bool = false
 
 @minLength(1)
 param kustoClusterUri string
@@ -17,24 +20,22 @@ param emitterImage string
 param deployDemoJob bool = true
 
 var collectorName = 'aiops-collector-${nameSuffix}'
+var workspaceName = empty(logAnalyticsWorkspaceName) ? 'aiops-platform-${nameSuffix}' : logAnalyticsWorkspaceName
 
-// Platform diagnostics for the collector and demo job. Application OTLP
-// telemetry goes to Fabric instead, through the exporter.
-resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
-  name: 'aiops-platform-${nameSuffix}'
-  location: location
-  tags: tags
-  properties: {
-    sku: {
-      name: 'PerGB2018'
-    }
-    retentionInDays: 30
-    features: {
-      disableLocalAuth: true
-      enableLogAccessUsingOnlyResourcePermissions: true
-    }
+// The selected workspace can belong to a different resource group.
+module logs './log-analytics.bicep' = if (!reuseLogAnalyticsWorkspace) {
+  name: 'platform-logs-${nameSuffix}'
+  scope: resourceGroup(logAnalyticsResourceGroup)
+  params: {
+    workspaceName: workspaceName
+    location: location
+    tags: tags
   }
 }
+
+var workspaceId = reuseLogAnalyticsWorkspace
+  ? resourceId(logAnalyticsResourceGroup, 'Microsoft.OperationalInsights/workspaces', workspaceName)
+  : logs!.outputs.workspaceId
 
 resource environment 'Microsoft.App/managedEnvironments@2025-07-01' = {
   name: 'aiops-env-${nameSuffix}'
@@ -58,7 +59,7 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
   name: 'platform-logs'
   scope: environment
   properties: {
-    workspaceId: logs.id
+    workspaceId: workspaceId
     logAnalyticsDestinationType: 'Dedicated'
     logs: [
       {
@@ -171,4 +172,4 @@ output collectorAppName string = collector.name
 output collectorInternalEndpoint string = 'https://${collector.properties.configuration.ingress.fqdn}'
 output demoJobName string = deployDemoJob ? demoJob!.outputs.demoJobName : ''
 output collectorEnvironmentId string = environment.id
-output platformLogAnalyticsWorkspaceId string = logs.id
+output platformLogAnalyticsWorkspaceId string = workspaceId
