@@ -990,13 +990,16 @@ retry with the connection ID printed in the error. Setup retains verified
 Owners, adds missing Owners and upgrades lower roles.
 Catalog-only runs with `ENABLE_AZMON_CONNECTION=false` do not change ownership.
 
-If Fabric lists the deployment app's **Owner** as `User`, omits the principal
+If Fabric lists `User` as the deployment app's **principal type**, omits the
 type or varies the capitalization, setup reads the individual assignment.
-It warns and retains the grant only when both reads confirm the same assignment
-ID, active **Owner** role and exact service principal object ID resolved by
-Microsoft Graph. Conflicting identity details or duplicate assignments stop
-setup. This exception never authorizes a role upgrade and does not apply to
-the Fabric admin or Key Vault reader.
+The warning means both reads confirmed the same assignment ID, active **Owner**
+role and exact service principal object ID resolved by Microsoft Graph. `User`
+is not the connection role here. Leave `AZURE_DEPLOYMENT_APP_ID` set to the
+application's client ID. No change to this grant is needed.
+
+Conflicting identity details or duplicate assignments stop setup. This
+exception never authorizes a role upgrade and does not apply to the Fabric
+admin or Key Vault reader.
 
 **Service Principal only:** for creation, set `AZURE_KEY_VAULT_NAME` and
 `AZURE_KEY_VAULT_SECRET_NAME` to an existing secret for the deployment app.

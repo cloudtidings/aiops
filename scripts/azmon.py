@@ -135,9 +135,10 @@ def connection_role(client, path, assignment, principal_id, kind, label):
             or detail.get("role") != "Owner"):
         raise Error("Fabric did not confirm the same active Owner assignment for AZURE_DEPLOYMENT_APP_ID.")
     check_deployment_principal(detail.get("principal"), principal_id)
-    reported = principal.get("type") or "no principal type"
-    print(f"Warning: Fabric listed {reported} instead of ServicePrincipal for AZURE_DEPLOYMENT_APP_ID. "
-          "Verified the existing Owner by assignment ID and Entra object ID; leaving it unchanged.", file=sys.stderr)
+    reported = principal.get("type") or "unspecified"
+    print(f"Warning: Fabric lists principal type {reported} (expected {SP}), but the connection role is Owner. "
+          "Setup verified the assignment ID and the Entra service principal object ID for AZURE_DEPLOYMENT_APP_ID. "
+          "No action needed for this grant.", file=sys.stderr)
     return role
 
 
