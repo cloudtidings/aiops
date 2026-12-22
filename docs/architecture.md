@@ -46,8 +46,10 @@ reach the collector. This is not a claim of VNet isolation or private connectivi
 to Fabric. The job uses HTTPS at the ingress; the ingress forwards to the OTLP
 receiver inside the environment.
 
-The main [`setup.sh`](../setup.sh) deployment keeps the collector, its identity,
-environment and platform diagnostics in the monitoring resource group. The
+The main [`setup.sh`](../setup.sh) deployment keeps the collector, its identity
+and environment in the monitoring resource group. Platform diagnostics and
+optional RUM use the [selected Log Analytics workspace](deployment.md#log-analytics-for-platform-diagnostics),
+which can be in another resource group in the same subscription. The
 synthetic job and optional AKS cluster belong to a separate demo resource group.
 The job still uses the collector's Container Apps environment; resource-group
 separation does not require public collector ingress. The original individual

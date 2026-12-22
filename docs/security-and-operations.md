@@ -95,7 +95,7 @@ costs continue outside a presentation:
 | Eventhouse | Ingestion, query/materialization workload, and retained data. | Bounded producer; 7-day raw retention; view retention follows the Eventhouse default; minimum-consumption setting starts at zero. |
 | Container Apps | One warm collector replica and manual job executions. | No scheduled producer; remove idle demo runtime when finished. |
 | Managed Grafana | Standard instance and applicable service charges. | Remove dedicated demo instances after use; pausing Fabric does not stop Grafana charges. |
-| Log Analytics | Platform log ingestion and retention. | Only pipeline diagnostics; 30-day retention. |
+| Log Analytics | Platform diagnostics, optional RUM and retention. | New workspaces use 30-day retention. Reusing a workspace preserves its settings and adds ingestion there. |
 | AKS (optional) | One node VM, Standard load balancer, and public IP while running; continuous Fabric ingestion. | Free control plane; scale the load generator to zero, `az aks stop`, or set `deploy_aks = false`. |
 
 A small starting SKU is not a capacity or performance guarantee. Measure data

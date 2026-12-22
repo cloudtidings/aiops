@@ -7,7 +7,7 @@ param collectorIdentityId string
 param collectorIdentityClientId string
 param logAnalyticsWorkspaceName string = ''
 param logAnalyticsResourceGroup string = resourceGroup().name
-param reuseLogAnalyticsWorkspace bool = false
+param reuseLogAnalyticsWorkspace bool = true
 
 @minLength(1)
 param kustoClusterUri string

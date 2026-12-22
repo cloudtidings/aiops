@@ -309,7 +309,7 @@ rather than overriding a restriction. It does not grant subscription access,
 role assignment rights or AKS administrator access.
 
 The monitoring resource group contains Grafana, the collector managed identity,
-Container Apps environment, collector, and platform Log Analytics workspace.
+Container Apps environment and collector.
 The **synthetic job and optional AKS cluster** use `DEMO_RESOURCE_GROUP`; AKS
 creates its own managed node resource group beneath that naming convention.
 The job references the monitoring group's existing Container Apps environment,
@@ -317,6 +317,29 @@ retaining internal collector access and shared platform diagnostics. Resource
 groups separate resource ownership, not network access. Both groups must differ
 and use the same subscription and workload region. Fabric items remain in the
 dedicated Fabric workspace.
+
+#### Log Analytics for platform diagnostics
+
+Set `LOG_ANALYTICS_WORKSPACE` and `LOG_ANALYTICS_RESOURCE_GROUP` to use one
+workspace in the selected subscription for Container Apps diagnostics, optional
+RUM Application Insights and Azure Monitor mirroring. The first two use the
+workspace's ARM resource ID, not the `LOG_ANALYTICS_WORKSPACE_ID` customer GUID.
+The workspace selection applies even with mirroring disabled.
+
+- **Existing workspace:** setup reuses it without redeploying it or changing
+  its settings. The deployment login needs [destination permissions](https://learn.microsoft.com/azure/azure-monitor/logs/manage-access#azure-rbac)
+  (`workspaces/read` and `workspaces/sharedKeys/action`), not `workspaces/write`.
+- **Not found (HTTP 404):** setup creates the named workspace in that group
+  in `LOCATION` with 30-day retention. This requires deployment and
+  `Microsoft.OperationalInsights/workspaces/write` permissions there. A group
+  other than `RESOURCE_GROUP` or `DEMO_RESOURCE_GROUP` must already exist.
+  A pinned customer GUID or an enabled connection pinned to an existing ID
+  blocks creation. Denied or inconclusive lookups stop setup before writes.
+- **No workspace name:** with all `ENABLE_AZMON_*` stages disabled, setup uses
+  the generated platform workspace in `RESOURCE_GROUP`.
+
+`--plan` is offline. Use `--check-permissions` to see whether setup will reuse
+or create the workspace. Switching destinations does not delete an old workspace.
 
 Fabric [creates a default KQL database](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/create-eventhouse#create-an-eventhouse)
 with the Eventhouse name. Setup uses `Observability` for both. Leave
@@ -1032,6 +1055,12 @@ param kustoClusterUri = 'https://<your-query-service-host>.kusto.fabric.microsof
 param kustoDatabase = 'Observability'
 ```
 
+When deploying Bicep directly, set `logAnalyticsWorkspaceName` and
+`logAnalyticsResourceGroup` to select a specific workspace. Set
+`reuseLogAnalyticsWorkspace = true` for an existing workspace to skip the
+workspace deployment. Without these parameters, Bicep uses the generated
+platform workspace in the deployment group.
+
 Each parameter may appear only once in the file. Keep the `deployFabricCapacity`
 and `deployManagedGrafana` flags at their previously selected values.
 
@@ -1271,10 +1300,10 @@ Remove the demo workspace and its items through the Fabric portal, or remove onl
 the demo items and grants if deliberately using a retained workspace. Preserve
 anything needed for a customer or another workload.
 
-Then delete the dedicated Azure resource group through the Azure portal. This
-removes the collector, job, environment, diagnostic workspace, Grafana, identity
-and any capacity created in that group. An existing capacity outside the group is
-not removed. Azure resource-group deletion does not delete the Fabric workspace;
+Delete only dedicated Azure resource groups through the Azure portal. Deleting
+a group removes **all** resources in it, including any shared Log Analytics
+workspace. A workspace or capacity in another group remains and may incur
+charges. Azure resource-group deletion does not delete the Fabric workspace;
 Fabric and Azure cleanup are separate operations.
 
 Setting Bicep creation flags back to `false` in an incremental deployment does

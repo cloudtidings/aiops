@@ -131,7 +131,7 @@ prompt_switch() {
 }
 
 tool() { command -v "$1" >/dev/null || fail "BLOCKED: Required command not found on PATH: $1"; }
-sre_value() {
+setup_value() {
   local key field
   while IFS='=' read -r key field; do
     if [[ "$key" == "$1" ]]; then printf '%s\n' "${field%$'\r'}"; fi
@@ -255,8 +255,8 @@ if [[ "$ENABLE_SRE_AGENT" == true && "$mode" != --check-permissions && -n "$AZUR
     --resource-group "$RESOURCE_GROUP" --location "$LOCATION" --sre-agent "$SRE_AGENT_NAME")
   sre_plan="$("$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage plan --setup-values </dev/null)" \
     || fail "Cannot prepare the SRE Agent plan. No changes made."
-  sre_digest="$(sre_value SRE_REVIEWED_SHA256 <<< "$sre_plan")"
-  sre_region="$(sre_value SRE_APPROVED_REGION <<< "$sre_plan")"
+  sre_digest="$(setup_value SRE_REVIEWED_SHA256 <<< "$sre_plan")"
+  sre_region="$(setup_value SRE_APPROVED_REGION <<< "$sre_plan")"
   [[ "$sre_digest" =~ ^[0-9a-f]{64}$ && "$sre_region" == "${LOCATION,,}" ]] \
     || fail "The SRE Agent plan did not return a valid digest and matching region. No changes made."
   if [[ "$mode" == --apply ]]; then
@@ -291,9 +291,14 @@ show_plan() {
         "${SRE_LEDGER_CLIENT_ID:-<SRE_LEDGER_CLIENT_ID>}"
     fi
   fi
+  if [[ "$azmon_enabled" == true || -n "${LOG_ANALYTICS_WORKSPACE:-}" ]]; then
+    printf 'Log Analytics: reuse %s / %s for platform diagnostics and optional RUM, or create the named workspace if missing.\n' \
+      "${LOG_ANALYTICS_RESOURCE_GROUP:-<resource group>}" "${LOG_ANALYTICS_WORKSPACE:-<workspace>}"
+  else
+    printf 'Log Analytics: use the generated platform workspace in %s for diagnostics and optional RUM.\n' "$RESOURCE_GROUP"
+  fi
   if [[ "$azmon_enabled" == true ]]; then
-    printf 'Azure Monitor: AZMON_AUTH_MODE=%s; Log Analytics: %s / %s.\n' \
-      "$AZMON_AUTH_MODE" "${LOG_ANALYTICS_RESOURCE_GROUP:-<resource group>}" "${LOG_ANALYTICS_WORKSPACE:-<workspace>}"
+    printf 'Azure Monitor: AZMON_AUTH_MODE=%s.\n' "$AZMON_AUTH_MODE"
     if [[ "$AZMON_AUTH_MODE" == WorkspaceIdentity ]]; then
       printf 'Signed-in user manages Fabric; use the same-tenant workspace identity without a client secret.\n'
       if [[ "$ENABLE_AZMON_IDENTITY" == true ]]; then printf 'Provision the workspace identity if missing.\n'; fi
@@ -417,7 +422,7 @@ if [[ "$ENABLE_EVENT_HUBS" == true && -n "${FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_
   [[ "$FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID" =~ $uuid_pattern ]] \
     || fail "FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID must be an object UUID. Unset it for automatic discovery."
 fi
-if [[ "$azmon_enabled" == true ]]; then
+if [[ "$azmon_enabled" == true || -n "${LOG_ANALYTICS_WORKSPACE:-}" ]]; then
   for name in LOG_ANALYTICS_RESOURCE_GROUP LOG_ANALYTICS_WORKSPACE; do require "$name"; done
 fi
 if [[ "$AZMON_AUTH_MODE" == ServicePrincipal && ( "$ENABLE_AZMON_CONNECTION" == true || "$ENABLE_AZMON_CATALOG" == true ) ]]; then
@@ -518,8 +523,18 @@ providers=(Microsoft.ManagedIdentity Microsoft.Dashboard Microsoft.App \
 if [[ "$ENABLE_AKS" == true ]]; then providers+=(Microsoft.ContainerService); fi
 if [[ "$ENABLE_EVENT_HUBS" == true || "$ENABLE_RUM" == true ]]; then providers+=(Microsoft.EventHub); fi
 if [[ "$DEPLOY_KEY_VAULT" == true ]]; then providers+=(Microsoft.KeyVault Microsoft.Network); fi
-"$PYTHON" scripts/check-deployment-permissions.py "${providers[@]}" </dev/null \
-  || fail "Permission check failed. Resolve blockers before deploying. No changes made."
+permission_status=0
+permission_report="$("$PYTHON" scripts/check-deployment-permissions.py "${providers[@]}" </dev/null)" || permission_status=$?
+printf '%s\n' "$permission_report"
+(( permission_status == 0 )) || fail "Permission check failed. Resolve blockers before deploying. No changes made."
+log_parameters=()
+if [[ -n "${LOG_ANALYTICS_WORKSPACE:-}" ]]; then
+  reuse_logs="$(setup_value LOG_ANALYTICS_WORKSPACE_EXISTS <<< "$permission_report")"
+  [[ "$reuse_logs" == true || "$reuse_logs" == false ]] \
+    || fail "Could not verify the selected Log Analytics workspace. No changes made."
+  log_parameters=("logAnalyticsResourceGroup=$LOG_ANALYTICS_RESOURCE_GROUP" \
+    "logAnalyticsWorkspaceName=$LOG_ANALYTICS_WORKSPACE" "reuseLogAnalyticsWorkspace=$reuse_logs")
+fi
 if [[ "$mode" == --check-permissions ]]; then exit 0; fi
 
 # Reuse the selected CLI profile; never initiate or replace a shared login.
@@ -614,7 +629,7 @@ if [[ "$ENABLE_APPS" == true ]]; then
 fi
 
 az deployment group create --name "$RUNTIME_DEPLOYMENT" --resource-group "$RESOURCE_GROUP" \
-  --template-file infra/main.bicep --parameters "${parameters[@]}" deployCollector=true \
+  --template-file infra/main.bicep --parameters "${parameters[@]}" deployCollector=true "${log_parameters[@]}" \
   "kustoClusterUri=$KUSTO_CLUSTER_URI" "kustoDatabase=$KUSTO_DATABASE" --output none
 COLLECTOR_APP_NAME="$(output "$RUNTIME_DEPLOYMENT" collectorAppName)"
 state="$(az containerapp show --name "$COLLECTOR_APP_NAME" --resource-group "$RESOURCE_GROUP" \
@@ -813,7 +828,7 @@ if [[ "$ENABLE_SRE_AGENT" == true ]]; then
     --reviewed-sha256 "$SRE_REVIEWED_SHA256" --approve-region "$SRE_APPROVED_REGION"
   sre_verified="$("$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage verify --live --setup-values)" \
     || fail "SRE Agent verification failed. No SRE database grants made."
-  verified_client_id="$(sre_value SRE_AGENT_IDENTITY_CLIENT_ID <<< "$sre_verified")"
+  verified_client_id="$(setup_value SRE_AGENT_IDENTITY_CLIENT_ID <<< "$sre_verified")"
   [[ "$verified_client_id" =~ $uuid_pattern ]] || fail "SRE Agent verification returned no valid identity client ID."
   if [[ "$ENABLE_SRE_GRANTS" == true && -n "${SRE_AGENT_IDENTITY_CLIENT_ID:-}" &&
         "${SRE_AGENT_IDENTITY_CLIENT_ID,,}" != "${verified_client_id,,}" ]]; then

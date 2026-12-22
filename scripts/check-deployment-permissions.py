@@ -15,6 +15,8 @@ identity = load_script("setup-azmon-deployment-identity")
 demo_access = load_script("setup-demo-access")
 ASSIGN = "Microsoft.Authorization/roleAssignments/write"
 DEPLOY = {"Microsoft.Resources/deployments/read", "Microsoft.Resources/deployments/write"}
+LOG_DESTINATION = {"Microsoft.OperationalInsights/workspaces/read",
+                   "Microsoft.OperationalInsights/workspaces/sharedKeys/action"}
 
 
 def enabled(name):
@@ -88,10 +90,11 @@ def group_actions(checks):
     monitoring = DEPLOY | {
         "Microsoft.ManagedIdentity/userAssignedIdentities/write",
         "Microsoft.ManagedIdentity/userAssignedIdentities/assign/action",
-        "Microsoft.OperationalInsights/workspaces/write",
         "Microsoft.App/managedEnvironments/write", "Microsoft.App/containerApps/write",
         "Microsoft.Insights/diagnosticSettings/write",
     }
+    if not os.environ.get("LOG_ANALYTICS_WORKSPACE"):
+        monitoring.add("Microsoft.OperationalInsights/workspaces/write")
     demo = DEPLOY | {"Microsoft.App/jobs/write"}
     if enabled("RUN_DEMO"):
         demo.add("Microsoft.App/jobs/start/action")
@@ -234,6 +237,37 @@ def check_workspace(checks, client, principal, mode):
     return workspace_principal
 
 
+def check_log_workspace(checks, arm, group, source):
+    """Return the customer ID (not the ARM ID) and the scope for checking access."""
+    env = os.environ
+    workspace = arm.get(source, "2023-09-01", optional=True)
+    if workspace is not None:
+        if str(workspace.get("id", "")).lower() != source.lower():
+            raise Error("Unexpected Log Analytics workspace resource ID.")
+        customer = str(uuid.UUID(str(workspace["properties"]["customerId"])))
+        if env.get("LOG_ANALYTICS_WORKSPACE_ID") and env["LOG_ANALYTICS_WORKSPACE_ID"].lower() != customer:
+            raise Error("LOG_ANALYTICS_WORKSPACE_ID does not match the selected source.")
+        checks.actions(arm, source, LOG_DESTINATION)
+        print(f"PLAN: Reuse Log Analytics workspace {source} for platform diagnostics.")
+        return customer, source
+
+    use_connection = enabled("ENABLE_AZMON_CONNECTION") or enabled("ENABLE_AZMON_CATALOG")
+    if env.get("LOG_ANALYTICS_WORKSPACE_ID") or (use_connection and env.get("AZMON_CONNECTION_ID")):
+        raise Error("Cannot create a new Log Analytics workspace with a pinned LOG_ANALYTICS_WORKSPACE_ID or "
+                    "AZMON_CONNECTION_ID. Verify the selected workspace and group.")
+    scope = group
+    target_group = arm.get(group, "2022-09-01", optional=True)
+    if target_group is None:
+        if group.lower() not in {arm.group(env[key]).lower() for key in ("RESOURCE_GROUP", "DEMO_RESOURCE_GROUP")}:
+            raise Error("LOG_ANALYTICS_RESOURCE_GROUP does not exist. Create it or select an existing group.")
+        scope = arm.root
+    elif str(target_group.get("id", "")).lower() != group.lower():
+        raise Error("Cannot verify LOG_ANALYTICS_RESOURCE_GROUP: unexpected resource group ID.")
+    checks.actions(arm, scope, DEPLOY | LOG_DESTINATION | {"Microsoft.OperationalInsights/workspaces/write"})
+    print(f"PLAN: Create Log Analytics workspace {source} for platform diagnostics.")
+    return None, scope
+
+
 def check_monitor(checks, arm, principal, mode):
     env = os.environ
     setup = enabled("ENABLE_AZMON_IDENTITY")
@@ -256,50 +290,52 @@ def check_monitor(checks, arm, principal, mode):
                 or sp.get("name", "").lower() != env["AZURE_DEPLOYMENT_APP_ID"].lower()):
             raise Error("FABRIC_SP_PROFILE must be signed in as AZURE_DEPLOYMENT_APP_ID.")
         print("PASS: Fabric service-principal profile and tenant match.")
-    source_id = env.get("LOG_ANALYTICS_WORKSPACE_ID")
-    if setup or connection:
-        source_access = arm if setup or not profile else ArmReader(profile)
-        source_info = source_access.get(source, "2023-09-01")
-        customer = str(uuid.UUID(source_info["properties"]["customerId"]))
-        if source_id and source_id.lower() != customer:
-            raise Error("LOG_ANALYTICS_WORKSPACE_ID does not match the selected source.")
-        source_id = customer
+    source_id, scope = check_log_workspace(checks, arm, group, source)
+    print("LOG_ANALYTICS_WORKSPACE_EXISTS=" + ("true" if source_id else "false"))
+    source_access = ArmReader(profile) if connection and profile and not setup else arm
+    if source_id and source_access is not arm:
+        customer = source_access.get(source, "2023-09-01")["properties"]["customerId"]
+        if str(customer).lower() != source_id:
+            raise Error("FABRIC_SP_PROFILE did not confirm the same Log Analytics workspace.")
     if setup:
         if mode == azmon.SP:
             app = arm.cli("ad", "app", "show", "--id", env["AZURE_DEPLOYMENT_APP_ID"])
             if app["signInAudience"] != "AzureADMyOrg":
                 raise Error("Azure Monitor identity setup requires a single-tenant app registration.")
-        role = identity.find_role(arm.cli, group, identity.role_definition(group))
+        role = identity.find_role(arm.cli, group, identity.role_definition(group)) if scope != arm.root else None
         if not role:
-            checks.actions(arm, group, {"Microsoft.Authorization/roleDefinitions/write"})
-        if not principal or not role or not bootstrap.has_assignment(arm.cli, principal, source, role):
-            checks.actions(arm, source, {ASSIGN})
+            checks.actions(arm, group if scope != arm.root else arm.root, {"Microsoft.Authorization/roleDefinitions/write"})
+        if not source_id or not principal or not role or not bootstrap.has_assignment(arm.cli, principal, source, role):
+            checks.actions(arm, scope, {ASSIGN})
             checks.unknown(f"Log Analytics {mode} access will change during Azure Monitor identity setup.")
         else:
             print(f"PASS: Verified {mode} role on the selected Log Analytics workspace.")
     if not connection and not catalog:
         return
-    if not connection and (not env.get("AZMON_CONNECTION_ID") or not source_id):
+    if not connection and (not env.get("AZMON_CONNECTION_ID") or not env.get("LOG_ANALYTICS_WORKSPACE_ID")):
         raise Error("Catalog reuse requires AZMON_CONNECTION_ID and LOG_ANALYTICS_WORKSPACE_ID.")
     reader = reader_identity()[1] if connection and mode == azmon.SP else None
-    client = fabric_client(profile, azmon=True)
-    item = azmon.resolve_connection(client, source_id, mode)
-    if item:
-        if reader:
-            azmon.reader_assignment(client, item, reader)
-        print(f"PASS: Existing Azure Monitor {mode} connection and required access match.")
-        return
-    azmon.connection_details(client, source_id, mode)
-    print(f"PASS: Fabric advertises {mode} for Azure Monitor.")
+    if source_id:
+        client = fabric_client(profile, azmon=True)
+        item = azmon.resolve_connection(client, source_id, mode)
+        if item:
+            if reader:
+                azmon.reader_assignment(client, item, reader)
+            print(f"PASS: Existing Azure Monitor {mode} connection and required access match.")
+            return
+        azmon.connection_details(client, source_id, mode)
+        print(f"PASS: Fabric advertises {mode} for Azure Monitor.")
+        checks.unknown("No matching connection visible. Check tenant creation policy or grant the caller access "
+                       "to an existing connection and provide AZMON_CONNECTION_ID.")
+    else:
+        checks.unknown("Fabric connection lookup requires the new Log Analytics workspace's customer ID on apply.")
     if not setup:
         if mode == azmon.WORKSPACE:
-            role = identity.find_role(arm.cli, group, identity.role_definition(group))
+            role = identity.find_role(arm.cli, group, identity.role_definition(group)) if source_id else None
             if not role or not bootstrap.has_assignment(arm.cli, principal, source, role):
                 raise Error("Missing verified workspace identity source role. Enable ENABLE_AZMON_IDENTITY to grant it.")
         else:
-            checks.actions(source_access, source, identity.ACTIONS)
-    checks.unknown("No matching connection visible. Check tenant creation policy or grant the caller access "
-                   "to an existing connection and provide AZMON_CONNECTION_ID.")
+            checks.actions(source_access, scope, identity.ACTIONS)
     if reader:
         checks.unknown("Key Vault reader access and network reachability. No secret value is retrieved by this check.")
     return reader
@@ -350,7 +386,7 @@ def main(providers):
         group_exists, vault_registered = check_azure(checks, arm, providers, caller, principal)
         workspace_principal = check_workspace(checks, fabric_client(azmon=mode == azmon.WORKSPACE), principal, mode)
         reader = None
-        if mode:
+        if mode or os.environ.get("LOG_ANALYTICS_WORKSPACE"):
             source_principal = workspace_principal if mode == azmon.WORKSPACE else principal
             reader = check_monitor(checks, arm, source_principal, mode)
         if enabled("DEPLOY_KEY_VAULT"):

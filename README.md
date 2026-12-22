@@ -110,8 +110,10 @@ After signing in, run the guided Bicep deployment in Bash (Git Bash on Windows):
 bash setup.sh --interactive
 ```
 
-**Baseline** and full setup both mirror **all current and future tables** from
-the selected Log Analytics workspace. Both default to **Fabric Workspace
+**Baseline** and full setup reuse the selected Log Analytics workspace for
+platform diagnostics and optional RUM. Setup creates the named workspace only
+if it is missing. Both mirror **all current and future tables** from that
+workspace and default to **Fabric Workspace
 Identity**: sign in as a user in the same tenant, without an SP profile or
 client secret. **Service Principal** remains an explicit option. Choose
 **custom** to select individual stages or omit mirroring.

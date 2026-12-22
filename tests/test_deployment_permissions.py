@@ -59,6 +59,7 @@ class PermissionTests(unittest.TestCase):
         self.caller_type = "servicePrincipal"
         self.active_tenant = TENANT
         self.workspace = dict(WS)
+        self.log_group = {"id": SOURCE_GROUP}
         self.log_workspace = {"id": SOURCE, "properties": {"customerId": WORKSPACE}}
         self.connection = {"id": CONNECTION, "myRole": "User",
                            "credentialDetails": {"credentialType": "WorkspaceIdentity"},
@@ -120,7 +121,7 @@ class PermissionTests(unittest.TestCase):
         if path.endswith("/resources"):
             return {"value": self.resources}
         if path == SOURCE_GROUP:
-            return {"id": path}
+            return self.log_group
         if path == SOURCE:
             if isinstance(self.log_workspace, azure.Error):
                 raise self.log_workspace
@@ -201,6 +202,16 @@ class PermissionTests(unittest.TestCase):
                 code, text = self.run_check(LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
                 self.assertEqual(code, 1, text)
                 self.assertNotIn("LOG_ANALYTICS_WORKSPACE_EXISTS=false", text)
+
+    def test_missing_workspace_requires_a_verified_external_group(self):
+        self.log_workspace = None
+        for response in (None, {}, {"id": DEMO}):
+            with self.subTest(response=response):
+                self.log_group = response
+                code, text = self.run_check(LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
+                self.assertEqual(code, 1, text)
+                self.assertIn("LOG_ANALYTICS_RESOURCE_GROUP", text)
+                self.assertNotIn("PLAN: Create Log Analytics workspace", text)
 
     def test_entra_lookups_are_tenant_scoped_but_role_checks_use_the_subscription(self):
         self.assignment = True
