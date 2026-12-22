@@ -162,14 +162,22 @@ subscription. Check live limits, available IPs and permissions before applying.
 - [x] Run offline checks.
 - [x] Confirm the AKS monitoring scope and default.
 - [x] Confirm the Container Insights resource and workspace contracts.
-- [ ] Implement AKS monitoring and scoped permission checks.
-- [ ] Verify enabled, disabled and reuse paths offline.
+- [x] Implement AKS monitoring and scoped permission checks.
+- [x] Verify enabled, disabled and reuse paths offline.
 - [ ] All validation checks pass (requires an authorized Azure target).
   - [ ] Core validation: CLI, authentication, Bicep build, validation and what-if.
   - [x] Docker build: not applicable; setup uses existing container images.
   - [ ] Azure Policy validation.
 
 ## 8. Validation proof
+
+AKS monitoring: 96 focused offline permission, catalog and setup tests passed.
+`bicep build` and `bicep snapshot --mode Validate` confirmed the enabled
+template targets the selected workspace and region with one cluster-associated
+`ContainerLogV2` rule. The disabled template omits the profile, rule and
+association. Neither snapshot deploys VM extensions or VM Insights automation.
+Git Bash syntax, repository validation and whitespace checks passed. These
+checks do not evaluate inherited policies or verify a live cluster.
 
 For the deployment access and receiver changes, 130 offline tests passed
 with `python -m unittest discover -s tests -p 'test_*.py' -k 'test_deployment_permissions.' -k 'test_key_vault.' -k 'test_bootstrap.' -k 'test_azmon_'`.
