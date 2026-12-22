@@ -321,6 +321,7 @@ show_plan() {
   fi
   if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
     printf 'Source requirement: Fabric lists only Log Analytics tables with recent streaming data. The OTLP demo writes directly to Eventhouse.\n'
+    printf 'If discovery is still empty after 30 seconds, finish independent stages and retry once before running catalog-dependent stages.\n'
     printf 'Mirror all current and future tables. Register all materialized tables with query acceleration in %s / %s / %s on each run.\n' "$WORKSPACE_NAME" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
   fi
   if [[ "$install_monitoring_kql" == true ]]; then
@@ -692,16 +693,30 @@ if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
   mv -- "$connection_output" "$OUTPUT_DIR/azmon-connection.local.json"
   export AZMON_CONNECTION_ID LOG_ANALYTICS_WORKSPACE_ID
 fi
-if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
-  "$PYTHON" scripts/create-azmon-mirrored-catalog.py --aiops --all-tables \
-    --workspace-id "$FABRIC_WORKSPACE_ID" --workspace-name "$WORKSPACE_NAME" \
-    --capacity-id "$FABRIC_CAPACITY_ID" "${azmon_args[@]}" --tenant-id "$AZURE_TENANT_ID" \
-    --connection-id "$AZMON_CONNECTION_ID" --source-workspace-id "$LOG_ANALYTICS_WORKSPACE_ID" \
-    --name "$AZMON_CATALOG_NAME" --eventhouse-target "$OUTPUT_DIR/fabric.local.json" --apply
+try_azmon_catalog() {
+  local status=0
+  "${catalog_command[@]}" --apply --setup-attempt "$1" || status=$?
+  case "$status" in
+    0) ;;
+    3) return 3 ;; # Only an empty source table list can be deferred.
+    *) fail "Azure Monitor catalog sync failed (exit $status). Review the error and deployed resources before retrying." ;;
+  esac
   if [[ "$install_monitoring_kql" == true ]]; then
     "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" \
       --database "$KUSTO_DATABASE" --preflight monitoring \
       || fail "Mirrored monitoring inputs are not readable in the selected database. See docs/aiops-monitoring.md."
+  fi
+}
+catalog_deferred=false
+if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
+  catalog_command=("$PYTHON" scripts/create-azmon-mirrored-catalog.py --aiops --all-tables
+    --workspace-id "$FABRIC_WORKSPACE_ID" --workspace-name "$WORKSPACE_NAME"
+    --capacity-id "$FABRIC_CAPACITY_ID" "${azmon_args[@]}" --tenant-id "$AZURE_TENANT_ID"
+    --connection-id "$AZMON_CONNECTION_ID" --source-workspace-id "$LOG_ANALYTICS_WORKSPACE_ID"
+    --name "$AZMON_CATALOG_NAME" --eventhouse-target "$OUTPUT_DIR/fabric.local.json")
+  if ! try_azmon_catalog initial; then
+    catalog_deferred=true
+    printf 'Deferring Azure Monitor sync until the end of setup. Continuing with independent stages.\n' >&2
   fi
 fi
 
@@ -779,6 +794,56 @@ if [[ "$ENABLE_EVENT_HUBS" == true ]]; then
   printf 'Broker foundation deployed. Eventstream, Kafka exporter and projections still require separate implementation.\n'
 fi
 
+provision_sre_agent() {
+  [[ "$ENABLE_SRE_AGENT" == true ]] || return 0
+  "$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage apply --apply \
+    --reviewed-sha256 "$SRE_REVIEWED_SHA256" --approve-region "$SRE_APPROVED_REGION"
+  sre_verified="$("$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage verify --live --setup-values)" \
+    || fail "SRE Agent verification failed. No SRE database grants made."
+  verified_client_id="$(sre_value SRE_AGENT_IDENTITY_CLIENT_ID <<< "$sre_verified")"
+  [[ "$verified_client_id" =~ $uuid_pattern ]] || fail "SRE Agent verification returned no valid identity client ID."
+  if [[ "$ENABLE_SRE_GRANTS" == true && -n "${SRE_AGENT_IDENTITY_CLIENT_ID:-}" &&
+        "${SRE_AGENT_IDENTITY_CLIENT_ID,,}" != "${verified_client_id,,}" ]]; then
+    fail "SRE_AGENT_IDENTITY_CLIENT_ID does not match the verified client ID ($verified_client_id). No SRE database grants made."
+  fi
+  SRE_AGENT_IDENTITY_CLIENT_ID="$verified_client_id"
+  printf '%s\n' "$sre_verified"
+}
+start_demo_job() {
+  [[ "$RUN_DEMO" == true ]] || return 0
+  az containerapp job start --name "$DEMO_JOB_NAME" --resource-group "$DEMO_RESOURCE_GROUP"
+  printf 'Demo execution started; verify completion and per-run Fabric counts before presenting data.\n'
+}
+
+# Only move these independent steps ahead of monitoring when discovery needs more time.
+if [[ "$catalog_deferred" == true ]]; then
+  provision_sre_agent
+  start_demo_job
+  printf 'Retrying Azure Monitor table discovery at the end of setup...\n'
+  if ! try_azmon_catalog final; then
+    {
+      printf 'Warning: Setup finished with Azure Monitor sync pending. No catalog or external tables were created.\n'
+      printf 'Verify the Log Analytics source (%s / %s) and send fresh logs there. The OTLP demo writes directly to Eventhouse.\n' \
+        "$LOG_ANALYTICS_RESOURCE_GROUP" "$LOG_ANALYTICS_WORKSPACE"
+      if [[ "$AZMON_AUTH_MODE" == ServicePrincipal ]]; then
+        printf 'Set FABRIC_SP_PROFILE to the same signed-in service principal profile.\n'
+      fi
+      printf 'To sync just the catalog and Eventhouse tables, run from the repository root in Bash with the same sign-in (omit --apply to preview first):\n  '
+      printf '%q ' "${catalog_command[@]}"
+      printf '%s\n' '--apply'
+      if [[ "$install_monitoring_kql" == true ]]; then
+        printf 'After sync, rerun setup with the same settings to finish monitoring KQL and these deferred stages:'
+        for flag in ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_GRANTS ENABLE_DATA_AGENT ENABLE_OPS_AGENT; do
+          if [[ "${!flag}" == true ]]; then printf ' %s' "$flag"; fi
+        done
+        printf '\n'
+      fi
+      printf 'See docs/deployment.md#use-the-existing-eventhouse. Fabric configuration: %s/fabric.local.json\n' "$OUTPUT_DIR"
+    } >&2
+    exit 0
+  fi
+fi
+
 monitoring_args+=(--database "$KUSTO_DATABASE" --app "$MONITORING_APP_NAME")
 if [[ "$install_monitoring_kql" == true ]]; then
   "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" --install-kql --apply
@@ -803,20 +868,7 @@ if [[ "$ENABLE_MONITORING" == true ]]; then
   "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" --apply
   printf 'Monitoring rules deployed STOPPED. Delivery canary and enablement are separate approvals.\n'
 fi
-if [[ "$ENABLE_SRE_AGENT" == true ]]; then
-  "$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage apply --apply \
-    --reviewed-sha256 "$SRE_REVIEWED_SHA256" --approve-region "$SRE_APPROVED_REGION"
-  sre_verified="$("$PYTHON" scripts/provision-sre-agent.py "${sre_args[@]}" --stage verify --live --setup-values)" \
-    || fail "SRE Agent verification failed. No SRE database grants made."
-  verified_client_id="$(sre_value SRE_AGENT_IDENTITY_CLIENT_ID <<< "$sre_verified")"
-  [[ "$verified_client_id" =~ $uuid_pattern ]] || fail "SRE Agent verification returned no valid identity client ID."
-  if [[ "$ENABLE_SRE_GRANTS" == true && -n "${SRE_AGENT_IDENTITY_CLIENT_ID:-}" &&
-        "${SRE_AGENT_IDENTITY_CLIENT_ID,,}" != "${verified_client_id,,}" ]]; then
-    fail "SRE_AGENT_IDENTITY_CLIENT_ID does not match the verified client ID ($verified_client_id). No SRE database grants made."
-  fi
-  SRE_AGENT_IDENTITY_CLIENT_ID="$verified_client_id"
-  printf '%s\n' "$sre_verified"
-fi
+if [[ "$catalog_deferred" == false ]]; then provision_sre_agent; fi
 sre_setup_args=("${monitoring_args[@]}" --workspace-id "$FABRIC_WORKSPACE_ID" --resource-group "$RESOURCE_GROUP" \
   --sre-agent "$SRE_AGENT_NAME" --tenant-id "$AZURE_TENANT_ID")
 if [[ "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
@@ -843,9 +895,6 @@ if [[ "$ENABLE_OPS_AGENT" == true ]]; then
   )
   printf 'Operations Agent deployed STOPPED. Knowledge source, playbook and start remain portal gates.\n'
 fi
-if [[ "$RUN_DEMO" == true ]]; then
-  az containerapp job start --name "$DEMO_JOB_NAME" --resource-group "$DEMO_RESOURCE_GROUP"
-  printf 'Demo execution started; verify completion and per-run Fabric counts before presenting data.\n'
-fi
+if [[ "$catalog_deferred" == false ]]; then start_demo_job; fi
 printf 'Deployment stages completed. Fabric configuration: %s/fabric.local.json\n' "$OUTPUT_DIR"
 printf 'Azure provisioning is not telemetry acceptance: verify fabric/queries.kql and any enabled integration portal gates.\n'

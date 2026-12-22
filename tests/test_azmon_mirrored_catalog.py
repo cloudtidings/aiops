@@ -535,6 +535,28 @@ class CatalogTests(unittest.TestCase):
                 self.assertEqual(client.sleep.call_count, 1 if apply else 0)
                 self.assertFalse(client.creates)
 
+    def test_setup_defers_only_empty_discovery_and_checks_once_on_the_final_attempt(self):
+        argv = ["catalog", "--aiops", "--all-tables", "--apply", "--auth-mode", "ServicePrincipal",
+                "--workspace-id", WORKSPACE, "--capacity-id", CAPACITY, "--tenant-id", WORKSPACE,
+                "--app-id", ITEM, "--connection-id", CONNECTION, "--source-workspace-id", SOURCE, "--name", "mirror"]
+        client = Client(tables=False)
+        with patch.object(catalog, "verify_identity"), patch.dict(os.environ, {}, clear=True), \
+                patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as error:
+            with patch.object(sys, "argv", argv + ["--setup-attempt", "initial"]):
+                self.assertEqual(catalog.main(), 3)
+            with patch.object(sys, "argv", argv + ["--setup-attempt", "final"]):
+                self.assertEqual(catalog.main(), 3)
+                client.sleep.assert_called_once_with(30)
+                self.assertEqual(sum("/catalogmirroring/tables?" in path for _, path in client.requests), 3)
+                self.assertNotIn("Error:", error.getvalue())
+                client.discovery = [{}]
+                self.assertEqual(catalog.main(), 1)
+                self.assertFalse(client.creates)
+                client.discovery = [{"name": "AppTraces"}]
+                self.assertEqual(catalog.main(), 0)
+                self.assertEqual(len(client.creates), 1)
+
     def test_wrong_source_or_malformed_discovery_is_not_retried(self):
         malformed = Client()
         malformed.discovery.append({})

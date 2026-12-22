@@ -30,6 +30,10 @@ SCHEMA = (
 )
 
 
+class EmptyRootDiscovery(bootstrap.FabricError):
+    """Fabric listed a selectable root but returned no source tables."""
+
+
 def verify_identity(app_id, tenant_id):
     account = bootstrap.azure_json("account", "show")
     if app_id is None:
@@ -564,12 +568,12 @@ def ensure_catalog(args, client, workspace, connection):
         if len(root) != 1:
             raise bootstrap.FabricError("The connection does not expose a selectable root scope.")
         tables = root_tables(client, workspace_path, args.connection_id)
-        if not tables and args.apply:
+        if not tables and args.apply and getattr(args, "setup_attempt", None) != "final":
             print("No Log Analytics tables visible yet. Retrying discovery in 30 seconds...", flush=True)
             client.sleep(30)
             tables = root_tables(client, workspace_path, args.connection_id)
         if not tables:
-            raise bootstrap.FabricError(
+            raise EmptyRootDiscovery(
                 "Fabric returned no Log Analytics tables; no catalog was created. "
                 "Only tables with recent streaming data appear in discovery. "
                 "Verify the selected Log Analytics workspace and retry after new logs arrive. "
@@ -641,6 +645,8 @@ def main():
     parser.add_argument("--apply", action="store_true",
                         help="Create the catalog if absent. Without --aiops, or with --all-tables, "
                              "this mirrors all current and future tables.")
+    parser.add_argument("--setup-attempt", choices=("initial", "final"),
+                        help="For setup.sh: exit 3 on empty source discovery. The final attempt checks once.")
     parser.add_argument("--output-to-stderr", action="store_true",
                         help="Write progress and results to standard error instead of standard output.")
     if "--aiops" in sys.argv[1:]:
@@ -655,6 +661,8 @@ def main():
         parser.error("--all-tables requires --aiops and cannot be combined with --scope.")
     if args.eventhouse_target and not args.all_tables:
         parser.error("--eventhouse-target requires --aiops --all-tables.")
+    if args.setup_attempt and not (args.all_tables and args.apply):
+        parser.error("--setup-attempt requires --aiops --all-tables --apply.")
     if args.aiops:
         if not (args.workspace_id and args.capacity_id and (args.app_id or workspace_auth) and args.tenant_id
                 and args.connection_id and args.source_workspace_id and args.name and args.name.strip()):
@@ -694,6 +702,9 @@ def main():
                 resolve_target(args, client)
             deploy(args, client)
     except (bootstrap.FabricError, argparse.ArgumentTypeError, KeyError, TypeError, ValueError, OSError) as exc:
+        if args.setup_attempt and isinstance(exc, EmptyRootDiscovery):
+            print("No Log Analytics tables visible; no catalog was created.", file=sys.stderr)
+            return 3
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return 0

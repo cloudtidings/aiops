@@ -864,12 +864,24 @@ Connection creation alone does not create a mirrored item or enable an agent.
 #### Create the mirrored catalog
 
 Fabric [lists only tables that recently received streaming data](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial#select-tables-to-expose).
-Before creating a root catalog, `--apply` retries an empty list once after
-30 seconds. Preview checks once. If the list stays empty, no catalog is
-created. Confirm `LOG_ANALYTICS_WORKSPACE` and `LOG_ANALYTICS_RESOURCE_GROUP`,
-send new logs to that source, then [preview just this stage](#use-the-existing-eventhouse).
-The demo sends OpenTelemetry directly to Eventhouse, so running it does not
-populate the selected Log Analytics tables.
+Before creating a root catalog, the helper retries an empty list once after
+30 seconds on `--apply`. Preview checks once. If discovery is still empty,
+`setup.sh` finishes the independent stages, then checks once more. If tables
+appear, setup syncs the catalog and runs the selected dependent stages normally.
+
+If the final check is also empty, **setup exits successfully with a warning**.
+It creates no catalog or external tables and lists any deferred stages:
+monitoring KQL, app publishing, monitoring rules, SRE database grants and ledger
+setup, and Fabric Data and Operations Agents. Other errors, including permission
+failures and unreadable monitoring inputs after registration, still stop setup.
+
+Confirm `LOG_ANALYTICS_WORKSPACE` and `LOG_ANALYTICS_RESOURCE_GROUP` and send
+fresh logs to that source. The demo sends OpenTelemetry directly to Eventhouse,
+not to Log Analytics. From the repository root, use the printed
+[catalog-only sync command](#use-the-existing-eventhouse) with the same sign-in.
+Omit `--apply` to preview, then include it to sync. To finish deferred stages,
+rerun setup with the same targets and stage selections once the required
+tables are available. Set `RUN_DEMO=false` to avoid starting another demo job.
 
 The [mirrored catalog script](../scripts/create-azmon-mirrored-catalog.py) uses
 the deployment SP in `FABRIC_SP_PROFILE` for `ServicePrincipal`, or the current

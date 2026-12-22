@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -236,6 +237,9 @@ elif kind in ("python", "python3.15", "python3"):
             assert os.environ[key], key
         print(json.dumps({"connectionId": "00000000-0000-0000-0000-000000000006",
                           "sourceWorkspaceId": "00000000-0000-0000-0000-000000000007"}))
+    elif args and args[0].endswith("create-azmon-mirrored-catalog.py"):
+        attempt = args[args.index("--setup-attempt") + 1] if "--setup-attempt" in args else "initial"
+        sys.exit(int(os.environ.get("FAKE_CATALOG_" + attempt.upper(), "0")))
     elif args and args[0].endswith("deploy-aiops-monitoring.py") and "--preflight" in args:
         if os.environ.get("FAIL_PREFLIGHT"):
             sys.exit("Cannot read AppRequests")
@@ -911,6 +915,74 @@ class SetupTests(unittest.TestCase):
         self.assertLess(registration, preflight)
         self.assertIn("monitoring", commands[preflight])
         self.assertFalse(any("--install-kql" in cmd for cmd in commands))
+
+    def test_empty_catalog_retries_after_independent_stages_then_runs_dependent_stages_once(self):
+        result, commands = self.run_setup(
+            "--interactive", answers=("",) * 7 + ("current", "", "yes", "yes"),
+            ENABLE_AZMON_CATALOG="true", ENABLE_AZMON_CONNECTION="true", AZMON_CONNECTION_NAME="connection",
+            AZMON_CONNECTION_ID=CLIENT, AZMON_CATALOG_NAME="catalog", FAKE_CATALOG_INITIAL="3",
+            LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
+            ENABLE_EVENT_HUBS="true", ENABLE_SRE_AGENT="true", RUN_DEMO="true", ENABLE_DATA_AGENT="true",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first, final = [i for i, cmd in enumerate(commands) if "--eventhouse-target" in cmd]
+        self.assertEqual(commands[first][:-1], commands[final][:-1])
+        self.assertEqual([commands[first][-1], commands[final][-1]], ["initial", "final"])
+        self.assertEqual(sum("scripts/create-azmon-connection.py" in cmd for cmd in commands), 1)
+        for token in ("--event-hubs-receiver", "verify", "demo-job"):
+            index, = [i for i, cmd in enumerate(commands) if token in cmd]
+            self.assertLess(first, index)
+            self.assertLess(index, final)
+        check, = [i for i, cmd in enumerate(commands) if "--preflight" in cmd]
+        install, = [i for i, cmd in enumerate(commands) if "--install-kql" in cmd]
+        agent, = [i for i, cmd in enumerate(commands) if "data-agent" in cmd]
+        self.assertLess(final, check)
+        self.assertLess(check, install)
+        self.assertLess(install, agent)
+        self.assertNotIn("Setup failed", result.stderr)
+        self.assertNotIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
+
+    def test_still_empty_catalog_prints_reusable_sync_command_without_publishing_dependents(self):
+        result, commands = self.run_setup(
+            ENABLE_AZMON_CATALOG="true", FAKE_CATALOG_INITIAL="3", FAKE_CATALOG_FINAL="3",
+            AZMON_AUTH_MODE="ServicePrincipal", FABRIC_SP_PROFILE="isolated profile",
+            LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
+            AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="mirror $logs",
+            WORKSPACE_NAME="My Workspace", RUN_DEMO="true", ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT,
+            ENABLE_MONITORING="true", AIOPS_EMAIL="hidden@example.org", AIOPS_TEAMS="hidden@example.org",
+            ENABLE_OPS_AGENT="true", ENABLE_SRE_GRANTS="true", SRE_LEDGER_CLIENT_ID=LEDGER_APP,
+            SRE_AGENT_IDENTITY_CLIENT_ID=SRE_IDENTITY,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sum("--eventhouse-target" in cmd for cmd in commands), 2)
+        self.assertIn("--eventhouse-target", commands[-1])
+        self.assertFalse(any("--preflight" in cmd or "--install-kql" in cmd or "--stage" in cmd
+                             or "scripts/setup-sre-ledger.py" in cmd or "up" in cmd
+                             or ("scripts/deploy-aiops-monitoring.py" in cmd and "--setup-oncall" not in cmd)
+                             for cmd in commands))
+        self.assertNotIn("Setup failed", result.stderr)
+        self.assertNotIn("hidden@example.org", result.stderr + result.stdout)
+        self.assertIn("sync", result.stderr)
+        self.assertIn("ENABLE_OPS_AGENT", result.stderr)
+        self.assertIn("FABRIC_SP_PROFILE", result.stderr)
+        retry = shlex.split(next(line for line in result.stderr.splitlines()
+                                 if "scripts/create-azmon-mirrored-catalog.py" in line))
+        self.assertEqual(retry[0], "fake-python")
+        self.assertNotIn("--setup-attempt", retry)
+        self.assertIn("--apply", retry)
+        self.assertEqual([bash_path(arg) for arg in retry[1:]], [bash_path(arg) for arg in commands[-1][1:-2]])
+
+    def test_nonempty_catalog_errors_are_fatal_even_on_final_attempt(self):
+        for initial, final, attempts in (("1", "0", 1), ("3", "1", 2)):
+            with self.subTest(attempts=attempts):
+                result, commands = self.run_setup(
+                    ENABLE_AZMON_CATALOG="true", FAKE_CATALOG_INITIAL=initial, FAKE_CATALOG_FINAL=final,
+                    LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
+                    AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(sum("--eventhouse-target" in cmd for cmd in commands), attempts)
+                self.assertNotIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
 
     def test_apps_install_combined_inputs_before_publishing_only_when_mirroring(self):
         for enabled, sources in (("true", "combined"), ("false", "otel")):
