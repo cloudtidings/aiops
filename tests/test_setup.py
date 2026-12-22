@@ -197,6 +197,9 @@ elif kind == "az":
         assert selector["query"] == selector["current"]["text"] == selector["current"]["value"] == database
     elif args[:3] == ["eventhubs", "eventhub", "show"]:
         print("/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.EventHub/namespaces/rum-test/eventhubs/browser-rum")
+    elif args[:2] == ["resource", "show"] and "--ids" in args:
+        assert args[args.index("--query") + 1] == "location"
+        print(os.environ.get("FAKE_LAW_LOCATION", "westus2"))
     elif args[:2] == ["resource", "show"]:
         assert args[args.index("--resource-type") + 1] == "Microsoft.Insights/components"
         assert args[args.index("--name") + 1] == "rum-insights"
@@ -301,7 +304,7 @@ class SetupTests(unittest.TestCase):
                 path.chmod(0o755)
             log = folder / "commands.jsonl"
             env = {key: val for key, val in os.environ.items()
-                   if not key.startswith(("ENABLE_", "DEPLOY_", "AZURE_", "FABRIC_", "RUN_DEMO", "UPDATE_SCHEMA",
+                   if not key.startswith(("ENABLE_", "DEPLOY_", "PROVISION_AKS", "AZURE_", "FABRIC_", "RUN_DEMO", "UPDATE_SCHEMA",
                                           "AZMON_", "KEY_VAULT_", "LOG_ANALYTICS_", "WORKSPACE_", "EVENTHOUSE_", "KUSTO_", "ONCALL_",
                                           "OPS_AGENT_", "SRE_", "PLATFORM_DCR_"))}
             env.update(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=CLIENT,
@@ -340,6 +343,24 @@ class SetupTests(unittest.TestCase):
         self.assertIn("Azure Contributor", result.stdout)
         self.assertIn("rg-observability-demo-apps", result.stdout)
         self.assertIn("Eventhouse / database: Observability / Observability", result.stdout)
+        self.assertIn("ENABLE_AKS_CONTAINER_INSIGHTS=false", result.stdout)
+        self.assertEqual(commands, [])
+
+    def test_aks_container_insights_plan_tracks_provisioning_not_fabric_monitoring(self):
+        result, commands = self.run_setup("--plan", ENABLE_AKS="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ENABLE_AKS_CONTAINER_INSIGHTS=true", result.stdout)
+        self.assertIn("ContainerLogV2", result.stdout)
+        self.assertIn("ENABLE_MONITORING=false", result.stdout)
+        self.assertEqual(commands, [])
+        result, commands = self.run_setup("--plan", ENABLE_AKS="true", PROVISION_AKS="false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ENABLE_AKS_CONTAINER_INSIGHTS=false", result.stdout)
+        self.assertNotIn("ContainerLogV2", result.stdout)
+        self.assertEqual(commands, [])
+        result, commands = self.run_setup("--plan", ENABLE_AKS="true", ENABLE_AKS_CONTAINER_INSIGHTS="yes")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ENABLE_AKS_CONTAINER_INSIGHTS must be true or false", result.stderr)
         self.assertEqual(commands, [])
 
     def test_log_workspace_plan_is_offline_and_inconclusive_lookup_stops_before_writes(self):
@@ -653,6 +674,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn("Eventhouse / database: Telemetry / Telemetry", result.stdout)
         self.assertEqual(commands, [])
         self.assertIn("ENABLE_RUM=false", result.stdout)
+        self.assertNotIn("ENABLE_AKS_CONTAINER_INSIGHTS", result.stderr)
         self.assertIn("RUN_DEMO=true", result.stdout)
         self.assertIn("ENABLE_MONITORING=true", result.stdout)
         self.assertIn("AIOPS_EMAIL", result.stderr)
@@ -843,7 +865,7 @@ class SetupTests(unittest.TestCase):
         result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT, ENABLE_RUM="true",
                                           ENABLE_EVENT_HUBS="true", FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID=RECEIVER,
                                           LOG_ANALYTICS_RESOURCE_GROUP="source-logs", LOG_ANALYTICS_WORKSPACE="shared",
-                                          PLATFORM_DCR_NAME="existing-rule",
+                                          PLATFORM_DCR_NAME="existing-rule", LOCATION="australiaeast",
                                           WORKSPACE_NAME="Custom Workspace", EVENTHOUSE_NAME="CustomTelemetry")
         self.assertEqual(result.returncode, 0, result.stderr)
         runtime = next(cmd for cmd in commands if "deployCollector=true" in cmd)
@@ -852,8 +874,9 @@ class SetupTests(unittest.TestCase):
         self.assertIn("reuseLogAnalyticsWorkspace=true", runtime)
         self.assertIn("platformDcrName=existing-rule", runtime)
         self.assertIn("reusePlatformDcr=true", runtime)
+        workspace = "/subscriptions/test/resourceGroups/source-logs/providers/Microsoft.OperationalInsights/workspaces/shared"
         insights = next(cmd for cmd in commands if "infra/optional/rum.bicep" in cmd)
-        self.assertIn("logAnalyticsWorkspaceId=/subscriptions/test/resourceGroups/source-logs/providers/Microsoft.OperationalInsights/workspaces/shared", insights)
+        self.assertIn(f"logAnalyticsWorkspaceId={workspace}", insights)
         rum_helm = next(cmd for cmd in commands if "rum.enabled=true" in cmd)
         self.assertIn("rum.connectionString=InstrumentationKey=00000000-0000-0000-0000-000000000000;", rum_helm)
         plan = next(cmd for cmd in commands if cmd[:4] == ["az", "deployment", "group", "what-if"])
@@ -869,6 +892,13 @@ class SetupTests(unittest.TestCase):
         self.assertIn(f"fabricWorkspaceIdentityPrincipalId={RECEIVER}", broker)
         deployment = next(cmd for cmd in commands if cmd[:4] == ["az", "deployment", "group", "create"]
                           and "infra/optional/aks-demo.bicep" in cmd)
+        lookup, = [cmd for cmd in commands if cmd[:4] == ["az", "resource", "show", "--ids"]]
+        self.assertEqual(lookup[4], workspace)
+        self.assertLess(commands.index(lookup), commands.index(plan))
+        for cmd in (plan, deployment):
+            self.assertIn("location=australiaeast", cmd)
+            self.assertIn(f"logAnalyticsWorkspaceId={workspace}", cmd)
+            self.assertIn("logAnalyticsWorkspaceLocation=westus2", cmd)
         self.assertEqual(deployment[deployment.index("--resource-group") + 1], "rg-observability-demo-apps")
         self.assertIn("collectorIdentityId=/subscriptions/test/resourceGroups/monitoring/providers/Microsoft.ManagedIdentity/userAssignedIdentities/collector", deployment)
         self.assertFalse(any(cmd[0] == "terraform" for cmd in commands))
@@ -877,6 +907,27 @@ class SetupTests(unittest.TestCase):
         helm = next(cmd for cmd in commands if cmd[:2] == ["helm", "upgrade"])
         self.assertIn(f"workloadIdentity.clientId={CLIENT}", helm)
         self.assertIn("kusto.database=CustomTelemetry", helm)
+
+    def test_aks_container_insights_requires_the_workspace_region_even_without_rum(self):
+        result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT,
+                                          FAKE_LAW_LOCATION="null", ALREADY_REGISTERED="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Log Analytics workspace location", result.stderr)
+        self.assertFalse(any("infra/optional/aks-demo.bicep" in cmd for cmd in commands))
+
+    def test_aks_opt_out_and_reuse_skip_container_insights_but_still_install_otel(self):
+        for options in (dict(ENABLE_AKS_CONTAINER_INSIGHTS="false", AKS_ADMIN_PRINCIPAL_ID=CLIENT),
+                        dict(PROVISION_AKS="false", AKS_CLUSTER="existing",
+                             AKS_HELM_VALUES=bash_path(ROOT / "k8s/otel-demo/values.yaml"))):
+            with self.subTest(options=options):
+                result, commands = self.run_setup(ENABLE_AKS="true", ALREADY_REGISTERED="1",
+                                                  FAIL_OUTPUT="platformLogAnalyticsWorkspaceId", **options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                aks = [cmd for cmd in commands if "infra/optional/aks-demo.bicep" in cmd]
+                self.assertEqual(len(aks), 0 if "AKS_CLUSTER" in options else 2)
+                self.assertFalse(any(arg.startswith("logAnalyticsWorkspace") for cmd in aks for arg in cmd))
+                self.assertEqual([cmd[2] for cmd in commands if cmd[:2] == ["az", "aks"]], ["get-credentials"])
+                self.assertTrue(any(cmd[:4] == ["helm", "upgrade", "--install", "otel-demo"] for cmd in commands))
 
     def test_event_hubs_reads_the_receiver_after_identity_setup_and_never_uses_a_missing_id(self):
         options = dict(ENABLE_EVENT_HUBS="true", ENABLE_AZMON_IDENTITY="true", ALREADY_REGISTERED="1",
@@ -1240,7 +1291,7 @@ class SetupTests(unittest.TestCase):
         sre = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("setup-sre-agent.py")]
         self.assertEqual([cmd[cmd.index("--stage") + 1] for cmd in sre],
                          ["kql", "grants", "data-agent", "ops-agent"])
-        job, = [i for i, cmd in enumerate(commands) if cmd[:4] == ["az", "containerapp", "job", "start"]]
+        job, = [i for i, cmd in enumerate(commands) if cmd[:5] == ["az", "containerapp", "job", "start", "--name"]]
         self.assertGreater(next(i for i, cmd in enumerate(commands) if "--setup-attempt" in cmd and "final" in cmd), job)
         for cmd in sre:
             self.assertEqual(cmd[cmd.index("--database") + 1], "Observability")

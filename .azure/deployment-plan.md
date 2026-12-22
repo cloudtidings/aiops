@@ -138,6 +138,10 @@ subscription. Check live limits, available IPs and permissions before applying.
 - [AKS monitoring](https://learn.microsoft.com/azure/azure-monitor/containers/kubernetes-monitoring-enable)
   supports a containerized agent. [Managed identity authentication](https://learn.microsoft.com/azure/azure-monitor/containers/container-insights-authentication)
   avoids workspace keys and the legacy Monitoring Metrics Publisher grant.
+  Put the [collection rule](https://learn.microsoft.com/azure/azure-monitor/data-collection/data-collection-rule-create-edit)
+  in the demo group but in the **workspace region**. Resolve that region from
+  the runtime workspace ARM ID before AKS what-if, not from the cluster region
+  or the Fabric connection's customer GUID.
 
 ## 7. Execution checklist
 
@@ -154,7 +158,9 @@ subscription. Check live limits, available IPs and permissions before applying.
 - [x] Check provider state through the subscription-scoped Azure CLI.
 - [x] Run offline checks.
 - [x] Confirm the AKS monitoring scope and default.
-- [ ] Implement and validate AKS monitoring offline.
+- [x] Confirm the Container Insights resource and workspace contracts.
+- [ ] Implement AKS monitoring and scoped permission checks.
+- [ ] Verify enabled, disabled and reuse paths offline.
 - [ ] All validation checks pass (requires an authorized Azure target).
   - [ ] Core validation: CLI, authentication, Bicep build, validation and what-if.
   - [x] Docker build: not applicable; setup uses existing container images.

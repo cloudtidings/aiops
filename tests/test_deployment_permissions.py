@@ -48,6 +48,7 @@ class PermissionTests(unittest.TestCase):
     def setUp(self):
         self.env = dict(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=SUB, AZURE_DEPLOYMENT_APP_ID=APP,
                         RESOURCE_GROUP="monitoring", DEMO_RESOURCE_GROUP="demo", FABRIC_CAPACITY_ID=CAPACITY,
+                        ENABLE_AKS_CONTAINER_INSIGHTS="true",
                         FABRIC_ADMIN_PRINCIPAL_ID=ADMIN, FABRIC_ADMIN_PRINCIPAL_TYPE="User",
                         WORKSPACE_NAME="Monitoring", KUSTO_DATABASE="Telemetry", EVENTHOUSE_NAME="Test")
         for flag in ("DEPLOY_GRAFANA", "DEPLOY_KEY_VAULT", "ENABLE_AKS", "ENABLE_EVENT_HUBS", "ENABLE_RUM",
@@ -354,6 +355,20 @@ class PermissionTests(unittest.TestCase):
         code, text = self.run_check(ENABLE_AKS="true", PROVISION_AKS="true")
         self.assertEqual(code, 1, text)
         self.assertIn(f"Missing at {DEMO}: Microsoft.Authorization/roleAssignments/write", text)
+
+    def test_aks_container_insights_checks_only_the_selected_scopes_when_provisioning(self):
+        rules = ["Microsoft.Insights/dataCollectionRules/read", RULE_WRITE,
+                 "Microsoft.Insights/dataCollectionRuleAssociations/write"]
+        self.permissions = [{"actions": ["*"], "notActions": [*rules, check.WORKSPACE_READ]}]
+        options = dict(ENABLE_AKS="true", PROVISION_AKS="true")
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1, text)
+        self.assertIn(f"Missing at {DEMO}: {', '.join(sorted(rules))}", text)
+        self.assertIn(f"Missing at {ROOT}/resourceGroups/monitoring: {check.WORKSPACE_READ}", text)
+        for flag in ("ENABLE_AKS", "PROVISION_AKS", "ENABLE_AKS_CONTAINER_INSIGHTS"):
+            with self.subTest(disabled=flag):
+                code, text = self.run_check(**{**options, flag: "false"})
+                self.assertEqual(code, 0, text)
 
     def test_planned_contributor_covers_demo_writes_only_for_the_matching_deployment_sp(self):
         self.demo_grants = []
