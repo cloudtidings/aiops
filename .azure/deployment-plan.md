@@ -53,6 +53,9 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
   grants the configured reader user Key Vault Secrets User on that secret.
   Reading the secret for the connection requires private connectivity and DNS.
 - Document using a separate Azure CLI service-principal profile for setup.
+- Install missing Azure CLI-managed Bicep and selected command extensions
+  in the deployment profile, then verify the commands before cloud checks.
+  Keep the offline plan and unconfirmed interactive runs free of installs.
 - Check Azure actions and Fabric roles in standalone `--check-permissions`,
   before `--apply` writes and after interactive confirmation. Report
   unverified permissions separately and stop on blockers. Do not elevate
