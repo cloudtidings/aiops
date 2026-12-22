@@ -679,6 +679,7 @@ using './main.bicep'
 param deployFabricCapacity = false
 param deployManagedGrafana = true
 param deployCollector = false
+param kustoDatabase = readEnvironmentVariable('KUSTO_DATABASE', '')
 param grafanaAdminPrincipalId = '<Microsoft Entra user object ID>'
 param grafanaAdminPrincipalType = 'User'
 ```
@@ -1074,14 +1075,15 @@ and [application principal syntax](https://learn.microsoft.com/en-us/kusto/manag
 
 ## 5. Deploy the cloud collector and synthetic job
 
-Edit **the same private parameter file**. Preserve the capacity and Grafana values
-from stage 1. Change its existing `deployCollector` entry to `true`, then add the
-query URI returned by the bootstrap:
+Edit **the same private parameter file**. Keep the capacity, Grafana and
+`kustoDatabase` entries. Bicep reads `KUSTO_DATABASE` from the environment when
+it compiles the parameter file, so run the deployment in the shell where you
+exported the bootstrap result. Change `deployCollector` to `true` and add the
+query URI:
 
 ```bicep
 param deployCollector = true
 param kustoClusterUri = 'https://<your-query-service-host>.kusto.fabric.microsoft.com'
-param kustoDatabase = 'Observability'
 ```
 
 When deploying Bicep directly, set `logAnalyticsWorkspaceName` and

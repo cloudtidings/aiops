@@ -4,11 +4,11 @@ using './main.bicep'
 param deployFabricCapacity = false
 param deployManagedGrafana = false
 param deployCollector = false
+param kustoDatabase = readEnvironmentVariable('KUSTO_DATABASE', '')
 
 // After Fabric bootstrap and database ingestor grant to collectorIdentityClientId:
 // param deployCollector = true
 // param kustoClusterUri = 'https://<query-service-host>.kusto.fabric.microsoft.com'
-// param kustoDatabase = 'Observability'
 
 // Required when deployFabricCapacity = true:
 // param fabricCapacityAdministrators = ['capacity-admin@example.com']

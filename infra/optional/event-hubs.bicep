@@ -8,7 +8,7 @@ param location string = resourceGroup().location
 @description('Globally unique Event Hubs namespace name.')
 @minLength(6)
 @maxLength(50)
-param namespaceName string = 'frti-eh-${uniqueString(resourceGroup().id)}'
+param namespaceName string = 'aiops-eh-${uniqueString(resourceGroup().id)}'
 
 @description('Event hub name; the Kafka topic name is the same value.')
 @minLength(1)
@@ -26,8 +26,8 @@ param collectorPrincipalId string
 param fabricWorkspaceIdentityPrincipalId string
 
 param tags object = {
-  project: 'fabric-rti-monitoring'
-  purpose: 'optional-telemetry-buffer'
+  project: 'aiops'
+  purpose: 'telemetry-buffer'
   'managed-by': 'bicep'
 }
 

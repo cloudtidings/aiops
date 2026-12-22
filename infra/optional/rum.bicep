@@ -8,15 +8,15 @@ param location string = resourceGroup().location
 param logAnalyticsWorkspaceId string
 
 @description('Application Insights resource dedicated to browser telemetry.')
-param applicationInsightsName string = 'frti-rum-${uniqueString(resourceGroup().id)}'
+param applicationInsightsName string = 'aiops-appinsights-browser-telemetry-${uniqueString(resourceGroup().id)}'
 
 @description('Globally unique Event Hubs namespace dedicated to browser telemetry.')
 @minLength(6)
 @maxLength(50)
-param namespaceName string = 'frti-rum-${uniqueString(resourceGroup().id)}'
+param namespaceName string = 'aiops-eh-browser-telemetry-${uniqueString(resourceGroup().id)}'
 
 @description('Event hub receiving the selected Application Insights diagnostic categories.')
-param eventHubName string = 'browser-rum'
+param eventHubName string = 'eh-browser-telemetry'
 
 @description('Provisioned Standard namespace throughput units. Size for peak ingress and egress.')
 @minValue(1)
@@ -29,11 +29,11 @@ param eventHubsThroughputUnits int = 1
 param eventHubPartitionCount int = 2
 
 @description('Dedicated Eventhouse consumer group.')
-param consumerGroupName string = 'fabric-rum'
+param consumerGroupName string = 'eh-fabric-browser-telemetry'
 
 param tags object = {
-  project: 'fabric-rti-monitoring'
-  purpose: 'browser-rum'
+  project: 'aiops'
+  purpose: 'browser-telemetry'
   'managed-by': 'bicep'
 }
 
@@ -90,7 +90,7 @@ resource fabricConsumer 'Microsoft.EventHub/namespaces/eventhubs/consumerGroups@
 
 resource monitorExportPolicy 'Microsoft.EventHub/namespaces/authorizationRules@2024-01-01' = {
   parent: namespace
-  name: 'rum-monitor-export'
+  name: 'browser-telemetry-monitor-export'
   properties: {
     rights: [
       'Listen'
@@ -102,7 +102,7 @@ resource monitorExportPolicy 'Microsoft.EventHub/namespaces/authorizationRules@2
 
 resource fabricPolicy 'Microsoft.EventHub/namespaces/eventhubs/authorizationRules@2024-01-01' = {
   parent: hub
-  name: 'rum-fabric-connection'
+  name: 'browser-telemetry-fabric-connection'
   properties: {
     rights: [
       'Listen'
@@ -113,7 +113,7 @@ resource fabricPolicy 'Microsoft.EventHub/namespaces/eventhubs/authorizationRule
 }
 
 resource export 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
-  name: 'browser-rum-to-event-hubs'
+  name: 'browser-telemetry-to-event-hubs'
   scope: appInsights
   properties: {
     eventHubAuthorizationRuleId: monitorExportPolicy.id

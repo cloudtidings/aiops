@@ -28,7 +28,7 @@ Compiling templates creates no resources.
 | `platformDcrName` | `''` | Use a named platform DCR in the Log Analytics workspace group instead of a diagnostic setting. |
 | `reusePlatformDcr` | `false` | Skip rule deployment for a verified existing DCR. Creation never overwrites an existing rule. |
 | `kustoClusterUri` | `''` | Fabric database query URI, required when enabling the collector. |
-| `kustoDatabase` | `Observability` | Fabric database display name. |
+| `kustoDatabase` | `''` | Required for the collector. Setup and `main.bicepparam` supply it from `KUSTO_DATABASE`. |
 | `grafanaAdminPrincipalId` | `''` | Entra **object ID**, not application client ID. Supply this when enabling Grafana. |
 | `grafanaAdminPrincipalType` | `User` | `User`, `Group`, or `ServicePrincipal`. |
 
