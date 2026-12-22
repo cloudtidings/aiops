@@ -51,8 +51,10 @@ The collectors only need ingestion rights, not mirror access.
 
 **Main setup:** with `ENABLE_AZMON_CATALOG=true`, the
 [existing Eventhouse stage](deployment.md#use-the-existing-eventhouse) mirrors
-**all current and future tables** and registers every materialized table on
-each run. Do not create a second catalog or repeat the creation commands below.
+**all current and future tables**. Setup registers every ready table and
+rescans the whole source at the end. For tables that appear later, rerun
+only the linked catalog stage. Do not create a second catalog or repeat the
+creation commands below.
 Verify acceleration, schema and data as described in steps 3 and 4 for the
 three inputs used by monitoring. These checks do not limit mirror scope.
 

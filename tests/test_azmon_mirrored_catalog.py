@@ -324,7 +324,22 @@ class CatalogTests(unittest.TestCase):
             self.assertIn("4 of 4", out.getvalue())
             self.assertEqual(len(client.creates), 1)
 
-    def test_running_catalog_with_no_tables_defers_only_empty_discovery_during_setup(self):
+    def test_final_setup_defers_missing_status_but_not_errors_or_unexpected_tables(self):
+        client = Client()
+        client.discovery = [{"name": "AzureActivity"}]
+        running = {"name": "AzureActivity", "status": "Running", "schemaName": "dbo"}
+        with patch.object(catalog, "onelake_directories") as directories:
+            paths, pending = catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=True, setup_attempt="final")
+            self.assertEqual((paths, pending), ({}, ["AzureActivity"]))
+            for row in (dict(running, status="Failed"), dict(running, error={"errorCode": "AccessDenied"}),
+                        dict(running, schemaName="../dbo"), dict(running, name="Unexpected")):
+                client.mirrored = [row]
+                with self.subTest(row=row), self.assertRaises(catalog.bootstrap.FabricError):
+                    catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=True, setup_attempt="final")
+        client.sleep.assert_not_called()
+        directories.assert_not_called()
+
+    def test_setup_retries_empty_running_catalog_but_rejects_failed_catalog(self):
         client = Mock()
         client.clock.return_value = 0
         client.request.return_value = 200, {}, {"status": "Running"}

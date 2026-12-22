@@ -759,11 +759,11 @@ sync_monitoring_sources() {
     case "$status" in
       0) ;;
       3)
-        catalog_pending='No Log Analytics tables were discovered.'
+        catalog_pending=empty
         # Verify OpenTelemetry before publishing, even with an empty catalog.
         if [[ "$attempt" == final ]]; then return 0; fi
         ;;
-      4) catalog_pending='Some discovered Log Analytics tables are still materializing.' ;;
+      4) catalog_pending=partial ;;
       *) fail "Azure Monitor catalog sync failed (exit $status). Review the error and deployed resources before retrying." ;;
     esac
   fi
@@ -933,9 +933,15 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
   sync_monitoring_sources final
   if [[ -n "$catalog_pending" ]]; then
     {
-      printf 'Warning: Setup finished with Azure Monitor sync pending. %s\n' "$catalog_pending"
-      printf 'Verify the Log Analytics source (%s / %s) and send fresh logs there. The OTLP demo writes directly to Eventhouse.\n' \
-        "$LOG_ANALYTICS_RESOURCE_GROUP" "$LOG_ANALYTICS_WORKSPACE"
+      printf 'Warning: Setup finished with Azure Monitor sync pending. '
+      if [[ "$catalog_pending" == empty ]]; then
+        printf 'No Log Analytics tables were discovered.\n'
+        printf 'Verify the Log Analytics source (%s / %s) and send fresh logs there. The OTLP demo writes directly to Eventhouse.\n' \
+          "$LOG_ANALYTICS_RESOURCE_GROUP" "$LOG_ANALYTICS_WORKSPACE"
+      else
+        printf 'Some discovered Log Analytics tables are still materializing.\n'
+        printf 'Check the pending tables in the mirrored catalog. Allow up to 15 minutes for their OneLake paths to appear.\n'
+      fi
       if [[ "$AZMON_AUTH_MODE" == ServicePrincipal ]]; then
         printf 'Set FABRIC_SP_PROFILE to the same signed-in service principal profile.\n'
       fi
@@ -952,6 +958,7 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
     } >&2
     exit 0
   fi
+  printf 'For tables that start streaming later, see docs/deployment.md#use-the-existing-eventhouse to sync without redeploying.\n'
 fi
 printf 'Deployment stages completed. Fabric configuration: %s/fabric.local.json\n' "$OUTPUT_DIR"
 printf 'Azure provisioning is not telemetry acceptance: verify fabric/queries.kql and any enabled integration portal gates.\n'

@@ -621,6 +621,20 @@ transfer; use `PROVISION_AKS=false` to reuse one. The
 separate manual deployments, but is not called by the setup script. `KUBECONFIG`
 defaults to an isolated file under `output/`.
 
+If a node scale set update fails, compare the failed AKS deployment operation
+with the **Activity Log** and deployment history in the node resource group.
+An `OperationNotAllowed` error for `CustomScript` means automation tried to set
+the unsupported `enableAutomaticUpgrade` flag. A `DependencyAgentLinux` failure
+with exit code 51 on Azure Linux is separate: check for VM Insights onboarding.
+Azure Linux is not listed in the [Dependency Agent support matrix](https://learn.microsoft.com/en-us/azure/virtual-machines/extensions/agent-dependency-linux#operating-system).
+Have the automation owners exclude AKS-managed scale sets from these changes.
+For recovery, follow [AKS support guidance](https://learn.microsoft.com/en-us/azure/aks/support-policies#user-customization-of-agent-nodes)
+rather than editing or deleting extensions directly.
+
+To run the other stages while investigating, set `ENABLE_AKS=false`,
+`PROVISION_AKS=false` and `ENABLE_RUM=false` together. This skips AKS and RUM;
+it does not repair or delete the cluster.
+
 Rerunning does not migrate or delete an older job/cluster in the monitoring
 group. Review and retire those resources separately. A failure stops subsequent
 stages but does not roll back successful deployments. The script reports
@@ -999,26 +1013,24 @@ Connection creation alone does not create a mirrored item or enable an agent.
 #### Create the mirrored catalog
 
 Fabric [lists only tables that recently received streaming data](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial#select-tables-to-expose).
-Before creating a root catalog, the helper retries an empty list once after
-30 seconds on `--apply`. Preview checks once. Setup also retries an existing
-running catalog if both discovery and table status are empty. If still empty,
-`setup.sh` defers **only the sync**.
+With `ENABLE_AZMON_CATALOG=true`, `setup.sh` scans the **entire source** twice:
 
-With catalog sync and shared monitoring KQL enabled, setup also schedules a
-final sync if **any** of `AppRequests`, `AppTraces` or `ContainerLogV2` is not
-registered in the target database, even when it registered other tables.
-A registered table with zero recent rows does not trigger a retry. Disabling
-catalog sync still allows combined queries and never triggers a sync.
+1. Before app publishing and agent setup, it retries empty discovery or
+   incomplete mirroring once after 30 seconds. It registers every discovered
+   table with a running mirror and a verified OneLake path. The other stages
+   can use OpenTelemetry and any registered tables while the rest sync.
+2. After the selected stages finish, it scans again, even if the first scan
+   was complete or monitoring is disabled. It registers newly available tables
+   and reports how many it verified. If discovery is still empty or some
+   tables are still materializing, **setup exits successfully with a warning**
+   and prints sync instructions. For a partial sync it also lists the pending
+   table names.
 
-Setup finishes the selected stages, including app publishing and Fabric agent
-setup, then retries the catalog once, registers newly available tables and
-rechecks the monitoring inputs. If discovery is still empty or registrations
-are still missing, **setup exits successfully with a warning** and prints
-the reason and sync instructions. For partial results it lists only the
-tables still missing from the final preflight.
-Permission failures, failed mirroring, mismatched registrations and query
-errors still stop setup. The standalone catalog command reports empty discovery
-as an error so it cannot be mistaken for a completed sync.
+The monitoring preflight checks `AppRequests`, `AppTraces` and `ContainerLogV2`
+as optional inputs, not as a catalog inventory. An input absent from source
+discovery does not make a completed sync incomplete. Disabling catalog sync
+still allows combined queries. Permission failures, failed mirroring, conflicting
+registrations and query errors still stop setup.
 
 Confirm `LOG_ANALYTICS_WORKSPACE` and `LOG_ANALYTICS_RESOURCE_GROUP` and send
 fresh logs to that source. The demo sends OpenTelemetry directly to Eventhouse,
@@ -1122,9 +1134,12 @@ does not yet exist, only its scope can be previewed. Omit `--eventhouse-target`
 and its argument to create just the catalog first, then preview the registrations
 once it has materialized.
 
-On apply, allow about 15 minutes for first-time mirroring. The helper waits
-for discovery, running table statuses and OneLake directories to agree before
-registering anything. It infers schemas from Delta logs, refuses conflicting
+The standalone command is stricter than `setup.sh`: preview checks once,
+and `--apply` retries empty discovery once after 30 seconds before creating a
+catalog. For an existing or newly created catalog, `--apply` waits up to
+15 minutes for discovery, running table statuses and OneLake directories to
+agree before registering anything. Empty or incomplete results are errors.
+The helper infers schemas from Delta logs, refuses conflicting
 names or unverifiable sources, enables acceleration and probes each table for
 at most one row. `no-data` means a successful empty read, not proof of ingestion.
 Changes are not transactional. Fix any failure and rerun rather than dropping

@@ -360,7 +360,7 @@ def main(argv=None):
     parser.add_argument('--app', default='rti-aiops-app')
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--setup-values', action='store_true',
-                        help='Report missing mirror registrations to setup.sh with --preflight monitoring.')
+                        help='With --preflight monitoring, report unregistered optional inputs as MISSING_MIRRORS.')
     parser.add_argument('--tenant-id', type=bootstrap.uuid_argument)
     parser.add_argument('--oncall-principal-type', choices=('Group', 'User'), default='Group')
     actions = parser.add_mutually_exclusive_group()
