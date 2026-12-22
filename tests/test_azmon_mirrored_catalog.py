@@ -55,6 +55,10 @@ class Client:
         self.definitions = {}
         self.requests = []
         self.sleep = Mock()
+        self.mirrored = []
+
+    def clock(self):
+        return 30 * self.sleep.call_count
 
     def request(self, method, path, body=None):
         path = path.replace(catalog.bootstrap.API_ROOT, "")
@@ -69,6 +73,10 @@ class Client:
             payload = {"value": [self.item] if self.item else []}
         elif path == f"/workspaces/{WORKSPACE}/mirroredCatalogs/{ITEM}":
             payload = self.item
+        elif path == f"/workspaces/{WORKSPACE}/mirroredCatalogs/{ITEM}/mirroringStatus":
+            payload = {"status": "Running"}
+        elif path == f"/workspaces/{WORKSPACE}/mirroredCatalogs/{ITEM}/tablesMirroringStatus":
+            payload = {"value": self.mirrored}
         elif "/catalogmirroring/scopes?" in path:
             payload = {"value": self.scopes}
         elif "/catalogmirroring/tables?" in path:
@@ -219,7 +227,7 @@ class CatalogTests(unittest.TestCase):
         args.eventhouse_target.read_text.return_value = json.dumps(TARGET)
         with patch.object(catalog, "verify_eventhouse_target"), \
                 patch.object(catalog.bootstrap, "kusto_rows", return_value=[{"Role": "Database User"}]) as roles, \
-                patch.object(catalog, "mirror_paths", return_value={"Custom_CL": f"{ITEM}/Tables/dbo/Custom_CL"}), \
+                patch.object(catalog, "mirror_paths", return_value=({"Custom_CL": f"{ITEM}/Tables/dbo/Custom_CL"}, [])), \
                 patch.object(catalog, "sync_eventhouse") as sync:
             with self.assertRaisesRegex(catalog.bootstrap.FabricError, "Database Admin"):
                 self.deploy(args, client)
@@ -267,8 +275,9 @@ class CatalogTests(unittest.TestCase):
         running = [dict(row, status="Running", schemaName="dbo") for row in expected]
         with patch.object(catalog, "list_pages", side_effect=[expected, running[:1], expected, running]), \
                 patch.object(catalog, "onelake_directories", side_effect=[["dbo"], names]):
-            paths = catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=True)
+            paths, pending = catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=True)
         client.sleep.assert_called_once()
+        self.assertEqual(pending, [])
         self.assertEqual(paths, {name: f"{ITEM}/Tables/dbo/{name}" for name in names})
         for statuses in ([], running[:1], running + [dict(running[0], name="Other")],
                          [running[0], dict(running[1], status="Failed")]):
@@ -280,6 +289,40 @@ class CatalogTests(unittest.TestCase):
                 self.assertRaises(catalog.bootstrap.FabricError):
             catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=False)
         client.execute_schema_commands.assert_not_called()
+
+    def test_setup_registers_ready_tables_and_rescans_the_entire_source_on_reuse(self):
+        client = Client()
+        names = ["AzureActivity", "Custom_CL", "KubeEvents"]
+        client.discovery = [{"name": name} for name in names]
+        client.mirrored = [dict(row, status="Running", schemaName="dbo") for row in client.discovery[:2]]
+        argv = ["catalog", "--aiops", "--all-tables", "--apply", "--auth-mode", "ServicePrincipal",
+                "--workspace-id", WORKSPACE, "--capacity-id", CAPACITY, "--tenant-id", WORKSPACE,
+                "--app-id", ITEM, "--connection-id", CONNECTION, "--source-workspace-id", SOURCE,
+                "--name", "mirror", "--eventhouse-target", "target.json", "--setup-attempt"]
+        with patch.dict(os.environ, {}, clear=True), patch.object(catalog, "verify_identity"), \
+                patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
+                patch.object(Path, "read_text", return_value=json.dumps(TARGET)), \
+                patch.object(catalog, "verify_eventhouse_target"), \
+                patch.object(catalog.bootstrap, "has_database_admin", return_value=True), \
+                patch.object(catalog, "onelake_directories",
+                             side_effect=[["dbo"], names[:1], ["dbo"], names + ["NewSource_CL"]]), \
+                patch.object(catalog, "sync_eventhouse") as sync, \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            with patch.object(sys, "argv", argv + ["initial"]):
+                self.assertEqual(catalog.main(), 4, err.getvalue())
+            client.sleep.assert_called_once_with(30)
+            sync.assert_called_once_with(client, TARGET, {"AzureActivity": f"{ITEM}/Tables/dbo/AzureActivity"}, True)
+            self.assertIn("1 of 3", out.getvalue())
+            self.assertIn("Custom_CL, KubeEvents", err.getvalue())
+
+            names.append("NewSource_CL")
+            client.discovery.append({"name": names[-1]})
+            client.mirrored = [dict(row, status="Running", schemaName="dbo") for row in client.discovery]
+            with patch.object(sys, "argv", argv + ["final"]):
+                self.assertEqual(catalog.main(), 0, err.getvalue())
+            sync.assert_called_with(client, TARGET, {name: f"{ITEM}/Tables/dbo/{name}" for name in names}, True)
+            self.assertIn("4 of 4", out.getvalue())
+            self.assertEqual(len(client.creates), 1)
 
     def test_running_catalog_with_no_tables_defers_only_empty_discovery_during_setup(self):
         client = Mock()

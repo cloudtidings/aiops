@@ -340,21 +340,21 @@ def tables_by_name(rows):
 
 
 def mirror_paths(client, workspace_id, connection_id, catalog_id, apply=False, *, setup_attempt=None):
+    """Return verified OneLake paths and any discovered tables deferred by setup."""
     workspace = f"/workspaces/{workspace_id}"
     catalog = f"{workspace}/mirroredCatalogs/{catalog_id}"
     root = f"{catalog_id}/Tables"
     deadline = client.clock() + 900
-    retried_empty = False
+    retried = False
     while True:
         _, _, status = client.request("GET", catalog + "/mirroringStatus")
         if status.get("status") != "Running" or status.get("error"):
             raise bootstrap.FabricError("Catalog mirroring is not running. Check its status and connection.")
         expected = tables_by_name(root_tables(client, workspace, connection_id))
         mirrored = tables_by_name(list_pages(client, catalog + "/tablesMirroringStatus"))
-        if setup_attempt and not expected and not mirrored:
-            if setup_attempt == "final" or retried_empty:
-                raise EmptyRootDiscovery("No Log Analytics tables found for the running catalog.")
-            retried_empty = True
+        can_defer = setup_attempt == "final" or (setup_attempt == "initial" and retried)
+        if can_defer and not expected and not mirrored:
+            raise EmptyRootDiscovery("No Log Analytics tables found for the running catalog.")
         for name, row in mirrored.items():
             if row.get("status") != "Running" or row.get("error"):
                 raise bootstrap.FabricError(f"Mirroring is not running for {name}. Check the table status.")
@@ -362,23 +362,25 @@ def mirror_paths(client, workspace_id, connection_id, catalog_id, apply=False, *
                 raise bootstrap.FabricError(f"Missing or invalid mirrored schema for {name}.")
 
         pending = expected.keys() ^ mirrored.keys()
-        if expected and not pending:
-            schemas = onelake_directories(client, workspace_id, root)
+        # Setup can defer missing tables, never unexpected ones outside discovery.
+        if expected and (not pending or (can_defer and mirrored.keys() <= expected.keys())):
+            schemas = onelake_directories(client, workspace_id, root) if mirrored else set()
             directories = {schema: onelake_directories(client, workspace_id, f"{root}/{schema}")
                            for schema in {row["schemaName"] for row in mirrored.values()} if schema in schemas}
             paths = {name: f"{root}/{row['schemaName']}/{name}" for name, row in mirrored.items()
                      if name in directories.get(row["schemaName"], ())}
             pending = expected.keys() - paths.keys()
-            if not pending:
-                return paths
+            if not pending or can_defer:
+                return paths, sorted(pending)
 
         remaining = deadline - client.clock()
         message = "Mirror discovery, status and OneLake paths are not aligned: " + (
             ", ".join(sorted(pending)) or "no tables discovered")
-        if not apply or remaining <= 0:
+        if not apply or remaining <= 0 or can_defer:
             raise bootstrap.FabricError(message + ". Check the catalog sync and rerun; no partial registration.")
         print(message + ". Waiting for materialization...", flush=True)
         client.sleep(min(30, remaining))
+        retried = True
 
 
 def parse_metadata(value, name):
@@ -518,9 +520,15 @@ def deploy(args, client):
 
     catalog_id = ensure_catalog(args, client, workspace, connection)
     if target and catalog_id:
-        paths = mirror_paths(client, args.workspace_id, args.connection_id, catalog_id, args.apply,
-                             setup_attempt=getattr(args, "setup_attempt", None))
-        sync_eventhouse(client, target, paths, args.apply)
+        paths, pending = mirror_paths(client, args.workspace_id, args.connection_id, catalog_id, args.apply,
+                                      setup_attempt=getattr(args, "setup_attempt", None))
+        if paths:
+            sync_eventhouse(client, target, paths, args.apply)
+        if args.apply:
+            print(f"Azure Monitor sync: registered and verified {len(paths)} of {len(paths) + len(pending)} "
+                  f"discovered tables in {target['databaseName']}.", flush=True)
+        return pending
+    return []
 
 
 def ensure_catalog(args, client, workspace, connection):
@@ -652,7 +660,8 @@ def main():
                         help="Create the catalog if absent. Without --aiops, or with --all-tables, "
                              "this mirrors all current and future tables.")
     parser.add_argument("--setup-attempt", choices=("initial", "final"),
-                        help="For setup.sh: exit 3 on empty source discovery. The final attempt checks once.")
+                        help="For setup.sh: exit 3 on empty discovery or 4 when tables are still materializing. "
+                             "The final attempt checks once.")
     parser.add_argument("--output-to-stderr", action="store_true",
                         help="Write progress and results to standard error instead of standard output.")
     if "--aiops" in sys.argv[1:]:
@@ -706,13 +715,16 @@ def main():
             client = bootstrap.FabricClient(request_headers=azmon.SKILL_HEADER)
             if not args.aiops:
                 resolve_target(args, client)
-            deploy(args, client)
+            pending = deploy(args, client)
     except (bootstrap.FabricError, argparse.ArgumentTypeError, KeyError, TypeError, ValueError, OSError) as exc:
         if args.setup_attempt and isinstance(exc, EmptyRootDiscovery):
             print("No Log Analytics tables visible; no external tables were registered.", file=sys.stderr)
             return 3
         print(f"Error: {exc}", file=sys.stderr)
         return 1
+    if pending:
+        print("Log Analytics tables still materializing: " + ", ".join(pending), file=sys.stderr)
+        return 4
     return 0
 
 

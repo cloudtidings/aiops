@@ -338,11 +338,8 @@ show_plan() {
   fi
   if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
     printf 'Source requirement: Fabric lists only Log Analytics tables with recent streaming data. The OTLP demo writes directly to Eventhouse.\n'
-    printf 'If discovery is still empty after 30 seconds, finish the selected stages and retry once at the end. If still empty, print sync instructions.\n'
-    if [[ "$install_monitoring_kql" == true ]]; then
-      printf 'The same final retry and sync instructions apply if AppRequests, AppTraces or ContainerLogV2 is not registered.\n'
-    fi
-    printf 'Mirror all current and future tables. Register all materialized tables with query acceleration in %s / %s / %s on each run.\n' "$WORKSPACE_NAME" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
+    printf 'Mirror all current and future tables. Register all materialized tables with query acceleration in %s / %s / %s.\n' "$WORKSPACE_NAME" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
+    printf 'Retry empty or incomplete discovery after 30 seconds. Rescan all tables at the end and print sync instructions for any still pending.\n'
   fi
   if [[ "$install_monitoring_kql" == true ]]; then
     printf 'Shared monitoring KQL combines OpenTelemetry with any registered AppRequests, AppTraces and ContainerLogV2 tables, even when catalog sync is disabled.\n'
@@ -754,37 +751,26 @@ if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
   mv -- "$connection_output" "$OUTPUT_DIR/azmon-connection.local.json"
   export AZMON_CONNECTION_ID LOG_ANALYTICS_WORKSPACE_ID
 fi
-try_azmon_catalog() {
-  local status=0
-  "${catalog_command[@]}" --apply --setup-attempt "$1" || status=$?
-  case "$status" in
-    0|3) return "$status" ;; # Exit 3 means discovery returned no source tables.
-    *) fail "Azure Monitor catalog sync failed (exit $status). Review the error and deployed resources before retrying." ;;
-  esac
-}
 sync_monitoring_sources() {
-  local attempt=$1 report missing
-  local options=()
+  local attempt=$1 status=0
   catalog_pending=''
   if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
-    options+=(--setup-values)
-    if ! try_azmon_catalog "$attempt"; then
-      catalog_pending='No Log Analytics tables were discovered.'
-      # Always verify OpenTelemetry before publishing, even with an empty catalog.
-      if [[ "$attempt" == final ]]; then return 0; fi
-    fi
+    "${catalog_command[@]}" --apply --setup-attempt "$attempt" || status=$?
+    case "$status" in
+      0) ;;
+      3)
+        catalog_pending='No Log Analytics tables were discovered.'
+        # Verify OpenTelemetry before publishing, even with an empty catalog.
+        if [[ "$attempt" == final ]]; then return 0; fi
+        ;;
+      4) catalog_pending='Some discovered Log Analytics tables are still materializing.' ;;
+      *) fail "Azure Monitor catalog sync failed (exit $status). Review the error and deployed resources before retrying." ;;
+    esac
   fi
   [[ "$install_monitoring_kql" == true ]] || return 0
-  report="$("$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" "${options[@]}" --preflight monitoring)" \
+  printf 'Checking OpenTelemetry and optional monitoring inputs. These checks do not limit the mirror.\n'
+  "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --preflight monitoring \
     || fail "Cannot verify OpenTelemetry or registered Azure Monitor tables in the selected database. See docs/aiops-monitoring.md."
-  printf '%s\n' "$report"
-  if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
-    missing="$(setup_value MISSING_MIRRORS <<< "$report")"
-    [[ -n "$missing" && "$missing" != *$'\n'* ]] || fail "Monitoring preflight did not return a single mirror registration result."
-    if [[ "$missing" != none ]]; then
-      catalog_pending="Unregistered monitoring tables: $missing."
-    fi
-  fi
 }
 if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
   catalog_command=("$PYTHON" scripts/create-azmon-mirrored-catalog.py --aiops --all-tables
@@ -942,8 +928,8 @@ if [[ "$RUN_DEMO" == true ]]; then
   printf 'Demo execution started; verify completion and per-run Fabric counts before presenting data.\n'
 fi
 
-if [[ -n "$catalog_pending" ]]; then
-  printf 'Retrying Azure Monitor table discovery at the end of setup...\n'
+if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
+  printf 'Rescanning all available Log Analytics tables at the end of setup...\n'
   sync_monitoring_sources final
   if [[ -n "$catalog_pending" ]]; then
     {

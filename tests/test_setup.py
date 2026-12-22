@@ -273,11 +273,8 @@ elif kind in ("python", "python3.15", "python3"):
     elif args and args[0].endswith("deploy-aiops-monitoring.py") and "--preflight" in args:
         if os.environ.get("FAIL_PREFLIGHT"):
             sys.exit("Cannot read AppRequests")
-        if "--setup-values" in args:
-            final = any("--setup-attempt" in cmd and "final" in cmd
-                        for cmd in map(json.loads, Path(os.environ["COMMAND_LOG"]).read_text().splitlines()))
-            key = "FAKE_MISSING_FINAL" if final else "FAKE_MISSING_INITIAL"
-            print("MISSING_MIRRORS=" + os.environ.get(key, "none"))
+        if os.environ.get("FAKE_OPTIONAL_INPUT_MISSING"):
+            print("AppTraces: not registered; combined queries will report no-data for this source.")
     elif args and args[0].endswith("deploy-aiops-monitoring.py") and "--setup-oncall" in args:
         if os.environ.get("FAIL_ONCALL"):
             sys.exit("Fabric did not confirm OnCallRoster Table Ingestor")
@@ -611,10 +608,11 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn("KEY_VAULT", result.stderr)
         mirror = [cmd for cmd in commands if "--auth-mode" in cmd]
         self.assertEqual([cmd[1] for cmd in mirror], ["scripts/setup-azmon-deployment-identity.py",
-                         "scripts/create-azmon-connection.py", "scripts/create-azmon-mirrored-catalog.py"])
-        self.assertIn("--all-tables", mirror[-1])
+                         "scripts/create-azmon-connection.py", "scripts/create-azmon-mirrored-catalog.py",
+                         "scripts/create-azmon-mirrored-catalog.py"])
+        self.assertTrue(all("--all-tables" in cmd for cmd in mirror[2:]))
         preflight = next(i for i, cmd in enumerate(commands) if "--preflight" in cmd)
-        self.assertLess(commands.index(mirror[-1]), preflight)
+        self.assertLess(commands.index(mirror[2]), preflight)
         self.assertLess(preflight, next(i for i, cmd in enumerate(commands) if "--install-kql" in cmd))
         stages = [cmd[cmd.index("--stage") + 1] for cmd in commands if "--stage" in cmd]
         self.assertEqual(stages, ["kql", "ops-agent"])
@@ -952,7 +950,9 @@ class SetupTests(unittest.TestCase):
         for cmd in (cmd for cmd in commands if "--auth-mode" in cmd):
             self.assertEqual(cmd[cmd.index("--auth-mode") + 1], "WorkspaceIdentity")
             self.assertNotIn("--app-id", cmd)
-        catalog = next(cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("create-azmon-mirrored-catalog.py"))
+        catalog, final = [cmd for cmd in commands if "--eventhouse-target" in cmd]
+        self.assertEqual(final, [*catalog[:-1], "final"])
+        self.assertFalse(any("--preflight" in cmd for cmd in commands))
         self.assertIn("--all-tables", catalog)
         self.assertNotIn("--scope", catalog)
         self.assertEqual(catalog[catalog.index("--connection-id") + 1], "00000000-0000-0000-0000-000000000006")
@@ -982,7 +982,8 @@ class SetupTests(unittest.TestCase):
         self.assertIn(FABRIC_ADMIN, access)
         stages = [cmd for cmd in commands if "--auth-mode" in cmd]
         self.assertEqual([cmd[1] for cmd in stages], ["scripts/setup-azmon-deployment-identity.py",
-                         "scripts/create-azmon-connection.py", "scripts/create-azmon-mirrored-catalog.py"])
+                         "scripts/create-azmon-connection.py", "scripts/create-azmon-mirrored-catalog.py",
+                         "scripts/create-azmon-mirrored-catalog.py"])
         for cmd in stages:
             self.assertEqual(cmd[cmd.index("--auth-mode") + 1], "WorkspaceIdentity")
             self.assertNotIn("--app-id", cmd)
@@ -1087,30 +1088,35 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn("Setup failed", result.stderr)
         self.assertNotIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
 
-    def test_nonempty_catalog_retries_missing_mirrors_once_after_agent_setup(self):
-        for initial, final in (("AppTraces", "none"), ("AppRequests, AppTraces, ContainerLogV2", "ContainerLogV2")):
+    def test_nonempty_catalog_rescans_all_tables_after_agents_independently_of_monitoring_inputs(self):
+        for initial, final in (("0", "0"), ("4", "4")):
             with self.subTest(initial=initial, final=final):
                 result, commands = self.run_setup(
                     ENABLE_AZMON_CATALOG="true", ENABLE_DATA_AGENT="true",
                     LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
                     AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
-                    FAKE_MISSING_INITIAL=initial, FAKE_MISSING_FINAL=final,
+                    FAKE_CATALOG_INITIAL=initial, FAKE_CATALOG_FINAL=final, FAKE_OPTIONAL_INPUT_MISSING="true",
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 first, retry = [i for i, cmd in enumerate(commands) if "--setup-attempt" in cmd]
                 self.assertEqual([commands[first][-1], commands[retry][-1]], ["initial", "final"])
+                self.assertIn("--all-tables", commands[first])
+                self.assertEqual(commands[first][:-1], commands[retry][:-1])
                 agent, = [i for i, cmd in enumerate(commands) if "data-agent" in cmd]
                 check, recheck = [i for i, cmd in enumerate(commands) if "--preflight" in cmd]
                 self.assertLess(check, agent)
                 self.assertLess(agent, retry)
                 self.assertLess(retry, recheck)
+                self.assertNotIn("--setup-values", commands[check])
+                self.assertEqual(commands[check], commands[recheck])
+                self.assertIn("AppTraces: not registered", result.stdout)
                 self.assertEqual(sum("--install-kql" in cmd for cmd in commands), 1)
-                if final == "none":
+                if final == "0":
                     self.assertNotIn("sync pending", result.stderr)
                     self.assertNotIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
                 else:
                     self.assertIn("sync pending", result.stderr)
-                    self.assertIn("Unregistered monitoring tables: ContainerLogV2.", result.stderr)
+                    self.assertIn("materializing", result.stderr)
                     self.assertNotIn("No Log Analytics tables were discovered", result.stderr)
                     self.assertIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
                     self.assertIn("--preflight monitoring", result.stderr)
@@ -1171,7 +1177,6 @@ class SetupTests(unittest.TestCase):
             with self.subTest(catalog=enabled):
                 result, commands = self.run_setup(
                     ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ENABLE_AZMON_CATALOG=enabled,
-                    FAKE_MISSING_INITIAL="AppTraces" if enabled == "false" else "none",
                     LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
                     AZURE_DEPLOYMENT_APP_ID=CLIENT, FABRIC_SP_PROFILE="isolated-profile",
                     AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
@@ -1192,7 +1197,7 @@ class SetupTests(unittest.TestCase):
                 self.assertLess(bootstrap, commands.index(access))
                 self.assertLess(commands.index(access), publish)
                 checks = [cmd[cmd.index("--preflight") + 1:] for cmd in commands if "--preflight" in cmd]
-                self.assertEqual(checks, [["monitoring"]])
+                self.assertEqual(checks, [["monitoring"]] * (2 if enabled == "true" else 1))
                 install = next(i for i, cmd in enumerate(commands) if "--install-kql" in cmd)
                 self.assertLess(install, publish)
                 self.assertEqual(any("--eventhouse-target" in cmd for cmd in commands), enabled == "true")
@@ -1235,7 +1240,8 @@ class SetupTests(unittest.TestCase):
         sre = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("setup-sre-agent.py")]
         self.assertEqual([cmd[cmd.index("--stage") + 1] for cmd in sre],
                          ["kql", "grants", "data-agent", "ops-agent"])
-        self.assertEqual(commands[-1][:4], ["az", "containerapp", "job", "start"])
+        job, = [i for i, cmd in enumerate(commands) if cmd[:4] == ["az", "containerapp", "job", "start"]]
+        self.assertGreater(next(i for i, cmd in enumerate(commands) if "--setup-attempt" in cmd and "final" in cmd), job)
         for cmd in sre:
             self.assertEqual(cmd[cmd.index("--database") + 1], "Observability")
             self.assertEqual(cmd[cmd.index("--workspace-id") + 1], "00000000-0000-0000-0000-000000000005")
