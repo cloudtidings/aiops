@@ -16,6 +16,10 @@ Azure CLI login and individual Python deployment tools. It does not sign you
 in. When deploying both apps and SRE grants, it can create a missing
 [ledger credential](#sre-ledger-credentials).
 
+Bash reads the full setup script before the first prompt or deployment step.
+Edits to `setup.sh` take effect on the next run. Keep the other deployment
+files unchanged during a run because setup loads them as each stage starts.
+
 For a guided deployment, [run setup from a service principal profile](#run-setup-from-a-service-principal-profile)
 or sign in to the target tenant with your user account and run:
 

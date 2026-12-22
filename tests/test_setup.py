@@ -179,6 +179,10 @@ elif kind == "az":
             print("Resource changes: 1 to create.")
         else:
             print(json.dumps({"status": "Succeeded", "changes": [{"changeType": "Delete" if os.environ.get("FAIL_AKS_PLAN") else "Create"}]}))
+    elif "aiops-event-hubs" in args and os.environ.get("EDIT_SETUP_DURING_BROKER"):
+        # Only the temporary copy beside this fake CLI is replaced.
+        script = Path(__file__).with_name("setup.sh")
+        script.write_bytes(b"\n" * script.stat().st_size + b"exit 97\n")
     elif args[:2] == ["containerapp", "show"]:
         print("Succeeded")
     elif args[:3] == ["grafana", "data-source", "create"]:
@@ -885,6 +889,16 @@ class SetupTests(unittest.TestCase):
         result, commands = self.run_setup(FAKE_RECEIVER="", **options)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any("infra/optional/event-hubs.bicep" in cmd for cmd in commands))
+
+    def test_edit_during_broker_deployment_does_not_change_the_running_script(self):
+        result, commands = self.run_setup(
+            ENABLE_EVENT_HUBS="true", EDIT_SETUP_DURING_BROKER="true", ALREADY_REGISTERED="1",
+            ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Broker foundation deployed", result.stdout)
+        self.assertEqual(sum("--install-kql" in cmd for cmd in commands), 1)
+        self.assertIn("Deployment stages completed", result.stdout)
 
     def test_aks_deletion_what_if_is_not_deployed(self):
         result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT,

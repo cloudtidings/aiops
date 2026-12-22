@@ -6,6 +6,9 @@ umask 077
 export MSYS2_ARG_CONV_EXCL="${MSYS2_ARG_CONV_EXCL:+$MSYS2_ARG_CONV_EXCL;}collectorIdentityId=;environmentId=;logAnalyticsWorkspaceId=;/subscriptions/"
 trap 'printf "Setup failed at line %s. Review the error and deployed resources before retrying.\n" "$LINENO" >&2' ERR
 
+# Parse the entire deployment before running it. Exit inside the group so Bash
+# never reads a replacement script or an appended tail after a mid-run edit.
+{
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
@@ -949,3 +952,5 @@ if [[ -n "$catalog_pending" ]]; then
 fi
 printf 'Deployment stages completed. Fabric configuration: %s/fabric.local.json\n' "$OUTPUT_DIR"
 printf 'Azure provisioning is not telemetry acceptance: verify fabric/queries.kql and any enabled integration portal gates.\n'
+exit 0
+}
