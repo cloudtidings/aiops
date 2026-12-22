@@ -98,15 +98,19 @@ resource platformDcr 'Microsoft.Insights/dataCollectionRules@2024-03-11' existin
 }
 
 // Check the actual destination even if the rule appeared after preflight.
-var targets = usePlatformDcr ? (platformDcr!.properties.destinations.?logAnalytics ?? []) : []
+var dcrTargets = usePlatformDcr ? (platformDcr!.properties.destinations.?logAnalytics ?? []) : []
+var dcrWorkspaceId = length(dcrTargets) == 1 ? (dcrTargets[0].?workspaceResourceId ?? '') : ''
+var validDcr = usePlatformDcr
+  ? platformDcr!.kind == 'PlatformTelemetry' && dcrWorkspaceId =~ workspaceId
+  : false
 
 resource platformLogs 'Microsoft.Insights/dataCollectionRuleAssociations@2024-03-11' = if (usePlatformDcr) {
   name: 'platform-logs'
   scope: environment
   properties: {
-    dataCollectionRuleId: length(targets) == 1 && targets[0].workspaceResourceId =~ workspaceId
+    dataCollectionRuleId: validDcr
       ? platformDcr.id
-      : fail('The platform DCR must target the selected Log Analytics workspace.')
+      : fail('Expected a PlatformTelemetry DCR targeting the selected Log Analytics workspace.')
   }
   dependsOn: [ createRule ]
 }

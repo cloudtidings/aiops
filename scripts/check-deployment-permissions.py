@@ -91,12 +91,15 @@ def group_actions(checks):
         "Microsoft.ManagedIdentity/userAssignedIdentities/assign/action",
         "Microsoft.App/managedEnvironments/write", "Microsoft.App/containerApps/write",
     }
-    if os.environ.get("PLATFORM_DCR_NAME"):
+    platform_dcr = os.environ.get("PLATFORM_DCR_NAME")
+    if platform_dcr:
         monitoring.add("Microsoft.Insights/dataCollectionRuleAssociations/write")
-    if not os.environ.get("PLATFORM_DCR_NAME") or enabled("ENABLE_RUM"):
+    if not platform_dcr or enabled("ENABLE_RUM"):
         monitoring.add("Microsoft.Insights/diagnosticSettings/write")
     if not os.environ.get("LOG_ANALYTICS_WORKSPACE"):
-        monitoring.update({WORKSPACE_READ, "Microsoft.OperationalInsights/workspaces/write"})
+        monitoring.add("Microsoft.OperationalInsights/workspaces/write")
+        if platform_dcr:
+            monitoring.add(WORKSPACE_READ)
     demo = DEPLOY | {"Microsoft.App/jobs/write"}
     if enabled("RUN_DEMO"):
         demo.add("Microsoft.App/jobs/start/action")
@@ -251,6 +254,8 @@ def check_platform_dcr(checks, arm, group, group_exists, workspace_id=None):
         if str(rule.get("id", "")).lower() != rule_id.lower() or rule.get("kind") != "PlatformTelemetry":
             raise Error(f"Expected a PlatformTelemetry DCR at {rule_id}.")
         properties = rule["properties"]
+        if "provisioningState" in properties and properties["provisioningState"] != "Succeeded":
+            raise Error(f"Platform DCR {name} is not ready: {properties['provisioningState']}.")
         destinations = properties["destinations"]["logAnalytics"]
         if len(destinations) != 1:
             raise Error(f"Platform DCR {name} must have a single Log Analytics destination.")
@@ -265,8 +270,8 @@ def check_platform_dcr(checks, arm, group, group_exists, workspace_id=None):
                   for s in flow["streams"]}
         streams = sources & routed
         prefix = "microsoft.app/managedenvironments:logs-"
-        if prefix + "group-all" not in streams and not {prefix + "containerappconsolelogs",
-                                                         prefix + "containerappsystemlogs"} <= streams:
+        required = {prefix + "containerappconsolelogs", prefix + "containerappsystemlogs"}
+        if prefix + "group-all" not in streams and not required.issubset(streams):
             raise Error(f"Platform DCR {name} must route Container Apps console and system logs to the workspace.")
         if not workspace_id:
             checks.unknown("Bicep will verify the generated workspace ID before associating the platform DCR.")

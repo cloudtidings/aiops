@@ -223,8 +223,8 @@ class PermissionTests(unittest.TestCase):
                 self.assertIn("LOG_ANALYTICS_RESOURCE_GROUP", text)
                 self.assertNotIn("PLAN: Create Log Analytics workspace", text)
 
-    def platform_rule(self, workspace=SOURCE):
-        streams = ["microsoft.app/managedenvironments:Logs-Group-All"]
+    def platform_rule(self, workspace=SOURCE, categories=("Group-All",)):
+        streams = [f"microsoft.app/managedenvironments:Logs-{category}" for category in categories]
         return {"id": SOURCE_GROUP + RULE_PATH, "kind": "PlatformTelemetry", "properties": {
             "dataSources": {"platformTelemetry": [{"streams": streams}]},
             "destinations": {"logAnalytics": [{"name": "logs", "workspaceResourceId": workspace}]},
@@ -232,14 +232,16 @@ class PermissionTests(unittest.TestCase):
         }}
 
     def test_existing_platform_rule_skips_rule_write_but_needs_environment_association(self):
-        self.rules[SOURCE_GROUP + RULE_PATH] = self.platform_rule(SOURCE.upper())
         excluded = [RULE_WRITE, "Microsoft.Insights/diagnosticSettings/write",
                     "Microsoft.OperationalInsights/workspaces/sharedKeys/action"]
         self.permissions = [{"actions": ["*"], "notActions": excluded}]
-        code, text = self.run_check(**PLATFORM)
-        self.assertEqual(code, 0, text)
-        self.assertIn("PLATFORM_DCR_EXISTS=true", text)
-        self.assertIn(SOURCE_GROUP + RULE_PATH, text)
+        for categories in (["ContainerAppConsoleLogs", "ContainerAppSystemLogs"], ["Group-All"]):
+            with self.subTest(categories=categories):
+                self.rules[SOURCE_GROUP + RULE_PATH] = self.platform_rule(SOURCE.upper(), categories)
+                code, text = self.run_check(**PLATFORM)
+                self.assertEqual(code, 0, text)
+                self.assertIn("PLATFORM_DCR_EXISTS=true", text)
+                self.assertIn(SOURCE_GROUP + RULE_PATH, text)
         code, text = self.run_check(ENABLE_RUM="true", **PLATFORM)
         self.assertEqual(code, 1, text)
         self.assertIn("Microsoft.Insights/diagnosticSettings/write", text)
@@ -267,8 +269,10 @@ class PermissionTests(unittest.TestCase):
     def test_unverified_or_incompatible_platform_rule_is_not_replaced(self):
         no_logs = self.platform_rule()
         no_logs["properties"]["dataFlows"] = []
+        failed = self.platform_rule()
+        failed["properties"]["provisioningState"] = "Failed"
         for response in (azure.Error("ARM HTTP 403"), {}, dict(self.platform_rule(), id=DEMO + RULE_PATH),
-                         dict(self.platform_rule(), kind="Linux"), self.platform_rule(SOURCE + "-other"), no_logs):
+                         dict(self.platform_rule(), kind="Linux"), self.platform_rule(SOURCE + "-other"), no_logs, failed):
             with self.subTest(response=response):
                 self.rules[SOURCE_GROUP + RULE_PATH] = response
                 code, text = self.run_check(**PLATFORM)

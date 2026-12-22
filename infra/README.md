@@ -24,7 +24,9 @@ Compiling templates creates no resources.
 | `fabricCapacitySku` | `F2` | Smallest starting SKU. Size against measured ingestion and query load. |
 | `fabricCapacityAdministrators` | `[]` | Required when creating a capacity. Supply administrator user identities accepted by Fabric, such as UPNs. |
 | `deployManagedGrafana` | `false` | Create billable Managed Grafana Standard X1 with a system-assigned managed identity. |
-| `deployCollector` | `false` | Create a Container Apps environment, collector, manual synthetic job and platform Log Analytics workspace. |
+| `deployCollector` | `false` | Create a Container Apps environment, collector, manual synthetic job and platform log route. |
+| `platformDcrName` | `''` | Use a named platform DCR in the Log Analytics workspace group instead of a diagnostic setting. |
+| `reusePlatformDcr` | `false` | Skip rule deployment for a verified existing DCR. Creation never overwrites an existing rule. |
 | `kustoClusterUri` | `''` | Fabric database query URI, required when enabling the collector. |
 | `kustoDatabase` | `Observability` | Fabric database display name. |
 | `grafanaAdminPrincipalId` | `''` | Entra **object ID**, not application client ID. Supply this when enabling Grafana. |
@@ -43,8 +45,11 @@ user-assigned identity to ingest into Fabric, without a client secret. Its memor
 queue is bounded and not durable across replica replacement. The default topology
 has one replica and no availability-zone redundancy.
 
-The environment sends collector and job platform diagnostics through Azure
-Monitor to Log Analytics with 30-day retention. The three OTLP signals go to
+The environment sends collector and job platform logs to the
+[selected Log Analytics workspace](../docs/deployment.md#log-analytics-for-platform-diagnostics).
+New workspaces use 30-day retention. Set `PLATFORM_DCR_NAME` in setup to
+opt into a platform DCR in the workspace's resource group and region.
+Only the association belongs to the Container Apps environment. The three OTLP signals go to
 Fabric. These destinations serve different purposes. The synthetic job is manual,
 has no automatic retries, and finishes after 60 samples at one-second intervals.
 

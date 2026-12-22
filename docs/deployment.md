@@ -327,7 +327,8 @@ workspace's ARM resource ID, not the `LOG_ANALYTICS_WORKSPACE_ID` customer GUID.
 The workspace selection applies even with mirroring disabled.
 
 - **Existing workspace:** setup reuses it without redeploying it or changing
-  its settings. The deployment login needs [destination permissions](https://learn.microsoft.com/azure/azure-monitor/logs/manage-access#azure-rbac)
+  its settings. For the default diagnostic setting, the deployment login needs
+  [destination permissions](https://learn.microsoft.com/azure/azure-monitor/logs/manage-access#azure-rbac)
   (`workspaces/read` and `workspaces/sharedKeys/action`), not `workspaces/write`.
 - **Not found (HTTP 404):** setup creates the named workspace in that group
   in `LOCATION` with 30-day retention. This requires deployment and
@@ -340,6 +341,34 @@ The workspace selection applies even with mirroring disabled.
 
 `--plan` is offline. Use `--check-permissions` to see whether setup will reuse
 or create the workspace. Switching destinations does not delete an old workspace.
+
+**Optional platform data collection rule (DCR).** Leave `PLATFORM_DCR_NAME`
+unset to use the `platform-logs` diagnostic setting. To use
+[Platform Logs Export (preview)](https://learn.microsoft.com/azure/azure-monitor/data-collection/platform-logs-collect)
+instead, set the name before running setup:
+
+```bash
+export PLATFORM_DCR_NAME='aiops-platform-logs'
+bash setup.sh --check-permissions
+```
+
+Setup looks up the rule in the **workspace's resource group**, not the
+collector's group. Only a 404 triggers creation there, in the workspace's
+region. With a generated workspace, both resources use `RESOURCE_GROUP`.
+Setup reuses an existing `PlatformTelemetry` rule without editing it. The rule
+must route `ContainerAppConsoleLogs` and `ContainerAppSystemLogs` to the
+selected workspace. Incompatible rules and failed reads stop setup.
+
+The deployment login needs rule read access and
+`Microsoft.Insights/dataCollectionRuleAssociations/write` on the Container Apps
+environment. Only creation needs deployment permissions and
+`Microsoft.Insights/dataCollectionRules/write` in the workspace group.
+RUM's diagnostic export and OpenTelemetry ingestion into Fabric are separate.
+
+**Switching routes:** incremental deployments don't remove an old diagnostic
+setting or DCR association. Disable the overlapping diagnostic logs before
+switching to a DCR, or remove the old association before switching back, to
+avoid duplicate ingestion.
 
 Fabric [creates a default KQL database](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/create-eventhouse#create-an-eventhouse)
 with the Eventhouse name. Setup uses `Observability` for both. Leave
@@ -1059,7 +1088,9 @@ When deploying Bicep directly, set `logAnalyticsWorkspaceName` and
 `logAnalyticsResourceGroup` to select a specific workspace. Set
 `reuseLogAnalyticsWorkspace = true` for an existing workspace to skip the
 workspace deployment. Without these parameters, Bicep uses the generated
-platform workspace in the deployment group.
+platform workspace in the deployment group. For the [optional platform DCR](#log-analytics-for-platform-diagnostics),
+set `platformDcrName`. Set `reusePlatformDcr = true` to skip the rule deployment
+when you've verified the existing rule.
 
 Each parameter may appear only once in the file. Keep the `deployFabricCapacity`
 and `deployManagedGrafana` flags at their previously selected values.
