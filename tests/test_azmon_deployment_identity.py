@@ -164,6 +164,25 @@ class DeploymentIdentityTests(unittest.TestCase):
                 self.run_setup(args, azure, client)
             self.assertFalse(any("create" in call for call in azure.calls))
 
+    def test_malformed_existing_workspace_stops_before_identity_or_role_writes(self):
+        azure, client = Azure(), Client()
+        workspace = {"id": WORKSPACE, "displayName": "\x1b[C\x1b[D"}
+        with patch.object(client, "request", return_value=(200, {}, workspace)), \
+                self.assertRaisesRegex(identity.bootstrap.FabricError, "WORKSPACE_NAME") as error:
+            self.run_setup(arguments(auth_mode="WorkspaceIdentity", apply=True), azure, client)
+        self.assertNotIn("\x1b", str(error.exception))
+        self.assertEqual(client.mutations, [])
+        self.assertFalse(any("create" in call for call in azure.calls))
+
+    def test_failed_identity_operation_preserves_the_code_and_never_repeats_the_write(self):
+        azure, client = Azure(), Client()
+        with patch.object(client, "mutate", side_effect=identity.bootstrap.FabricError(
+                "Fabric operation Failed (InternalError).")) as mutate, \
+                self.assertRaisesRegex(identity.bootstrap.FabricError, "workspace identity.*InternalError"):
+            self.run_setup(arguments(auth_mode="WorkspaceIdentity", apply=True), azure, client)
+        mutate.assert_called_once()
+        self.assertFalse(any("create" in call for call in azure.calls))
+
     def test_long_running_identity_provisioning_uses_verified_workspace_readback(self):
         azure = Azure(assignment=True)
         headers = {"x-ms-operation-id": APP}

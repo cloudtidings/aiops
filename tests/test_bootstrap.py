@@ -599,6 +599,13 @@ class BootstrapTests(unittest.TestCase):
             bootstrap.bootstrap(client, arguments(), ".create-merge table Example (Value:string)")
         self.assertEqual(client.mutations, [])
 
+    def test_workspace_name_is_validated_before_discovery_or_creation(self):
+        for name in ("  ", "\x1b[C\x1b[D", "demo\nother"):
+            client, opener = self.client([])
+            with self.subTest(name=name), self.assertRaisesRegex(bootstrap.FabricError, "WORKSPACE_NAME"):
+                bootstrap.ensure_workspace(client, arguments(workspace_name=name))
+            self.assertEqual(opener.requests, [])
+
     def test_explicit_workspace_name_and_broker_identity_are_checked_before_writes(self):
         client = ExistingClient()
         schema = ".create-merge table Example (Value:string)"

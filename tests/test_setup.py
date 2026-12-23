@@ -374,6 +374,25 @@ class SetupTests(unittest.TestCase):
         self.assertIn("ENABLE_AKS_CONTAINER_INSIGHTS=false", result.stdout)
         self.assertEqual(commands, [])
 
+    def test_workspace_escape_sequences_never_reach_the_plan_or_deployment(self):
+        arrows = "\x1b[C\x1b[D"
+        for mode, name in (("--plan", arrows), ("--check-permissions", "   "), ("--apply", "Demo" + arrows)):
+            with self.subTest(mode=mode):
+                result, commands = self.run_setup(mode, WORKSPACE_NAME=name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("WORKSPACE_NAME", result.stderr)
+                self.assertNotIn("\x1b", result.stdout + result.stderr)
+                self.assertEqual(commands, [])
+
+        result, commands = self.run_setup(
+            "--interactive", answers=DEFAULT_TARGETS[:4] + (arrows, "Chosen Workspace")
+            + DEFAULT_TARGETS[5:] + DEFAULT_STAGES + ("", "no"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count("WORKSPACE_NAME [WKS-Observability]"), 2)
+        self.assertIn("Chosen Workspace", result.stdout)
+        self.assertNotIn("\x1b", result.stdout + result.stderr)
+        self.assertEqual(commands, [])
+
     def test_aks_container_insights_plan_tracks_provisioning_not_fabric_monitoring(self):
         result, commands = self.run_setup("--plan", ENABLE_AKS="true")
         self.assertEqual(result.returncode, 0, result.stderr)
