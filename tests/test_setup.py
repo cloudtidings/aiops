@@ -305,6 +305,17 @@ elif kind in ("python", "python3.15", "python3"):
 '''
 
 
+# The fixture supplies the IDs and disables AKS, skipping its three dependent switches.
+DEFAULT_TARGETS = ("",) * 7
+DEFAULT_STAGES = ("",) * 15
+DEFAULT_CHOICES = DEFAULT_TARGETS + DEFAULT_STAGES
+MIRROR_CHOICES = DEFAULT_TARGETS + (
+    "n", "n", "n", "n",  # Grafana, dashboards, demo, schema
+    "y", "y", "y", "n",  # Azure Monitor stages and AKS
+    "", "", "", "", "", "", "",  # broker, apps, monitoring, agents and grants
+)
+
+
 @unittest.skipUnless(BASH and Path(BASH).is_file(), "Bash is required for offline setup tests")
 class SetupTests(unittest.TestCase):
     def run_setup(self, mode="--apply", *, answers=(), **overrides):
@@ -418,7 +429,7 @@ class SetupTests(unittest.TestCase):
         result, commands = self.run_setup(
             "--interactive", ENABLE_SRE_AGENT="true", SRE_AGENT_NAME="sre-custom",
             ENABLE_SRE_GRANTS="true", SRE_LEDGER_CLIENT_ID=CLIENT,
-            answers=("", "rg-custom", "", "EastUS2", "", "", "", "current", "yes", "yes"),
+            answers=("", "rg-custom", "", "EastUS2", "", "", "") + DEFAULT_STAGES + ("", "yes", "yes"),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Approve", result.stderr)
@@ -454,7 +465,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(commands, [])
 
         result, commands = self.run_setup(
-            "--interactive", answers=("",) * 7 + ("current", "", LEDGER_APP, "yes"), **options)
+            "--interactive", answers=DEFAULT_CHOICES + ("", "", LEDGER_APP, "yes"), **options)
         self.assertEqual(result.returncode, 0, result.stderr)
         grants = next(i for i, cmd in enumerate(commands) if "grants" in cmd)
         publish = max(i for i, cmd in enumerate(commands) if "rti-aiops-app" in cmd)
@@ -478,7 +489,7 @@ class SetupTests(unittest.TestCase):
         for choices in (("",), ("yes", "no")):
             with self.subTest(choices=choices):
                 result, commands = self.run_setup(
-                    "--interactive", ENABLE_SRE_AGENT="true", answers=("",) * 7 + ("current",) + choices,
+                    "--interactive", ENABLE_SRE_AGENT="true", answers=DEFAULT_CHOICES + ("",) + choices,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("cancelled", result.stderr)
@@ -507,7 +518,7 @@ class SetupTests(unittest.TestCase):
         result, commands = self.run_setup(
             "--interactive", ENABLE_SRE_AGENT="true", ENABLE_SRE_GRANTS="true",
             SRE_LEDGER_CLIENT_ID=CLIENT, SRE_AGENT_IDENTITY_CLIENT_ID=DEPLOYMENT_APP,
-            answers=("",) * 7 + ("current", "yes", "yes"),
+            answers=DEFAULT_CHOICES + ("", "yes", "yes"),
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SRE_AGENT_IDENTITY_CLIENT_ID", result.stderr)
@@ -549,7 +560,7 @@ class SetupTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 result, commands = self.run_setup(
                     mode, ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT,
-                    answers=("",) * 7 + ("current", "", "yes"),
+                    answers=DEFAULT_TARGETS + ("",) * 18 + ("", "", "yes"),
                     FAIL_TOOLS="kubectl helm", KUBELOGIN_HELP="--login string: other",
                 )
                 self.assertNotEqual(result.returncode, 0)
@@ -593,7 +604,7 @@ class SetupTests(unittest.TestCase):
         ):
             with self.subTest(mode=mode):
                 result, commands = self.run_setup(
-                    mode, answers=("",) * 7 + ("current", "yes"), MISSING_AZ_COMMANDS=command, **failure,
+                    mode, answers=DEFAULT_CHOICES + ("", "yes"), MISSING_AZ_COMMANDS=command, **failure,
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("BLOCKED:", result.stderr)
@@ -604,24 +615,26 @@ class SetupTests(unittest.TestCase):
     def test_permission_failure_precedes_profile_changes_workspace_and_all_writes(self):
         for mode in ("--apply", "--interactive", "--check-permissions"):
             with self.subTest(mode=mode):
-                result, commands = self.run_setup(mode, answers=("",) * 7 + ("current", "yes"), FAIL_PERMISSIONS="1")
+                result, commands = self.run_setup(mode, answers=DEFAULT_CHOICES + ("", "yes"), FAIL_PERMISSIONS="1")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Permission check: 1 blocker(s), 5 unverified. No resources changed.\n"
                               "BLOCKED: missing roleAssignments/write", result.stderr)
                 self.assertEqual((result.stdout + result.stderr).count("BLOCKED:"), 1)
                 self.assert_read_only_preflight(commands)
 
-    def test_interactive_baseline_needs_explicit_confirmation_before_running_tools(self):
-        answers = ("",) * 7 + ("", "n", "y", "n", "", "source-logs", "logs", "", "mirror", "catalog", "y", "y")
+    def test_interactive_stage_choices_need_explicit_confirmation_before_running_tools(self):
+        answers = MIRROR_CHOICES + ("", "source-logs", "logs", "", "mirror", "catalog", "y", "y")
         for confirmation in (("",), ("no",), ()):
             with self.subTest(confirmation=confirmation):
                 result, commands = self.run_setup(
                     "--interactive", answers=answers + confirmation,
-                    LOCATION="", DEPLOY_GRAFANA="true", ENABLE_AKS="true", ENABLE_OPS_AGENT="",
+                    LOCATION="", DEPLOY_GRAFANA="true", ENABLE_AKS="true",
                 )
                 self.assertEqual(commands, [])
                 self.assertIn("LOCATION [australiaeast]", result.stderr)
                 self.assertIn("WORKSPACE_NAME [WKS-Observability]", result.stderr)
+                self.assertNotIn("Components [", result.stderr)
+                self.assertIn("DEPLOY_GRAFANA [Y/n]", result.stderr)
                 self.assertIn("DEPLOY_GRAFANA=false", result.stdout)
                 self.assertIn("ENABLE_AKS=false", result.stdout)
                 self.assertIn("ENABLE_OPS_AGENT=false", result.stdout)
@@ -632,10 +645,10 @@ class SetupTests(unittest.TestCase):
                 self.assertIn("cancelled", result.stderr)
                 self.assertEqual(result.returncode, 0 if confirmation else 1)
 
-    def test_baseline_mirrors_with_workspace_identity_before_setting_up_ops_agent(self):
+    def test_interactive_mirrors_with_workspace_identity_before_setting_up_ops_agent(self):
         result, commands = self.run_setup(
-            "--interactive", answers=("",) * 7 + ("baseline", "n", "n", "", "", "source-logs", "logs",
-                                                 "", "mirror", "catalog", "ops user", "yes", "yes", "yes"),
+            "--interactive", answers=MIRROR_CHOICES + ("", "source-logs", "logs", "", "mirror", "catalog",
+                                                       "ops user", "yes", "yes", "yes"),
             ENABLE_OPS_AGENT="", AZURE_CONFIG_DIR="deployment-profile", EXPECT_OPS_PROFILE="ops user",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -662,8 +675,8 @@ class SetupTests(unittest.TestCase):
             "--interactive", AZURE_TENANT_ID="", AZURE_SUBSCRIPTION_ID="", FABRIC_CAPACITY_ID="",
             AZURE_DEPLOYMENT_APP_ID="", FABRIC_ADMIN_PRINCIPAL_ID="", ENABLE_AZMON_CONNECTION="true",
             answers=("not-a-uuid", TENANT, CLIENT, CLIENT, DEPLOYMENT_APP, FABRIC_ADMIN,
-                     "Group", "rg-platform", "rg-demo", "westus2", "Chosen Workspace", "", "MyDB",
-                     "current", "1", "source-logs", "logs", "sp profile", "reader", CLIENT, "yes"),
+                     "Group", "rg-platform", "rg-demo", "westus2", "Chosen Workspace", "", "MyDB")
+                    + DEFAULT_STAGES + ("1", "n", "source-logs", "logs", "sp profile", "reader", CLIENT, "yes"),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("AZURE_TENANT_ID must be a UUID", result.stderr)
@@ -679,14 +692,14 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(any("scripts/create-azmon-connection.py" in cmd for cmd in commands))
         self.assertTrue(any("rg-demo" in cmd and "location=westus2" in cmd for cmd in commands))
 
-    def test_interactive_custom_skips_aks_dependents_and_keeps_recipients_private(self):
+    def test_interactive_skips_aks_dependents_and_keeps_recipients_private(self):
         targets = ("",) * 5 + ("Telemetry", "")
         stages = ("n", "y", "y", "n",  # Grafana, dashboards, demo, schema
                   "n", "n", "n", "n",  # Azure Monitor stages and AKS
                   "n", "n", "y", "n", "n", "n", "n")  # broker, apps, monitoring, agents and grants
         recipients = ("email@example.org", "teams@example.org")
         result, commands = self.run_setup(
-            "--interactive", answers=targets + ("custom",) + stages + ("n",) + recipients + ("no",),
+            "--interactive", answers=targets + stages + ("n",) + recipients + ("no",),
             ENABLE_AKS="true", ENABLE_RUM="true", AIOPS_EMAIL="", AIOPS_TEAMS="",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -835,7 +848,7 @@ class SetupTests(unittest.TestCase):
 
         result, commands = self.run_setup(
             "--interactive", ENABLE_APPS="true",
-            answers=("",) * 7 + ("current", "User", "bad-id", CLIENT, "no"),
+            answers=DEFAULT_CHOICES + ("", "User", "bad-id", CLIENT, "no"),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ONCALL_PRINCIPAL_ID must be a UUID", result.stderr)
@@ -1082,7 +1095,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(Path(catalog[catalog.index("--eventhouse-target") + 1]).name, "fabric.local.json")
 
     def test_interactive_workspace_identity_requires_no_sp_profiles_or_vault(self):
-        answers = ("",) * 7 + ("current", "bad-choice", "2", "source-logs", "logs", "", "mirror", "catalog")
+        answers = DEFAULT_CHOICES + ("bad-choice", "2", "source-logs", "logs", "", "mirror", "catalog")
         options = dict(ENABLE_AZMON_IDENTITY="true", ENABLE_AZMON_CONNECTION="true", ENABLE_AZMON_CATALOG="true",
                        AZMON_AUTH_MODE="ServicePrincipal")
         result, commands = self.run_setup("--interactive", answers=answers + ("yes", "no"), **options)
@@ -1129,9 +1142,9 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(commands, [])
 
     def test_optional_private_vault_prompts_before_confirmation_and_only_seeds_afterwards(self):
-        answers = ("",) * 7 + ("baseline", "n", "n", "n", "1", "y", "source-logs", "logs", "sp", "reader",
-                                "", "connection", "vault-test", "sp-credential", "network-group", "existing-vnet",
-                                "private-subnet", "dns-group", "catalog")
+        answers = MIRROR_CHOICES + ("1", "y", "source-logs", "logs", "sp", "reader", "", "connection",
+                                    "vault-test", "sp-credential", "network-group", "existing-vnet",
+                                    "private-subnet", "dns-group", "catalog")
         result, commands = self.run_setup("--interactive", answers=answers + ("no",))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(commands, [])
@@ -1181,7 +1194,7 @@ class SetupTests(unittest.TestCase):
 
     def test_empty_catalog_retries_after_agents_and_checks_new_inputs_without_redeploying(self):
         result, commands = self.run_setup(
-            "--interactive", answers=("",) * 7 + ("current", "", "yes", "yes"),
+            "--interactive", answers=DEFAULT_CHOICES + ("", "yes", "yes"),
             ENABLE_AZMON_CATALOG="true", ENABLE_AZMON_CONNECTION="true", AZMON_CONNECTION_NAME="connection",
             AZMON_CONNECTION_ID=CLIENT, AZMON_CATALOG_NAME="catalog", FAKE_CATALOG_INITIAL="3",
             LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
