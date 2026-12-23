@@ -177,6 +177,17 @@ class PermissionTests(unittest.TestCase):
         self.assertNotIn("roleAssignments/write", text)
         self.assertNotIn("create workspaces", text)
 
+    def test_early_and_late_blockers_appear_once_next_to_the_final_count(self):
+        code, text = self.run_check(ENABLE_OPS_AGENT="true", DEPLOY_GRAFANA="true")
+        self.assertEqual(code, 1)
+        progress, footer = text.split("Permission check: ")
+        self.assertNotIn("BLOCKED:", progress)
+        self.assertIn("2 blocker(s)", footer)
+        self.assertEqual(footer.count("BLOCKED:"), 2)
+        self.assertIn("BLOCKED: Operations Agent", footer)
+        self.assertIn("BLOCKED: Missing at", footer)
+        self.assertIn("Microsoft.Authorization/roleAssignments/write", footer)
+
     def test_platform_logs_need_workspace_write_only_when_creating_in_the_target_group(self):
         self.permissions[0]["notActions"].append("Microsoft.OperationalInsights/workspaces/write")
         options = dict(LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")

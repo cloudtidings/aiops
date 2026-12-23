@@ -223,7 +223,9 @@ elif kind == "az":
 elif kind in ("python", "python3.15", "python3"):
     if args and args[0].endswith("check-deployment-permissions.py"):
         if os.environ.get("FAIL_PERMISSIONS"):
-            sys.exit("BLOCKED: missing roleAssignments/write")
+            print("Permission check: 1 blocker(s), 5 unverified. No resources changed.")
+            print("BLOCKED: missing roleAssignments/write")
+            sys.exit(1)
         if os.environ.get("LOG_ANALYTICS_WORKSPACE"):
             print("LOG_ANALYTICS_WORKSPACE_EXISTS=" + os.environ.get("FAKE_LAW_EXISTS", "true"))
         if os.environ.get("ENABLE_AZMON_CONNECTION") == "true":
@@ -604,7 +606,9 @@ class SetupTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 result, commands = self.run_setup(mode, answers=("",) * 7 + ("current", "yes"), FAIL_PERMISSIONS="1")
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("BLOCKED: missing roleAssignments/write", result.stderr)
+                self.assertIn("Permission check: 1 blocker(s), 5 unverified. No resources changed.\n"
+                              "BLOCKED: missing roleAssignments/write", result.stderr)
+                self.assertEqual((result.stdout + result.stderr).count("BLOCKED:"), 1)
                 self.assert_read_only_preflight(commands)
 
     def test_interactive_baseline_needs_explicit_confirmation_before_running_tools(self):
