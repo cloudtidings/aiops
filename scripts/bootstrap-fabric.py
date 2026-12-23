@@ -156,6 +156,12 @@ def delay_seconds(headers):
         return 5
 
 
+def fabric_error_code(error):
+    """Return only a structured error code, never a server message or payload."""
+    code = error.get("errorCode") if isinstance(error, dict) else None
+    return code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", code) else "UnknownError"
+
+
 def network_error_details(error, host):
     """Return a safe diagnostic and whether a read could succeed on retry."""
     reason = error.reason if isinstance(error, urllib.error.URLError) else error
@@ -339,16 +345,12 @@ class FabricClient:
                     exc.close()
                     self.sleep(retry_delay)
                     continue
-                # Return structured codes, not server body text that could contain
-                # a token, payload, or other tenant-specific data.
                 try:
-                    error_code = json.loads(exc.read()).get("errorCode", "UnknownError")
-                except (ValueError, AttributeError):
+                    error_code = fabric_error_code(json.loads(exc.read()))
+                except ValueError:
                     error_code = "UnknownError"
                 finally:
                     exc.close()
-                if not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", str(error_code)):
-                    error_code = "UnknownError"
                 error = FabricForbidden if exc.code == 403 else FabricError
                 raise error(f"Fabric HTTP {exc.code} ({error_code}) for {operation}; check tenant permissions, capacity state and API prerequisites.") from exc
             except (OSError, http.client.HTTPException) as exc:
@@ -404,10 +406,7 @@ class FabricClient:
                     return payload
                 return {}
             if state in ("Failed", "Cancelled", "Canceled"):
-                error = operation.get("error") or {}
-                error_code = error.get("errorCode", "UnknownError")
-                if not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", str(error_code)):
-                    error_code = "UnknownError"
+                error_code = fabric_error_code(operation.get("error"))
                 raise FabricError(f"Fabric operation {state} ({error_code}). Inspect the Fabric portal and retry after resolving the cause.")
         raise FabricError("Fabric operation did not finish within 15 minutes. Inspect the workspace before retrying.")
 

@@ -32,6 +32,9 @@ EVENTHOUSE = "77777777-7777-4777-8777-777777777777"
 URI = "https://example.kusto.fabric.microsoft.com"
 TARGET = {"workspaceId": WORKSPACE, "eventhouseId": EVENTHOUSE, "databaseItemId": DATABASE,
           "databaseName": "Telemetry", "queryServiceUri": URI}
+SETUP_ARGS = ["catalog", "--aiops", "--all-tables", "--apply", "--auth-mode", "ServicePrincipal",
+              "--workspace-id", WORKSPACE, "--capacity-id", CAPACITY, "--tenant-id", WORKSPACE,
+              "--app-id", ITEM, "--connection-id", CONNECTION, "--source-workspace-id", SOURCE, "--name", "mirror"]
 
 
 def arguments(apply=False):
@@ -55,6 +58,7 @@ class Client:
         self.definitions = {}
         self.requests = []
         self.sleep = Mock()
+        self.catalog_status = {"status": "Running"}
         self.mirrored = []
 
     def clock(self):
@@ -74,7 +78,7 @@ class Client:
         elif path == f"/workspaces/{WORKSPACE}/mirroredCatalogs/{ITEM}":
             payload = self.item
         elif path == f"/workspaces/{WORKSPACE}/mirroredCatalogs/{ITEM}/mirroringStatus":
-            payload = {"status": "Running"}
+            payload = self.catalog_status
         elif path == f"/workspaces/{WORKSPACE}/mirroredCatalogs/{ITEM}/tablesMirroringStatus":
             payload = {"value": self.mirrored}
         elif "/catalogmirroring/scopes?" in path:
@@ -294,22 +298,75 @@ class CatalogTests(unittest.TestCase):
             catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=False)
         client.execute_schema_commands.assert_not_called()
 
+    def test_setup_waits_for_first_sync_then_reuses_the_created_catalog(self):
+        client = Client()
+        client.catalog_status = {"status": "Stopped", "lastSyncDateTime": None}
+        argv = SETUP_ARGS + ["--eventhouse-target", "target.json", "--setup-attempt"]
+        with patch.dict(os.environ, {}, clear=True), patch.object(catalog, "verify_identity"), \
+                patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
+                patch.object(Path, "read_text", return_value=json.dumps(TARGET)), \
+                patch.object(catalog, "verify_eventhouse_target"), \
+                patch.object(catalog.bootstrap, "has_database_admin", return_value=True), \
+                patch.object(catalog, "onelake_directories", side_effect=[["dbo"], ["ContainerAppSystemLogs"]]) as dirs, \
+                patch.object(catalog, "sync_eventhouse") as sync, \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            for attempt in ("initial", "final"):
+                with patch.object(sys, "argv", argv + [attempt]):
+                    self.assertEqual(catalog.main(), 4, err.getvalue())
+            client.sleep.assert_called_once_with(30)
+            self.assertEqual(sum(path.endswith("/mirroringStatus") for _, path in client.requests), 3)
+            self.assertFalse(any(path.endswith("/tablesMirroringStatus") for _, path in client.requests))
+            self.assertIn("first sync", err.getvalue())
+            self.assertNotIn("registered and verified", out.getvalue())
+            dirs.assert_not_called()
+            sync.assert_not_called()
+
+            client.catalog_status = {"status": "Running"}
+            client.mirrored = [dict(client.discovery[0], status="Running", schemaName="dbo")]
+            with patch.object(sys, "argv", argv + ["final"]):
+                self.assertEqual(catalog.main(), 0, err.getvalue())
+            self.assertEqual(len(client.creates), 1)
+            sync.assert_called_once_with(client, TARGET, {"ContainerAppSystemLogs": f"{ITEM}/Tables/dbo/ContainerAppSystemLogs"}, True)
+
+    def test_standalone_first_sync_wait_is_bounded_and_preview_never_sleeps(self):
+        for apply in (False, True):
+            client = Client()
+            client.catalog_status = {"status": "Stopped"}
+            with self.subTest(apply=apply), contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaisesRegex(catalog.bootstrap.FabricError, "first sync"):
+                catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=apply)
+            self.assertEqual(client.clock(), 900 if apply else 0)
+            self.assertTrue(all(path.endswith("/mirroringStatus") for _, path in client.requests))
+
+    def test_failed_or_previously_synced_catalog_is_not_treated_as_startup(self):
+        for status, detail in (
+            ({"status": "Stopped", "lastSyncDateTime": "2026-03-19T02:12:58Z"}, "Stopped"),
+            ({"status": "Failed", "error": {"errorCode": "InvalidInput", "message": "private detail"}}, "InvalidInput"),
+            ({"status": "Stopped", "error": {"errorCode": "AccessDenied"}}, "AccessDenied"),
+            ({"status": "Running", "error": {"errorCode": "private detail"}}, "UnknownError"),
+            ({}, "status"),
+        ):
+            client = Client()
+            client.catalog_status = status
+            with self.subTest(status=status), self.assertRaisesRegex(catalog.bootstrap.FabricError, detail) as error:
+                catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=True, setup_attempt="initial")
+            self.assertNotIn("private detail", str(error.exception))
+            client.sleep.assert_not_called()
+
     def test_setup_registers_ready_tables_and_rescans_the_entire_source_on_reuse(self):
         client = Client()
         names = ["AzureActivity", "Custom_CL", "KubeEvents"]
         client.discovery = [{"name": name} for name in names]
         client.mirrored = [dict(row, status="Running", schemaName="dbo") for row in client.discovery[:2]]
-        argv = ["catalog", "--aiops", "--all-tables", "--apply", "--auth-mode", "ServicePrincipal",
-                "--workspace-id", WORKSPACE, "--capacity-id", CAPACITY, "--tenant-id", WORKSPACE,
-                "--app-id", ITEM, "--connection-id", CONNECTION, "--source-workspace-id", SOURCE,
-                "--name", "mirror", "--eventhouse-target", "target.json", "--setup-attempt"]
+        client.mirrored[1]["status"] = "Stopped"
+        argv = SETUP_ARGS + ["--eventhouse-target", "target.json", "--setup-attempt"]
         with patch.dict(os.environ, {}, clear=True), patch.object(catalog, "verify_identity"), \
                 patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
                 patch.object(Path, "read_text", return_value=json.dumps(TARGET)), \
                 patch.object(catalog, "verify_eventhouse_target"), \
                 patch.object(catalog.bootstrap, "has_database_admin", return_value=True), \
                 patch.object(catalog, "onelake_directories",
-                             side_effect=[["dbo"], names[:1], ["dbo"], names + ["NewSource_CL"]]), \
+                             side_effect=[["dbo"], names[:2], ["dbo"], names + ["NewSource_CL"]]), \
                 patch.object(catalog, "sync_eventhouse") as sync, \
                 contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
             with patch.object(sys, "argv", argv + ["initial"]):
@@ -336,6 +393,7 @@ class CatalogTests(unittest.TestCase):
             paths, pending = catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=True, setup_attempt="final")
             self.assertEqual((paths, pending), ({}, ["AzureActivity"]))
             for row in (dict(running, status="Failed"), dict(running, error={"errorCode": "AccessDenied"}),
+                        dict(running, status="Stopped", lastUpdateDateTime="2026-03-19T02:12:58Z"),
                         dict(running, schemaName="../dbo"), dict(running, name="Unexpected")):
                 client.mirrored = [row]
                 with self.subTest(row=row), self.assertRaises(catalog.bootstrap.FabricError):
@@ -613,9 +671,7 @@ class CatalogTests(unittest.TestCase):
                 self.assertFalse(client.creates)
 
     def test_setup_defers_only_empty_discovery_and_checks_once_on_the_final_attempt(self):
-        argv = ["catalog", "--aiops", "--all-tables", "--apply", "--auth-mode", "ServicePrincipal",
-                "--workspace-id", WORKSPACE, "--capacity-id", CAPACITY, "--tenant-id", WORKSPACE,
-                "--app-id", ITEM, "--connection-id", CONNECTION, "--source-workspace-id", SOURCE, "--name", "mirror"]
+        argv = SETUP_ARGS
         client = Client(tables=False)
         with patch.object(catalog, "verify_identity"), patch.dict(os.environ, {}, clear=True), \
                 patch.object(catalog.bootstrap, "FabricClient", return_value=client), \

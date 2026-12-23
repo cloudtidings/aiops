@@ -32,7 +32,11 @@ READER = "acdd72a7-3385-48ef-bd42-f606fba81ae7"
 def existing_role():
     return {
         "id": ROLE_ID, "roleType": "CustomRole", "assignableScopes": [GROUP],
-        "permissions": [{"actions": list(identity.ACTIONS), "notActions": [], "dataActions": [], "notDataActions": []}],
+        "permissions": [{"actions": [
+            "Microsoft.Authorization/roleAssignments/write",
+            "Microsoft.OperationalInsights/workspaces/query/read",
+            "Microsoft.OperationalInsights/workspaces/read",
+        ], "notActions": [], "dataActions": [], "notDataActions": []}],
     }
 
 
@@ -84,8 +88,9 @@ class Azure:
             return {"id": PRINCIPAL}
         if args[:2] == ("role", "assignment"):
             role = args[args.index("--role") + 1]
-            definition = f"/subscriptions/{SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/{READER}" \
-                if role == READER else role
+            definition = role
+            if role == READER:
+                definition = f"/subscriptions/{SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/{role}"
             grant = {"principalId": PRINCIPAL, "scope": SOURCE, "roleDefinitionId": definition}
             if args[2] == "list":
                 return [grant] if role in self.assignments else []
@@ -131,6 +136,7 @@ class DeploymentIdentityTests(unittest.TestCase):
         self.assertEqual(az.assignments, {ROLE_ID, READER})
         for call in az.calls:
             if call[:2] == ("role", "assignment"):
+                self.assertEqual(call[call.index("--subscription") + 1], SUBSCRIPTION)
                 self.assertEqual(call[call.index("--scope") + 1], SOURCE)
                 self.assertEqual(call[call.index("--assignee-object-id") + 1], PRINCIPAL)
                 self.assertNotIn("--all", call)

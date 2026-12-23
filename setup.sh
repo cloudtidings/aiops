@@ -360,7 +360,7 @@ show_plan() {
   if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
     printf 'Source requirement: Fabric lists only Log Analytics tables with recent streaming data. The OTLP demo writes directly to Eventhouse.\n'
     printf 'Mirror all current and future tables. Register all materialized tables with query acceleration in %s / %s / %s.\n' "$WORKSPACE_NAME" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
-    printf 'Retry empty or incomplete discovery after 30 seconds. Rescan all tables at the end and print sync instructions for any still pending.\n'
+    printf 'Retry a pending first sync or incomplete discovery after 30 seconds. Rescan all tables at the end and print sync instructions for any still pending.\n'
   fi
   if [[ "$install_monitoring_kql" == true ]]; then
     printf 'Shared monitoring KQL combines OpenTelemetry with any registered AppRequests, AppTraces and ContainerLogV2 tables, even when catalog sync is disabled.\n'
@@ -1022,8 +1022,8 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
           "$LOG_ANALYTICS_RESOURCE_GROUP" "$LOG_ANALYTICS_WORKSPACE" "$AZMON_AUTH_MODE"
         printf 'The OTLP demo writes directly to Eventhouse, not to Log Analytics.\n'
       else
-        printf 'Some discovered Log Analytics tables are still materializing.\n'
-        printf 'Check the pending tables in the mirrored catalog. Allow up to 15 minutes for their OneLake paths to appear.\n'
+        printf 'The catalog or some Log Analytics tables are still materializing.\n'
+        printf 'Check the catalog and table statuses. Allow up to 15 minutes for OneLake paths to appear.\n'
       fi
       if [[ "$AZMON_AUTH_MODE" == ServicePrincipal ]]; then
         printf 'Set FABRIC_SP_PROFILE to the same signed-in service principal profile.\n'
