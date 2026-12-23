@@ -422,6 +422,7 @@ class PermissionTests(unittest.TestCase):
 
         env = dict(self.env, ENABLE_AKS="true", PROVISION_AKS=provision, **settings)
         with patch.dict(os.environ, env, clear=True), patch.object(azure.bootstrap, "azure_json", cli), \
+                patch("urllib.request.build_opener"), \
                 patch.object(azure.ArmReader, "_read", self.arm_get), patch("time.sleep"), redirect_stdout(io.StringIO()):
             check.demo_access.ensure_aks_access(azure.ArmReader(), azure.account())
         return creates
@@ -491,6 +492,7 @@ class PermissionTests(unittest.TestCase):
             return self.cli(*args, profile=profile)
 
         with patch.dict(os.environ, self.env, clear=True), patch.object(azure.bootstrap, "azure_json", cli), \
+                patch("urllib.request.build_opener"), \
                 patch.object(azure.ArmReader, "_read", self.arm_get), patch("time.sleep"), redirect_stdout(io.StringIO()):
             check.demo_access.ensure_access(azure.ArmReader())
 
