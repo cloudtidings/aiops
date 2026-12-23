@@ -78,7 +78,7 @@ This does not implement session replay or identified-user monitoring.
 The simulator opens a fresh browser context, browses and checks out, exercises a
 deliberately inert control for dead/rage-click signals, triggers an intentional
 client error, flushes the SDK, then waits 60 seconds before the next session.
-Both workloads run on the existing AKS node with restricted pod settings and
+Both workloads run in the AKS cluster with restricted pod settings and
 internal-only ClusterIP networking. Chromium runs without its sandbox solely
 against this fixed, trusted synthetic application; do not repurpose it to browse
 arbitrary untrusted websites.
@@ -106,6 +106,13 @@ On a small node, an Azure AKS command-runner pod can consume the CPU needed by
 the browser while `helm --wait` waits for it. Run Helm through that isolated
 kubeconfig, or allow the remote upgrade command to exit before separately
 checking rollout readiness; do not reduce system workloads to make room.
+
+If Helm reports `rum-simulator` exceeded its progress deadline, check
+`kubectl get events -n otel-demo --field-selector reason=FailedScheduling`.
+`Insufficient cpu` means the scheduler could not place the pod, so the browser
+has not started. The [Bicep demo pool](deployment.md#aks-provisioning) can
+scale to a second billable node if quota permits. On a reused cluster, arrange
+capacity separately before retrying; setup never resizes that pool.
 
 The browser sends directly to Application Insights; the web server only serves
 the demonstration and proxies synthetic gateway requests, not telemetry.

@@ -10,9 +10,15 @@ The [main Bash entry point](deployment.md#main-deployment-script) also supports
 `ENABLE_AKS=true`. It uses the
 [Bicep demo template](../infra/optional/aks-demo.bicep) and places the cluster in
 `rg-observability-demo-apps` by default, separate from the collector and
-monitoring foundation. It preserves the Terraform demo sizing, identity and
-networking settings without requiring Terraform. Choose one IaC owner for each
+monitoring foundation. Its system pool can scale from one to two billable nodes.
+The manual Terraform demo below uses one node. Choose one IaC owner for each
 cluster; do not apply both paths to the same resources.
+
+On both provisioned and reused clusters, [Bash setup](deployment.md#aks-provisioning)
+grants the Azure CLI login and deployment service principal AKS RBAC Cluster
+Admin and Cluster User on that cluster only. The caller needs
+`Microsoft.Authorization/roleAssignments/write` to add missing grants. With
+`PROVISION_AKS=false`, setup leaves capacity and collector federation unchanged.
 
 ```mermaid
 flowchart LR
@@ -57,7 +63,7 @@ prevents shipping and notification calls for that request.
   ([`requirements.txt`](../k8s/otel-demo/files/requirements.txt)), and the code
   is mounted from a ConfigMap.
 
-The cluster uses the Free control-plane tier and a single Azure Linux system node
+The Terraform cluster uses the Free control-plane tier and a single Azure Linux system node
 (`Standard_D2ds_v5`, ephemeral OS disk). It runs Azure CNI overlay with Cilium,
 Microsoft Entra authentication with Azure RBAC (local accounts disabled), OIDC
 issuer and workload identity, and automatic patch upgrades. Terraform grants the
@@ -229,7 +235,7 @@ Fabric ingestion and storage draw on the workspace capacity. Raw retention is
 | `az aks stop --resource-group "$RESOURCE_GROUP" --name "$AKS_CLUSTER"` | Deallocates the node and stops compute charges. Start again with `az aks start`. |
 | `deploy_aks = false`, then plan and apply | Deletes the cluster, its node resource group, role assignments, and the federated credential. The Container Apps collector is unaffected. |
 
-The running cluster costs roughly USD 0.14 per hour (about USD 105 per month)
+The single-node cluster costs roughly USD 0.14 per hour (about USD 105 per month)
 at westus3 pay-as-you-go list prices when this was written: the
 `Standard_D2ds_v5` node, the Standard load balancer, and its outbound public IP.
 The Free tier control plane and the ephemeral OS disk add no charge. Check the

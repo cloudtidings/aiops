@@ -306,6 +306,15 @@ or capacity mismatch stops setup; it never replaces or moves that workspace.
 Setup pins the verified workspace ID for app and monitoring checks, Eventhouse
 and database provisioning, RUM schema updates and Fabric agent deployment.
 
+Use the exact plain-text display name. Setup rejects blank names and terminal
+control characters, including arrow-key escape sequences. If a previous run
+showed `\u001b` in `fabricWorkspace`, verify the existing workspace by ID
+before retrying. Correct its display name if necessary, then set `WORKSPACE_ID`
+and the matching `WORKSPACE_NAME` to avoid creating another workspace.
+Run `bash setup.sh --check-permissions` again. A Fabric `InternalError` alone
+does not identify the cause; check the identity status and workspace Admin
+access before retrying provisioning.
+
 Both workspace grants are required, even with Azure Monitor disabled:
 
 | Input | Fabric workspace access |
@@ -343,8 +352,8 @@ them. On apply, [demo access setup](../scripts/setup-demo-access.py) checks
 the deployment service principal's direct and inherited Azure **Contributor**
 or **Owner** access. If neither is present, it grants and verifies **Contributor**
 on `DEMO_RESOURCE_GROUP` only. It stops on unverified or conditional access
-rather than overriding a restriction. It does not grant subscription access,
-role assignment rights or AKS administrator access.
+rather than overriding a restriction. This group grant does not confer role
+assignment rights or [Kubernetes access](#aks-provisioning).
 
 The monitoring resource group contains Grafana, the collector managed identity,
 Container Apps environment and collector.
@@ -539,8 +548,8 @@ access is verified:
 | `DEPLOY_FABRIC_DASHBOARDS` | Defaults to `true`; publishes the baseline native dashboards. |
 | `RUN_DEMO` | Starts one manual job in the demo group. It does not wait for telemetry acceptance. |
 | `UPDATE_SCHEMA` | Defaults to `true`; applies the reviewed baseline schema to an existing database. Set `false` to reuse the existing schema unchanged. |
-| `ENABLE_AKS` | Provisions the demo cluster through the [Bicep template](../infra/optional/aks-demo.bicep), then installs the chart. Requires Helm, kubectl, kubelogin, and `AKS_ADMIN_PRINCIPAL_ID`; Terraform is not required. |
-| `PROVISION_AKS` | Defaults to `true` when AKS is enabled. Set `false` to reuse `AKS_CLUSTER` in the demo group with an existing `AKS_HELM_VALUES` file and an already configured collector federated credential. |
+| `ENABLE_AKS` | Grants [cluster access](#aks-provisioning) to the setup login and deployment app, then installs the chart. Requires Helm, kubectl and kubelogin. |
+| `PROVISION_AKS` | Defaults to `true`: provisions the [Bicep cluster](../infra/optional/aks-demo.bicep) with `AKS_ADMIN_PRINCIPAL_ID`. Set `false` to reuse `AKS_CLUSTER` in the demo group. Specify its name for preflight too. Reuse requires Azure RBAC for Kubernetes in the selected tenant, a reviewed `AKS_HELM_VALUES` file and existing collector federation. |
 | `ENABLE_AKS_CONTAINER_INSIGHTS` | Defaults to `true` only when setup provisions AKS. Set `false` to skip [billable container log collection](#aks-provisioning). Setup leaves monitoring on reused clusters unchanged. |
 | `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
 | `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. The [receiver identity](#event-hubs-receiver) is discovered automatically. This does **not** implement Eventstream/Kafka ingestion or projections. |
@@ -613,11 +622,13 @@ For AKS provisioning, `AKS_ENVIRONMENT` defaults to `demo`, `AKS_PROJECT` to
 `AKS_AUTHORIZED_IP_RANGES` accepts a JSON array of approved CIDRs.
 Bicep runs an Azure what-if and refuses unsuccessful results or proposed resource
 deletions before deployment. The `AKS_DEPLOYMENT` name defaults to
-`observability-aks`. The template keeps the former Terraform demo settings:
-Free control plane, one `Standard_D2ds_v5` Azure Linux node with an ephemeral
-64 GiB OS disk, Cilium over Azure CNI overlay, Entra RBAC with local accounts
-disabled, OIDC/workload identity, and patch/node-image upgrades. This small demo
-profile is not a production recommendation.
+`observability-aks`. The Bicep system pool starts with one `Standard_D2ds_v5`
+Azure Linux node and autoscales between **one and two** nodes to accommodate
+pending pods such as the RUM simulator. Allow quota and compute costs for the
+second node. `PROVISION_AKS=false` does not resize or enable autoscaling on a
+reused cluster. The demo uses a Free control plane, ephemeral 64 GiB OS disks,
+Cilium over Azure CNI overlay, Entra RBAC with local accounts disabled,
+OIDC/workload identity and patch/node-image upgrades.
 
 The cluster and its administrator grants are deployed in the demo resource group.
 An explicitly scoped
@@ -630,7 +641,22 @@ transfer; use `PROVISION_AKS=false` to reuse one. The
 [Terraform wrapper](../infra/optional/aks-demo/main.tf) remains available for
 separate manual deployments, but is not called by the setup script.
 
-For new and reused clusters, setup downloads fresh credentials into a temporary
+For **both new and reused clusters**, setup resolves the Azure CLI login and
+`AZURE_DEPLOYMENT_APP_ID` to Entra object IDs. It grants and verifies **Azure
+Kubernetes Service RBAC Cluster Admin** and **Azure Kubernetes Service Cluster
+User Role** on the selected cluster only. Admin allows setup to create the
+restricted namespace and manage the Helm release. This is cluster-wide access:
+review both identities before applying. Matching identities share one set of
+grants. Bicep still manages the configured administrator when provisioning.
+
+Preflight checks `Microsoft.Authorization/roleAssignments/write` on an existing
+cluster when grants are needed or Bicep manages the administrator. For a new
+cluster, the caller must inherit this permission from the demo group or its
+parent. Setup cannot grant itself that authority. On reuse, existing direct
+grants need no new assignment. Setup waits for Kubernetes to allow namespace
+creation before applying the namespace and installing the chart.
+
+Setup downloads fresh credentials into a temporary
 directory under `OUTPUT_DIR` (default `output/`). It uses that kubeconfig for
 `kubelogin`, `kubectl` and Helm, including the optional RUM upgrade, then removes
 it on success or failure. If a previous run stopped at an overwrite prompt,
