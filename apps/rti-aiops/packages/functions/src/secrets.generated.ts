@@ -22,21 +22,21 @@
 
 declare module '@microsoft/fabric-user-data-functions' {
   interface RayfinSecretRegistry {
-    SRE_TENANT_ID: string;
+    AIOPS_DATA_AGENT_NAME: string;
+    AIOPS_KQL_DATABASE: string;
+    AIOPS_KQL_QUERY_URI: string;
+    AIOPS_OPS_AGENT_NAME: string;
     SRE_CALLER_CLIENT_ID: string;
     SRE_CALLER_CLIENT_SECRET: string;
-    SRE_TRIGGER_URL: string;
-    SRE_TRIGGER_REVIEW_VERIFIED: string;
-    SRE_OPERATORS: string;
     SRE_LEDGER_CLIENT_ID: string;
     SRE_LEDGER_CLIENT_SECRET: string;
-    AIOPS_KQL_QUERY_URI: string;
-    AIOPS_KQL_DATABASE: string;
-    SRE_TRIGGER_TOKEN_SCOPE: string;
-    SRE_THREAD_LINK_TEMPLATE: string;
     SRE_MAX_INVESTIGATIONS_PER_HOUR: string;
-    AIOPS_DATA_AGENT_NAME: string;
-    AIOPS_OPS_AGENT_NAME: string;
+    SRE_OPERATORS: string;
+    SRE_TENANT_ID: string;
+    SRE_THREAD_LINK_TEMPLATE: string;
+    SRE_TRIGGER_REVIEW_VERIFIED: string;
+    SRE_TRIGGER_TOKEN_SCOPE: string;
+    SRE_TRIGGER_URL: string;
   }
 }
 

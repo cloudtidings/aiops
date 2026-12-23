@@ -9,12 +9,11 @@ services:
       externalEntraExchange: true
     password:
       enabled: false
-    # Local development only. The hosted origin is added by `rayfin up` for this item; never copy another
-    # app's hosted URL here (see docs/mock-apps.md, Deploy to Fabric with Rayfin).
     allowedRedirectUris:
       - http://localhost:5184
       - http://localhost:5173
       - http://127.0.0.1:5173
+      - https://frank-aspen-0b056e9b06-australiaeast.webapp.fabricapps.net
   data:
     enabled: false
   staticHosting:
@@ -34,8 +33,6 @@ services:
     buildCommand: npm run build
     auth:
       type: application
-# Names only. Set values with `rayfin secret set <NAME>` after the first `rayfin up`;
-# see docs/sre-agent.md. Never commit values.
 secrets:
   - name: SRE_TENANT_ID
     description: Entra tenant that issues the SRE Agent caller and ledger tokens.

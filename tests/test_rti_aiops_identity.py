@@ -30,18 +30,24 @@ class RtiAiopsDeployIdentityTests(unittest.TestCase):
         for origin in oncall_hosted:
             self.assertNotIn(origin, text)
 
-    def test_every_documented_aiops_up_command_names_the_item(self):
-        commands = []
+    def test_documented_up_commands_target_the_item_for_the_app_directory(self):
+        commands = {'rti-oncall': [], 'rti-aiops': []}
         for doc in DOCS:
+            app = None
             for line in doc.read_text(encoding='utf-8').splitlines():
-                if re.search(r'rayfin-cli(@[\d.]+)? up(?! (functions|staticapp) )', line) and 'workspace-id' in line:
-                    commands.append((doc.name, line.strip()))
-        self.assertTrue(commands)
-        mock_apps = [line for name, line in commands if name == 'mock-apps.md']
-        aiops = [line for line in mock_apps if '@2.1.0' in line]
-        self.assertGreaterEqual(len(aiops), 2)
-        for line in aiops:
-            self.assertIn('--item-name rti-aiops-app', line)
+                if line.lstrip().startswith('```'):
+                    app = None
+                directory = re.match(r'\s*cd (?:apps[/\\])?(rti-[\w-]+)(?:\s|$)', line)
+                if directory:
+                    app = directory.group(1)
+                if re.search(r'rayfin-cli(?:@[\d.]+)? up\b', line) and '--workspace-id' in line:
+                    self.assertIn(app, commands, f'{doc.name}: {line}')
+                    commands[app].append(line)
+        for app, config in (('rti-oncall', ONCALL_YML), ('rti-aiops', AIOPS_YML)):
+            item = top_level(config, 'id')
+            self.assertGreaterEqual(len(commands[app]), 2, app)
+            for line in commands[app]:
+                self.assertRegex(line, rf'--item-name {item}(?:\s|$)')
 
     def test_aiops_packages_do_not_share_the_on_call_package_name(self):
         import json

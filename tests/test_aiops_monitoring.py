@@ -222,6 +222,54 @@ class MonitoringTests(unittest.TestCase):
         with self.assertRaisesRegex(m.Error, 'unmanaged'):
             m.reconcile(client, TARGET, 'test', stopped)
 
+    def test_fabric_kql_source_default_verifies_and_retry_does_not_rewrite(self):
+        client = FakeFabric()
+        stopped = m.render(TARGET, DEST)
+        persisted = copy.deepcopy(stopped)
+        for entity in persisted:
+            if entity['type'] == 'kqlSource-v1':
+                entity['payload']['runSettings']['isStopped'] = False
+        with patch.object(m, 'read_entities', return_value=persisted):
+            m.reconcile(client, TARGET, 'test', stopped)
+            m.reconcile(client, TARGET, 'test', stopped)
+        self.assertEqual(client.writes, 1)
+
+    def test_persisted_source_or_rule_changes_still_block_setup_and_report_rule_state(self):
+        stopped = m.render(TARGET, DEST)
+        for change in ({'isStopped': True}, {'isStopped': 0}, {'executionIntervalInSeconds': 600}):
+            persisted = copy.deepcopy(stopped)
+            source = next(e['payload'] for e in persisted if e['type'] == 'kqlSource-v1')
+            source['runSettings'].update(change)
+            with self.subTest(change=change), patch.object(m, 'read_entities', return_value=persisted), \
+                    self.assertRaisesRegex(m.Error, 'returned rules are stopped'):
+                m.reconcile(FakeFabric(), TARGET, 'test', stopped)
+
+        persisted = copy.deepcopy(stopped)
+        m.rules(persisted)[0]['settings']['shouldRun'] = True
+        client = FakeFabric()
+        with patch.object(m, 'read_entities', return_value=persisted):
+            with self.assertRaisesRegex(m.Error, 'Persisted definition differs.*stop unexpected running rules'):
+                m.reconcile(client, TARGET, 'test', stopped)
+            with self.assertRaisesRegex(m.Error, 'Disable running rules'):
+                m.reconcile(client, TARGET, 'test', stopped)
+        self.assertEqual(client.writes, 1)
+
+    def test_unverified_rule_state_blocks_readback_and_retry_without_rewriting(self):
+        stopped = m.render(TARGET, DEST)
+        original = m.rules(stopped)[0]['settings']
+        for fields in ({}, {'settings': None}, {'settings': []}, {'settings': {}},
+                       {'settings': dict(original, shouldRun=0)}, {'settings': dict(original, shouldRun='false')}):
+            persisted = copy.deepcopy(stopped)
+            rule = m.rules(persisted)[0]
+            del rule['settings']
+            rule.update(fields)
+            client = FakeFabric()
+            with self.subTest(fields=fields), patch.object(m, 'read_entities', return_value=persisted):
+                for _ in range(2):
+                    with self.assertRaisesRegex(m.Error, 'Rule state unverified'):
+                        m.reconcile(client, TARGET, 'test', stopped)
+                self.assertEqual(client.writes, 1)
+
     def test_canary_is_one_shot_and_requires_two_independent_receipts(self):
         with patch.object(m, 'contacts', return_value=DEST), self.assertRaisesRegex(m.Error, 'isolated'):
             m.isolated_contacts()

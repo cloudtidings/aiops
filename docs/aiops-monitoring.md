@@ -429,6 +429,14 @@ definitions, which necessarily contain the recipients.
    with the [Fabric KQL database binding](https://github.com/microsoft/skills-for-fabric/blob/main/plugins/fabric-skills/skills/activator-authoring-cli/references/kql-source.md).
    It never imports demo paging placeholders. Existing unmanaged items or
    wrong database bindings are rejected. Keep these two items script-owned.
+
+   Fabric can return `runSettings.isStopped: false` on a KQL source even when
+   the field was omitted. Setup treats these as equivalent. It checks each
+   rule's `settings.shouldRun` separately. A missing or non-boolean value blocks
+   setup with `Rule state unverified`. If verification fails,
+   inspect the saved rules and [stop any unexpected running rules](#7-cost-and-rollback).
+   Retry with the same target and approved contacts to reuse a matching stopped
+   item without rewriting it.
 2. **Sends test notifications only with explicit approval:**
    `python scripts\deploy-aiops-monitoring.py @target --apply --test-delivery`.
    A separate canary item prints a synthetic event due in ten minutes,

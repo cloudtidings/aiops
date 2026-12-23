@@ -92,6 +92,14 @@ assets retain their existing access controls. The separate
 Use the [pinned CLI and encrypted token storage](deployment.md#rayfin-token-storage)
 in the same user session as setup.
 
+Both apps pin `@microsoft/fabric-user-data-functions` to 2.1.0 to match Rayfin
+CLI 2.1.0. The CLI writes runtime metadata schema 3.0, which the 1.36.2 worker
+cannot read. Keep each app's `packages/functions/host.json` in source control:
+its `2.0` version refers to the Azure Functions host configuration, not the
+runtime metadata. Setup restores both Functions packages from their lockfiles.
+For manual deployments, [restore the selected app's Functions package](#run-rti-on-call-locally)
+before running `up`.
+
 The deployed visualization pages can query Eventhouse directly as the signed-in
 viewer and refresh automatically. This uses a single-tenant Microsoft Entra SPA
 registration with delegated Azure Data Explorer `user_impersonation`, authorization
@@ -147,8 +155,8 @@ npm run build                               # typecheck and build RTI On-Call
 export RAYFIN_TELEMETRY_OPTOUT=1            # optional
 cd rti-oncall                               # RTI On-Call only; RTI AIOps deploys from apps/rti-aiops, see below
 npx @microsoft/rayfin-cli@2.1.0 login --tenant <tenant-id>      # interactive sign-in
-npx @microsoft/rayfin-cli@2.1.0 up -n --workspace-id <workspace-id>   # dry run
-npx @microsoft/rayfin-cli@2.1.0 up --workspace-id <workspace-id>
+npx @microsoft/rayfin-cli@2.1.0 up -n --workspace-id <workspace-id> --item-name rti-oncall   # dry run
+npx @microsoft/rayfin-cli@2.1.0 up --workspace-id <workspace-id> --item-name rti-oncall
 ```
 
 Use the signed-in user identity; do not create a service principal
@@ -293,11 +301,6 @@ a hosting URL between the apps' configurations.
    root, then `npx @microsoft/rayfin-cli@2.1.0 up functions deploy` from
    `apps/rti-aiops`. The standalone Functions entry point is compiled under
    `dist/rti-aiops/`, not RTI On-Call's `dist/rti-oncall/` directory.
-   The standalone backend uses Functions SDK 2.1.0 with CLI 2.1.0. CLI 2.x writes
-   runtime metadata that the older 1.36.2 worker cannot read; upgrade and restore
-   the standalone Functions package before deploying it with CLI 2.x. Keep its
-   checked-in `host.json`: CLI 2.x requires this Azure Functions host
-   configuration before it will publish the backend.
 4. Open the protected app and select **Connect live data**. This explicitly
    authorizes the Eventhouse account used for the roster and telemetry.
    `current_principal_details()` supplies the tenant/object ID, display name,

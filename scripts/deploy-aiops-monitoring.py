@@ -264,6 +264,10 @@ def canonical(entities):
     result = sorted(copy.deepcopy(entities), key=lambda e: e['uniqueIdentifier'])
     for entity in result:
         payload = entity['payload']
+        # Fabric adds this default to KQL sources, independently of each rule's shouldRun.
+        settings = payload.get('runSettings')
+        if entity['type'] == 'kqlSource-v1' and isinstance(settings, dict) and settings.get('isStopped') is False:
+            del settings['isStopped']
         for parameter in payload.get('queryParameters', []):
             if parameter['type'] in ('DURATION_START', 'DURATION_END'):
                 parameter.pop('value', None)
@@ -275,6 +279,15 @@ def canonical(entities):
 
 def rules(entities):
     return [e['payload']['definition'] for e in entities if e['payload'].get('definition', {}).get('type') == 'Rule']
+
+
+def rule_states(entities):
+    settings = (rule.get('settings') for rule in rules(entities))
+    states = [s.get('shouldRun') if isinstance(s, dict) else None for s in settings]
+    # JSON numbers 0 and 1 compare equal to Python booleans but are not verified rule states.
+    if not states or not all(isinstance(state, bool) for state in states):
+        raise Error('Rule state unverified. Inspect and stop unexpected running rules immediately.')
+    return states
 
 
 def verify_receipts(entities, target, destinations):
@@ -308,7 +321,8 @@ def reconcile(client, target, app, desired=None, *, canary=False, stop=False, ve
     item = bootstrap.unique_named(client.list_all(base), name, case_sensitive=False)
     if item and (item['type'] != 'Reflex' or item.get('description') != owner):
         raise Error('Same-name unmanaged item. Refusing to overwrite it.')
-    enabling = not canary and desired and any(r['settings']['shouldRun'] for r in rules(desired))
+    requested_running = desired is not None and any(rule_states(desired))
+    enabling = not canary and requested_running
     if not item and enabling:
         raise Error('Stage and review stopped rules before enabling.')
     if not item and (stop or verify):
@@ -317,19 +331,19 @@ def reconcile(client, target, app, desired=None, *, canary=False, stop=False, ve
         path = base + '/' + item['id']
         current = read_entities(client, path)
         sources = [e['payload']['eventhouseItem'] for e in current if e['type'] == 'kqlSource-v1']
-        if not sources or not rules(current) or any(s['itemId'] != target['databaseItemId']
-                                                   or s['workspaceId'] != target['workspaceId'] for s in sources):
+        if not sources or any(s['itemId'] != target['databaseItemId']
+                              or s['workspaceId'] != target['workspaceId'] for s in sources):
             raise Error('Unexpected managed definition or target. Inspect the item.')
+        current_running = any(rule_states(current))
         if verify:
             verify_receipts(current, target, isolated_contacts())
         if stop or verify:
             desired = copy.deepcopy(current)
             for rule in rules(desired):
                 rule['settings']['shouldRun'] = False
-        elif canary and any(r['settings']['shouldRun'] for r in rules(current)):
+        elif canary and current_running:
             raise Error('Canary already armed. Verify or stop it before rearming.')
-        elif not any(r['settings']['shouldRun'] for r in rules(desired)) and any(
-                r['settings']['shouldRun'] for r in rules(current)):
+        elif not requested_running and current_running:
             raise Error('Disable running rules explicitly before staging changes.')
         if canonical(current) == canonical(desired):
             print(f'{suffix}: unchanged.')
@@ -346,9 +360,14 @@ def reconcile(client, target, app, desired=None, *, canary=False, stop=False, ve
     else:
         item = client.mutate('POST', base, dict(definition, type='Reflex', displayName=name, description=owner), result=True)
         path = base + '/' + item['id']
-    if canonical(read_entities(client, path)) != canonical(desired):
-        raise Error('Persisted definition differs. Inspect and stop unexpected running rules immediately.')
-    print(f'{suffix}: verified persisted definition; running={any(r["settings"]["shouldRun"] for r in rules(desired))}.')
+    persisted = read_entities(client, path)
+    states = rule_states(persisted)
+    if canonical(persisted) != canonical(desired):
+        if any(states):
+            raise Error('Persisted definition differs. Inspect and stop unexpected running rules immediately.')
+        raise Error(f'Persisted definition differs. All {len(states)} returned rules are stopped. '
+                    f'Review the {suffix} sources, conditions and actions before retrying.')
+    print(f'{suffix}: verified persisted definition; running={any(states)}.')
 
 
 def main(argv=None):

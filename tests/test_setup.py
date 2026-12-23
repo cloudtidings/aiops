@@ -925,6 +925,24 @@ class SetupTests(unittest.TestCase):
         self.assertEqual([cmd for cmd in commands if cmd[0] in ("npm", "npx")],
                          [["npm", "--version"], RAYFIN_PROBE])
 
+    def test_rayfin_restores_matching_functions_workers_before_publishing(self):
+        result, commands = self.run_setup(ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ALREADY_REGISTERED="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        publish = next(i for i, cmd in enumerate(commands) if cmd[0] == "npx" and "up" in cmd)
+        cli = next(arg for arg in commands[publish] if arg.startswith("@microsoft/rayfin-cli@"))
+        version = cli.rsplit("@", 1)[1]
+        worker = "@microsoft/fabric-user-data-functions"
+        for app in ("rti-oncall", "rti-aiops"):
+            with self.subTest(app=app):
+                prefix = f"{app}/packages/functions"
+                self.assertIn(["npm", "ci", "--ignore-scripts", "--prefix", prefix], commands[:publish])
+                folder = ROOT / "apps" / prefix
+                manifest = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+                lock = json.loads((folder / "package-lock.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["dependencies"][worker], version)
+                self.assertEqual(lock["packages"][f"node_modules/{worker}"]["version"], version)
+                self.assertTrue((folder / "host.json").is_file())
+
     def test_failed_rayfin_publication_reports_once_and_stops_before_configuration(self):
         result, commands = self.run_setup(
             ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ALREADY_REGISTERED="true", FAIL_RAYFIN_UP="true",
