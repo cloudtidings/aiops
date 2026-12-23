@@ -15,6 +15,7 @@ demo_access = load_script("setup-demo-access")
 ASSIGN = demo_access.ASSIGN
 DEPLOY = {"Microsoft.Resources/deployments/read", "Microsoft.Resources/deployments/write"}
 WORKSPACE_READ = "Microsoft.OperationalInsights/workspaces/read"
+TABLES_READ = "Microsoft.OperationalInsights/workspaces/tables/read"
 
 
 def enabled(name):
@@ -363,11 +364,13 @@ def check_monitor(checks, arm, deployment_id, workspace_principal, mode):
         role = identity.find_role(arm.cli, group, identity.role_definition(group)) if scope != arm.root else None
         if not role:
             checks.actions(arm, group if scope != arm.root else arm.root, {"Microsoft.Authorization/roleDefinitions/write"})
-        if not source_id or not principal or not role or not bootstrap.has_assignment(arm.cli, principal, source, role):
+        missing = identity.missing_source_roles(arm.cli, principal, source if source_id else None, role)
+        if missing:
             checks.actions(arm, scope, {ASSIGN})
-            checks.unknown(f"Log Analytics {mode} access will change during Azure Monitor identity setup.")
+            checks.unknown(f"Azure Monitor identity setup will grant missing Log Analytics roles for {mode}: "
+                           f"{', '.join(missing)}.")
         else:
-            print(f"PASS: Verified {mode} role on the selected Log Analytics workspace.")
+            print(f"PASS: Verified {mode} roles (connection-creation and Reader) on the selected Log Analytics workspace.")
     if not connection and not catalog:
         return
     if not connection and (not env.get("AZMON_CONNECTION_ID") or not env.get("LOG_ANALYTICS_WORKSPACE_ID")):
@@ -383,7 +386,10 @@ def check_monitor(checks, arm, deployment_id, workspace_principal, mode):
                 print(f"PASS: Existing Azure Monitor {mode} connection verified; {len(changes)} Owner grant change(s) planned.")
                 print(f"AZMON_CONNECTION_LOOKUP={item['id']}")
             else:
-                print(f"PASS: Existing Azure Monitor {mode} connection and required access match.")
+                print(f"PASS: Existing Azure Monitor {mode} connection and Fabric access match.")
+            if not setup and catalog:
+                checks.unknown("Identity setup is disabled. Verify the existing connection identity has Reader "
+                               "on the Log Analytics workspace for table discovery.")
             return
         azmon.connection_details(client, source_id, mode)
         print(f"PASS: Fabric advertises {mode} for Azure Monitor.")
@@ -394,10 +400,12 @@ def check_monitor(checks, arm, deployment_id, workspace_principal, mode):
     if not setup:
         if mode == azmon.WORKSPACE:
             role = identity.find_role(arm.cli, group, identity.role_definition(group)) if source_id else None
-            if not role or not bootstrap.has_assignment(arm.cli, principal, source, role):
-                raise Error("Missing verified workspace identity source role. Enable ENABLE_AZMON_IDENTITY to grant it.")
+            missing = identity.missing_source_roles(arm.cli, principal, source if source_id else None, role)
+            if missing:
+                raise Error(f"Missing verified workspace identity source roles: {', '.join(missing)}. "
+                            "Set ENABLE_AZMON_IDENTITY=true to grant them.")
         else:
-            checks.actions(source_access, scope, identity.ACTIONS)
+            checks.actions(source_access, scope, identity.ACTIONS | {TABLES_READ})
     if reader:
         checks.unknown("Key Vault reader access and network reachability. No secret value is retrieved by this check.")
     if connection:

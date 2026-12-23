@@ -15,6 +15,7 @@ from azure_deployment import bootstrap
 
 azure = bootstrap.azure_json
 
+READER = "acdd72a7-3385-48ef-bd42-f606fba81ae7"
 ACTIONS = {
     "Microsoft.Authorization/roleAssignments/write",
     "Microsoft.OperationalInsights/workspaces/query/read",
@@ -62,6 +63,15 @@ def find_role(lookup, group_scope, definition):
     if not isinstance(roles, list) or len(roles) > 1:
         raise bootstrap.FabricError("Cannot uniquely determine the existing custom role; review it manually.")
     return verify_role(roles[0], definition) if roles else None
+
+
+def missing_source_roles(lookup, principal_id, source_id, creator_id):
+    # Keep discovery access separate so upgrading one workspace never widens the shared custom role.
+    roles = {"connection-creation": creator_id, "Reader": READER}
+    if not principal_id or not source_id:
+        return roles
+    return {name: role_id for name, role_id in roles.items()
+            if not role_id or not bootstrap.has_assignment(lookup, principal_id, source_id, role_id)}
 
 
 def deployment_principal(args, client, fabric_path):
@@ -161,12 +171,13 @@ def configure(args, client):
     _, _, workspace = client.request("GET", fabric_path)
     bootstrap.validate_workspace_name(workspace.get("displayName"))
     definition = role_definition(group_scope)
-    role_id = find_role(azure, group_scope, definition)
+    creator_id = find_role(azure, group_scope, definition)
     print(json.dumps({
         "fabricWorkspace": workspace["displayName"],
         "authentication": args.auth_mode,
         "azureRoleActions": sorted(ACTIONS),
         "roleDefinitionAssignableScope": group_scope,
+        "tableDiscoveryRole": "Reader",
         "roleAssignmentScope": source_id,
         "apply": args.apply,
     }, indent=2), flush=True)
@@ -177,28 +188,33 @@ def configure(args, client):
     if not args.apply:
         return
 
-    if not role_id:
-        role_id = verify_role(create_role(definition), definition)
-    if not bootstrap.has_assignment(azure, principal_id, source_id, role_id):
-        granted = azure(
+    def assignment_cli(*options):
+        return azure(*options, "--subscription", subscription)
+
+    if not creator_id:
+        creator_id = verify_role(create_role(definition), definition)
+    missing = missing_source_roles(assignment_cli, principal_id, source_id, creator_id)
+    if not missing:
+        print("Existing Log Analytics connection-creation and Reader roles retained.", flush=True)
+    for name, role_id in missing.items():
+        granted = assignment_cli(
             "role", "assignment", "create", "--assignee-object-id", principal_id,
             "--assignee-principal-type", "ServicePrincipal", "--role", role_id, "--scope", source_id,
         )
-        if (granted.get("principalId", "").lower() != principal_id.lower()
-                or granted.get("scope", "").lower() != source_id.lower()
-                or not granted.get("roleDefinitionId", "").lower().endswith(
+        if (not isinstance(granted, dict) or granted.get("condition")
+                or str(granted.get("principalId")).lower() != principal_id.lower()
+                or str(granted.get("scope")).lower() != source_id.lower()
+                or not str(granted.get("roleDefinitionId")).lower().endswith(
                     "/" + role_id.rsplit("/", 1)[-1].lower())):
-            raise bootstrap.FabricError("Azure did not confirm the requested role; inspect the workspace before retrying.")
+            raise bootstrap.FabricError(f"Azure did not confirm the {name} role; inspect the workspace before retrying.")
         for attempt in range(4):
-            if bootstrap.has_assignment(azure, principal_id, source_id, role_id):
+            if bootstrap.has_assignment(assignment_cli, principal_id, source_id, role_id):
                 break
             if attempt < 3:
                 client.sleep(5)
         else:
-            raise bootstrap.FabricError("Log Analytics role not confirmed. Check RBAC propagation before retrying.")
-        print("Log Analytics connection-creation role granted and verified.", flush=True)
-    else:
-        print("Existing Log Analytics role retained.", flush=True)
+            raise bootstrap.FabricError(f"Log Analytics {name} role not confirmed. Check RBAC propagation before retrying.")
+        print(f"Log Analytics {name} role granted and verified.", flush=True)
     if not workspace_auth:
         print("No credentials were created; provision authentication separately.", flush=True)
 
