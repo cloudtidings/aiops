@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseHash, paths, sectionOf } from '../src/lib/router.ts';
 
-test('comparison routes are no longer available', () => {
-  for (const hash of ['#/compare', '#/compare/123']) {
+test('removed comparison and assistant routes are not available', () => {
+  for (const hash of ['#/compare', '#/compare/123', '#/assistant']) {
     const { route } = parseHash(hash);
     assert.deepEqual(route, { name: 'notFound', path: hash.slice(1) });
     assert.equal(sectionOf(route), null);
@@ -13,12 +13,6 @@ test('comparison routes are no longer available', () => {
 test('on-call pages and rule editing remain available', () => {
   assert.deepEqual(parseHash('#/pages/123').route, { name: 'page', id: 123 });
   assert.deepEqual(parseHash('#/rules/456/edit').route, { name: 'ruleEdit', id: 456 });
-});
-
-test('AI chat has its own navigation route', () => {
-  const { route } = parseHash(`#${paths.assistant()}`);
-  assert.deepEqual(route, { name: 'assistant' });
-  assert.equal(sectionOf(route), 'assistant');
 });
 
 test('SRE Agent has its own navigation route and deep links to one investigation', () => {

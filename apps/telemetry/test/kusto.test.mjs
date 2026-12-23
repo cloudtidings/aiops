@@ -3,6 +3,7 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { MIRROR_TABLES_KQL } from '../client/kusto-browser.ts';
 
 for (const platform of ['win32', 'linux']) {
   test(`Kusto queries obtain an Azure CLI token on ${platform}`, async (t) => {
@@ -42,7 +43,11 @@ for (const platform of ['win32', 'linux']) {
       assert.deepEqual(args, ['account', 'get-access-token', '--resource', 'https://kusto.kusto.windows.net', '--output', 'json']);
     }
     assert.equal(request.mock.calls[0].arguments[1].headers.Authorization, 'Bearer test-token');
-    await query('print connectivity=1', target);
+    request.mock.mockImplementationOnce(async () => new Response(null, { status: 403 }));
+    await assert.rejects(query(MIRROR_TABLES_KQL, target), { status: 403 });
+    const [url, options] = request.mock.calls[1].arguments;
+    assert.equal(url, `${target.uri}/v1/rest/mgmt`);
+    assert.equal(JSON.parse(options.body).properties.Options.request_readonly, true);
     assert.equal(cli.mock.callCount(), 1);
   });
 }

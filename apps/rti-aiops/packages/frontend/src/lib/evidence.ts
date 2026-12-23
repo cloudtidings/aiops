@@ -1,10 +1,10 @@
 import type { Page } from '@oncall';
-import type { LogEntry, RequestInput, RequestSource, TelemetryBundle } from '@telemetry';
+import type { LogEntry, MirrorSample, RequestInput, RequestSource, TelemetryBundle } from '@telemetry';
 
 type LogSource = NonNullable<LogEntry['source']>;
 type SourceLog = Pick<LogEntry, 'service' | 'severity' | 'body' | 'traceId'> & { t: string; source: LogSource };
 type SourceMetric = { t: string; service: string; source: 'OTELMetrics'; name: string; value: number; unit: string };
-export type SourceRow = (RequestInput & { source: RequestSource }) | SourceLog | SourceMetric;
+export type SourceRow = (RequestInput & { source: RequestSource }) | SourceLog | SourceMetric | MirrorSample;
 
 export function requestTotals(requests: RequestInput[]) {
   return requests.reduce((total, row) => ({
@@ -18,7 +18,7 @@ export function sourcePanels(bundle: TelemetryBundle) {
 
   function panel(source: RequestSource, requests: RequestInput[], logSources: LogSource[]) {
     const rows: SourceRow[] = requests.slice(0, 2).map((row) => ({ ...row, source }));
-    const missing: SourceRow['source'][] = requests.length ? [] : [source];
+    let missing: string[] = requests.length ? [] : [source];
     for (const table of logSources) {
       const logs = bundle.logs.filter((log) => (log.source ?? 'OTELLogs') === table).slice(0, 2);
       if (!logs.length) missing.push(table);
@@ -32,8 +32,18 @@ export function sourcePanels(bundle: TelemetryBundle) {
       if (!latest.length) missing.push('OTELMetrics');
       for (const point of latest) rows.push({ ...point, source: 'OTELMetrics' });
     }
+    const inventory = source === 'AppRequests' ? bundle.mirrorInventory : undefined;
+    let unregistered: string[] = [];
+    if (inventory?.state === 'ready') {
+      rows.push(...inventory.samples);
+      unregistered = missing.filter((name) => !inventory.registered.includes(name));
+      const accountedFor = new Set([...rows.map((row) => row.source), ...inventory.failed]);
+      missing = inventory.registered.filter((name) => !accountedFor.has(name));
+    } else if (inventory?.state === 'error') {
+      missing = [];
+    }
     rows.sort((a, b) => Date.parse(b.t) - Date.parse(a.t));
-    return { rows, missing, totals: requestTotals(requests) };
+    return { rows, missing, unregistered, inventory, totals: requestTotals(requests) };
   }
 
   return {

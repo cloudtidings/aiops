@@ -1,4 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
+import type { MirrorInventory } from '@telemetry';
 import { formatClock, formatPercent } from '../../../../../telemetry/client/format.ts';
 import { requestTotals, type SourceRow } from '../lib/evidence';
 import { Card } from './ui';
@@ -6,6 +7,7 @@ import { Card } from './ui';
 export function Reading({ row }: { row: SourceRow }) {
   if ('requests' in row) return <>{row.errors} of {row.requests} failed <span className="detail">p95 {row.p95} ms</span></>;
   if ('body' in row) return <><span className={`level ${row.severity}`}>{row.severity}</span> {row.body}</>;
+  if ('signal' in row) return <>{row.signal || 'Record observed'}</>;
   return <>{row.name} <span className="detail">{row.value} {row.unit}</span></>;
 }
 
@@ -14,13 +16,17 @@ interface SourcePanelProps {
   icon: LucideIcon;
   rows: SourceRow[];
   totals?: ReturnType<typeof requestTotals>;
-  missing?: SourceRow['source'][];
+  missing?: string[];
+  unregistered?: string[];
+  inventory?: MirrorInventory;
 }
 
-export function SourcePanel({ title, icon, rows, totals, missing }: SourcePanelProps) {
+export function SourcePanel({ title, icon, rows, totals, missing, unregistered, inventory }: SourcePanelProps) {
   const { requests, errors } = totals ?? requestTotals(rows.filter((row) => 'requests' in row));
   return (
-    <Card className="source-panel" title={title} icon={icon} actions={<span className="muted">{rows.length} rows</span>} flush>
+    <Card className="source-panel" title={title} icon={icon} actions={<span className="muted">
+      {inventory?.state === 'ready' && `${inventory.registered.length} tables · `}{rows.length} rows
+    </span>} flush>
       {requests > 0 && (
         <dl className="stats">
           <div><dt>Requests</dt><dd>{requests.toLocaleString()}</dd></div>
@@ -28,7 +34,18 @@ export function SourcePanel({ title, icon, rows, totals, missing }: SourcePanelP
           <div><dt>Error rate</dt><dd>{formatPercent(errors / requests, 1)}</dd></div>
         </dl>
       )}
-      {!!missing?.length && <p className="table-meta">No samples: {missing.join(', ')}.</p>}
+      {inventory?.state === 'error' && (
+        <p className="table-meta" role="status">Could not list mirror tables. Check Eventhouse read access and refresh.</p>
+      )}
+      {inventory?.state === 'ready' && (
+        <>
+          {!inventory.registered.length ? (
+            <p className="table-meta">No mirror tables registered in this Eventhouse. Verify that Log Analytics is receiving new records, then run the catalog-only sync from setup.</p>
+          ) : !!unregistered?.length && <p className="table-meta">Not registered: {unregistered.join(', ')}.</p>}
+          {!!inventory.failed.length && <p className="table-meta" role="status">Could not read: {inventory.failed.join(', ')}. Check OneLake access and table schemas.</p>}
+        </>
+      )}
+      {!!missing?.length && <p className="table-meta">{inventory ? 'No records in this window' : 'No samples'}: {missing.join(', ')}.</p>}
       {rows.length > 0 && (
         <div className="table-wrap" tabIndex={0} role="region" aria-label={`${title} sample data`}>
           <table className="table table--cards" aria-label={title}>

@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { parseKustoRows } from './client/kusto-browser.ts';
+import { KustoHttpError, parseKustoRows, readEndpoint } from './client/kusto-browser.ts';
 
 const run = promisify(execFile);
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -43,12 +43,12 @@ async function token() {
 
 /** Run one read-only KQL query and return rows as objects keyed by column name. */
 export async function query(csl, target) {
-  const response = await fetch(`${target.uri}/v1/rest/query`, {
+  const response = await fetch(`${target.uri}/v1/rest/${readEndpoint(csl)}`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${await token()}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ db: target.database, csl, properties: { Options: { request_readonly: true } } }),
     signal: AbortSignal.timeout(120_000),
   });
-  if (!response.ok) throw new Error(`Kusto HTTP ${response.status}`);
+  if (!response.ok) throw new KustoHttpError(response.status);
   return parseKustoRows(await response.json());
 }

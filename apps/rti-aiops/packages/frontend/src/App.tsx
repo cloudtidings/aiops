@@ -6,7 +6,6 @@ import { OnCallProvider, useData } from './lib/oncall';
 import { parseHash, useHash, type Route } from './lib/router';
 import { ToastProvider } from './lib/toast';
 import { Analytics } from './views/Analytics';
-import { Assistant } from './views/Assistant';
 import { EscalationDetail, EscalationsList } from './views/Escalations';
 import { NotFound } from './views/NotFound';
 import { Overview } from './views/Overview';
@@ -26,7 +25,6 @@ const APP_TITLE = 'On-Call · Fabric Real-Time Intelligence';
 
 function useRouteTitle(route: Route): string {
   const { onCall } = useData();
-  if (route.name === 'assistant') return 'AI chat';
   if (route.name === 'sreAgent') return 'SRE Agent';
   if (!onCall) throw new Error('Route title used before the on-call model loaded');
   const { model, lk } = onCall;
@@ -116,8 +114,6 @@ function View({ route }: { route: Route }) {
       return <RuleBuilder key={`edit-${route.id}`} editId={route.id} />;
     case 'analytics':
       return <Analytics />;
-    case 'assistant':
-      return <Assistant />;
     case 'sreAgent':
       return <SreAgent id={route.id} />;
     case 'settings':
@@ -182,7 +178,7 @@ function Routed() {
 
   return (
     <Shell route={route} path={path}>
-      {route.name === 'assistant' ? <View route={route} /> : <Gate><View route={route} /></Gate>}
+      <Gate><View route={route} /></Gate>
     </Shell>
   );
 }

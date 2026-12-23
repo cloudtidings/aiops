@@ -220,16 +220,20 @@ The [extension guide](extending.md#existing-telemetry-inputs-for-rti-aiops)
 describes the telemetry inputs and their limits.
 
 With [combined inputs](aiops-monitoring.md#4-install-kql-pin-the-inventory-then-opt-in-the-app),
-the live overview shows `AppRequests`, `AppTraces` and `ContainerLogV2` beside
-`OTELTraces`, `OTELLogs` and `OTELMetrics`. Each panel shows up to two samples
-per input, but request and failure totals cover all services in the window,
-not just sampled traces. A matching request appears in both panels and once in
-monitor history. A missing sample is different from a failed refresh.
+the live **Overview** checks all mirror tables registered in Eventhouse, not
+just `AppRequests`, `AppTraces` and `ContainerLogV2`. It distinguishes missing
+registrations, tables with no records in the detail window and failed reads.
+Each panel shows up to two samples per input. Additional mirror samples are
+for inspection only; they do not change normalized log counts, alerts or
+request totals. Request and failure totals cover all services in the window.
+A matching request appears in both panels and once in monitor history.
 
-The standalone app also has an **AI chat** page. It is disabled: a Foundry
-model and a verified, read-only Operations Agent integration using each
-operator's permissions are not yet configured. The page sends no messages or
-telemetry to an AI service and does not establish mirrored-catalog queryability.
+**Refresh** rereads Eventhouse. It does not sync the Azure Monitor connection
+or register new tables. If none are registered, first verify recent streaming
+data in the selected Log Analytics workspace. The OTLP demo writes directly to
+Eventhouse. Have the deployment operator preview and apply the
+[catalog-only sync](deployment.md#use-the-existing-eventhouse), then select
+**Refresh**. Do not grant app viewers database administrator rights.
 
 Its **SRE Agent** page (`#/sre-agent`) is live. It lists the investigations that
 operators started with **Investigate with SRE Agent** on a monitoring page,

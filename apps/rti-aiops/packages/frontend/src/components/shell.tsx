@@ -36,7 +36,6 @@ export const SECTIONS: { id: Section; label: string; to: string }[] = [
   { id: 'escalations', label: 'Escalations', to: paths.escalations() },
   { id: 'rules', label: 'Activator rules', to: paths.rules() },
   { id: 'analytics', label: 'Analytics', to: paths.analytics() },
-  { id: 'assistant', label: 'AI chat', to: paths.assistant() },
   { id: 'sreAgent', label: 'SRE Agent', to: paths.sreAgent() },
   { id: 'settings', label: 'Settings', to: paths.settings() },
 ];

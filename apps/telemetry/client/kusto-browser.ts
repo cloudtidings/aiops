@@ -72,6 +72,19 @@ export function createBrowserCommand(
   return createBrowserRequest(token, fetcher, signal, true);
 }
 
+// Match the OneLake Delta registrations made by catalog sync. Keep storage bindings in Kusto.
+export const MIRROR_TABLES_KQL = `.show external tables
+| where TableType =~ 'Delta'
+| extend location=coalesce(tostring(parse_json(Properties).StorageConnectionStrings[0]),
+    tostring(parse_json(tostring(column_ifexists('ConnectionStrings', dynamic(null))))[0]))
+| where (location contains '@onelake.dfs.fabric.microsoft.com/' or location startswith 'https://onelake.dfs.fabric.microsoft.com/')
+    and location contains '/Tables/' and location endswith strcat('/', TableName, ';impersonate')
+| project TableName`;
+
+export function readEndpoint(csl: string) {
+  return csl === MIRROR_TABLES_KQL ? 'mgmt' : 'query';
+}
+
 function createBrowserRequest(
   token: (forceRefresh?: boolean) => Promise<string>,
   fetcher: typeof fetch,
@@ -81,7 +94,7 @@ function createBrowserRequest(
   return async (csl: string, input: { uri: string; database: string }): Promise<Record<string, unknown>[]> => {
     const target = validateTarget(input.uri, input.database);
     for (let attempt = 0; attempt < 2; attempt++) {
-      const response = await fetcher(`${target.uri}/v1/rest/${management ? 'mgmt' : 'query'}`, {
+      const response = await fetcher(`${target.uri}/v1/rest/${management ? 'mgmt' : readEndpoint(csl)}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${await token(attempt > 0)}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -39,6 +39,7 @@ test('combined queries return OpenTelemetry evidence before any mirror is regist
   });
   const bundle = await queries.fetchBundle({ target: combined });
   assert.deepEqual(bundle.requestInputs.AppRequests, []);
+  assert.deepEqual(bundle.mirrorInventory, { state: 'ready', registered: [], samples: [], failed: [] });
   assert.equal(bundle.requestInputs.OTELTraces[0].requests, 1);
   assert.deepEqual(bundle.history.points[0].sources, ['OTELTraces']);
   assert.equal(bundle.logs[0].source, 'OTELLogs');
@@ -50,6 +51,7 @@ test('combined evidence and cached history preserve source, correlation and miss
   const calls = [];
   const queries = createTelemetryQueries(async (csl) => {
     calls.push(csl);
+    if (csl.startsWith('.show external tables')) return ['AppRequests', 'AppTraces', 'ContainerLogV2'].map((TableName) => ({ TableName }));
     if (csl.startsWith('AiopsRequests(7d)')) return [{ t, service: 'shop', sources: ['AppRequests'],
       valid: 1, requests: 1, errors: 1, avgMs: 123, p50: 123, p95: 123, p99: 123 }];
     if (csl.startsWith('AiopsRequestSources(60m)')) return [{ t, source: 'AppRequests', service: 'shop',
@@ -64,7 +66,8 @@ test('combined evidence and cached history preserve source, correlation and miss
   });
   const history = await queries.fetchHistory({ target: combined });
   const bundle = await queries.fetchBundle({ target: combined, history });
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
+  assert.ok(!calls.some((csl) => csl.includes('external_table(')), 'do not read already sampled sources twice');
   assert.equal(bundle.history.points[0].p95, 123);
   assert.deepEqual(bundle.history.points[0].sources, ['AppRequests']);
   assert.equal(bundle.traces[0].source, 'AppRequests');
@@ -73,6 +76,58 @@ test('combined evidence and cached history preserve source, correlation and miss
   assert.notEqual(bundle.logs[0].id, bundle.logs[1].id);
   assert.equal(bundle.logs[0].durationMs, 123);
   assert.equal(bundle.observations.metrics, 'no-data');
+});
+
+test('combined overview checks every registration beyond one batch, including logs hidden by the detail cap', async () => {
+  const t = '2026-11-04T08:00:00Z';
+  const registered = ['AppTraces', 'Heartbeat', 'My-Logs.v2_CL', ...Array.from({ length: 10 }, (_, i) => `Custom${i}_CL`)].sort();
+  const checked = [];
+  const queries = createTelemetryQueries(async (csl) => {
+    if (csl.startsWith('.show external tables')) return registered.map((TableName) => ({ TableName }));
+    if (csl.startsWith('AiopsLogs')) return [{ source: 'AppTraces', service: 'api', ts: t, severity: 'INFO', body: 'ready' }];
+    if (!csl.includes('external_table(')) return [];
+    const names = [...csl.matchAll(/external_table\('([^']+)'\)/g)].map((match) => match[1]);
+    checked.push(...names);
+    assert.equal(csl.match(/ago\(360m\)/g).length, names.length);
+    assert.equal(csl.match(/top 2 by TimeGenerated desc/g).length, names.length);
+    return names.filter((name) => name !== 'Heartbeat').map((source) => ({ source, t, service: 'api', signal: 'ready' }));
+  });
+  const bundle = await queries.fetchBundle({ target: combined, minutes: 900, limits: { logs: 0, errorLogs: 0 } });
+  assert.deepEqual(checked, registered);
+  assert.deepEqual(bundle.mirrorInventory.registered, registered);
+  assert.deepEqual(bundle.mirrorInventory.samples.map((row) => row.source), registered.filter((name) => name !== 'Heartbeat'));
+  assert.deepEqual(bundle.mirrorInventory.failed, []);
+  assert.equal(bundle.totals.logs, 1);
+  assert.deepEqual(bundle.history.points, []);
+});
+
+test('unsafe names and denied tables do not hide accessible mirror samples or masquerade as empty', async () => {
+  const unsafe = "bad') | count //";
+  const sample = { source: 'Syslog', t: '2026-11-04T08:00:00Z', service: 'host', signal: 'started' };
+  const reads = [];
+  const queries = createTelemetryQueries(async (csl) => {
+    if (csl.startsWith('.show external tables')) return [unsafe, 'Denied', 'Syslog'].map((TableName) => ({ TableName }));
+    if (!csl.includes('external_table(')) return [];
+    reads.push(csl);
+    if (csl.includes("'Denied'")) throw Object.assign(new Error('Forbidden'), { status: 403 });
+    return [sample];
+  });
+  const { mirrorInventory } = await queries.fetchBundle({ target: combined });
+  assert.ok(reads.every((csl) => !csl.includes(unsafe)));
+  assert.deepEqual(mirrorInventory.failed.sort(), ['Denied', unsafe]);
+  assert.deepEqual(mirrorInventory.samples, [sample]);
+});
+
+test('mirror discovery failure is visible, not an empty registration list; cancellation still aborts refresh', async () => {
+  let failure = new Error('Unavailable');
+  const queries = createTelemetryQueries(async (csl) => {
+    if (csl.startsWith('.show external tables')) throw failure;
+    return [];
+  });
+  assert.deepEqual((await queries.fetchBundle({ target: combined })).mirrorInventory, { state: 'error' });
+  failure = new DOMException('Cancelled', 'AbortError');
+  await assert.rejects(queries.fetchBundle({ target: combined }), { name: 'AbortError' });
+  assert.equal((await queries.fetchBundle({ target: combined, source: 'snapshot' })).mirrorInventory, undefined);
 });
 
 test('combined empty, incomplete and failed queries have distinct outcomes', async () => {

@@ -18,12 +18,11 @@ export type Route =
   | { name: 'ruleNew'; from: number | null }
   | { name: 'ruleEdit'; id: number }
   | { name: 'analytics' }
-  | { name: 'assistant' }
   | { name: 'sreAgent'; id: string | null }
   | { name: 'settings' }
   | { name: 'notFound'; path: string };
 
-export type Section = 'overview' | 'pages' | 'teams' | 'schedules' | 'escalations' | 'rules' | 'analytics' | 'assistant' | 'sreAgent' | 'settings';
+export type Section = 'overview' | 'pages' | 'teams' | 'schedules' | 'escalations' | 'rules' | 'analytics' | 'sreAgent' | 'settings';
 
 export interface ParsedRoute {
   route: Route;
@@ -66,8 +65,6 @@ export function parseHash(hash: string): ParsedRoute {
       }
       case 'analytics':
         return { name: 'analytics' };
-      case 'assistant':
-        return { name: 'assistant' };
       case 'sre-agent':
         if (id === undefined) return { name: 'sreAgent', id: null };
         return /^[0-9a-f]{32}$/.test(id) && sub === undefined ? { name: 'sreAgent', id } : { name: 'notFound', path };
@@ -106,8 +103,6 @@ export function sectionOf(route: Route): Section | null {
       return 'rules';
     case 'analytics':
       return 'analytics';
-    case 'assistant':
-      return 'assistant';
     case 'sreAgent':
       return 'sreAgent';
     case 'settings':
@@ -148,7 +143,6 @@ export const paths = {
   ruleNew: (from?: number) => `/rules/new${from ? `?from=${from}` : ''}`,
   ruleEdit: (id: number) => `/rules/${id}/edit`,
   analytics: () => '/analytics',
-  assistant: () => '/assistant',
   sreAgent: (investigationId?: string) => (investigationId ? `/sre-agent/${investigationId}` : '/sre-agent'),
   settings: () => '/settings',
 };

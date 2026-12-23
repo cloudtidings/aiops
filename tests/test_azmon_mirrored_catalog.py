@@ -177,13 +177,17 @@ class CatalogTests(unittest.TestCase):
         args.workspace_name, args.all_tables = "WKS-Observability", True
         client.workspace["displayName"] = args.workspace_name
         client.discovery = [{"name": "OtherTable"}]
+        status = f"GET https://api.fabric.microsoft.com/v1/workspaces/{WORKSPACE}/mirroredCatalogs/{ITEM}/mirroringStatus"
         output = self.deploy(args, client)
         self.assertIn("root (all current and future tables)", output)
+        self.assertIn(status, output)
         properties = json.loads(base64.b64decode(client.creates[0]["definition"]["parts"][0]["payload"]))["properties"]
         self.assertEqual(properties["source"]["typeProperties"], {"connectionId": CONNECTION, "scope": []})
         self.assertNotIn("mountedTables", properties)
         client.discovery.append({"name": "FutureTable"})
-        self.assertIn("existing mirrored catalog verified", self.deploy(args, client))
+        reused = self.deploy(args, client)
+        self.assertIn("existing mirrored catalog verified", reused)
+        self.assertIn(status, reused)
         self.assertEqual(len(client.creates), 1)
         client.definitions[ITEM] = catalog.catalog_definition(CONNECTION, [], [])
         with self.assertRaises(catalog.bootstrap.FabricError):
@@ -532,6 +536,7 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("ContainerAppSystemLogs", output)
         self.assertIn("Preview complete: mirror was not created. Rerun with --apply", output)
         self.assertNotIn("Success:", output)
+        self.assertNotIn("/mirroringStatus", output)
         self.assertFalse(client.creates)
 
     def test_progress_is_printed_before_fabric_request_fails(self):
@@ -613,13 +618,15 @@ class CatalogTests(unittest.TestCase):
         client = Client(tables=False)
         with patch.object(catalog, "verify_identity"), patch.dict(os.environ, {}, clear=True), \
                 patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as error:
+                contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()) as error:
             with patch.object(sys, "argv", argv + ["--setup-attempt", "initial"]):
                 self.assertEqual(catalog.main(), 3)
             with patch.object(sys, "argv", argv + ["--setup-attempt", "final"]):
                 self.assertEqual(catalog.main(), 3)
                 client.sleep.assert_called_once_with(30)
                 self.assertEqual(sum("/catalogmirroring/tables?" in path for _, path in client.requests), 3)
+                self.assertIn("no catalog was created", error.getvalue())
+                self.assertNotIn("/mirroringStatus", output.getvalue() + error.getvalue())
                 self.assertNotIn("Error:", error.getvalue())
                 client.discovery = [{}]
                 self.assertEqual(catalog.main(), 1)

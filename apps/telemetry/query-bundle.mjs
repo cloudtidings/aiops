@@ -1,7 +1,9 @@
 import { buildBundle, buildHistory } from './bundle.mjs';
+import { ConnectRequiredError, MIRROR_TABLES_KQL } from './client/kusto-browser.ts';
 
 const MAX_MINUTES = 360;
 const SPAN_LIMIT = 80_000;
+const MIRROR_BATCH_SIZE = 8;
 // On-call monitors are evaluated over days of coarse buckets, not the minute-level bundle window.
 const HISTORY_DAYS = 7;
 const HISTORY_BUCKET_MINUTES = 5;
@@ -68,6 +70,73 @@ async function fetchRequestSummaries(target, minutes, query) {
   return rows;
 }
 
+function mirrorSamples(name, minutes) {
+  return `external_table('${name}')
+| where TimeGenerated between (ago(${minutes}m) .. now())
+| top 2 by TimeGenerated desc
+| project source='${name}', t=TimeGenerated,
+    service=substring(coalesce(tostring(column_ifexists('AppRoleName','')), tostring(column_ifexists('ContainerName','')),
+        tostring(column_ifexists('ServiceName','')), tostring(column_ifexists('Computer','')), 'unknown'), 0, 128),
+    signal=substring(coalesce(tostring(column_ifexists('Message','')), tostring(column_ifexists('LogMessage','')),
+        tostring(column_ifexists('SyslogMessage','')), tostring(column_ifexists('OperationName','')),
+        tostring(column_ifexists('Name','')), tostring(column_ifexists('Category',''))), 0, 256)`;
+}
+
+function isSessionFailure(error) {
+  return error instanceof ConnectRequiredError || error?.name === 'AbortError' || error?.status === 401;
+}
+
+async function fetchMirrorInventory(target, bundle, query) {
+  let tables;
+  try {
+    tables = await query(MIRROR_TABLES_KQL, target);
+  } catch (error) {
+    if (isSessionFailure(error)) throw error;
+    return { state: 'error' };
+  }
+  if (tables.some(({ TableName }) => typeof TableName !== 'string' || !TableName)) return { state: 'error' };
+  // Reuse normalized evidence, but probe tables that the global log cap may have crowded out.
+  const observed = new Set(bundle.logs.map((row) => row.source).filter((name) => name !== 'OTELLogs'));
+  if (bundle.requestInputs.AppRequests.length) observed.add('AppRequests');
+  const registered = [...new Set([...observed, ...tables.map(({ TableName }) => TableName)])].sort();
+  const samples = [];
+  const failed = [];
+  const pending = [];
+  for (const name of registered) {
+    if (observed.has(name)) continue;
+    // Same identifier contract as catalog registration. Never interpolate arbitrary metadata.
+    if (/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,1023}$/.test(name)) pending.push(name);
+    else failed.push(name);
+  }
+  async function probe(names) {
+    const legs = names.map((name) => mirrorSamples(name, bundle.windowMinutes));
+    const csl = legs.length === 1 ? legs[0] : `union (${legs.join('),\n(')})`;
+    let rows;
+    try {
+      rows = await query(csl, target);
+    } catch (error) {
+      if (isSessionFailure(error)) throw error;
+      // Isolate a bad schema or denied table without retrying throttles and network failures.
+      if (names.length > 1 && (error?.status === 400 || error?.status === 403)) {
+        for (const name of names) await probe([name]);
+      } else {
+        failed.push(...names);
+      }
+      return;
+    }
+    if (rows.some((row) => !names.includes(row.source) || typeof row.t !== 'string' || !Number.isFinite(Date.parse(row.t))
+      || typeof row.service !== 'string' || typeof row.signal !== 'string')) {
+      failed.push(...names);
+      return;
+    }
+    samples.push(...rows);
+  }
+  for (let i = 0; i < pending.length; i += MIRROR_BATCH_SIZE) {
+    await probe(pending.slice(i, i + MIRROR_BATCH_SIZE));
+  }
+  return { state: 'ready', registered, samples, failed };
+}
+
 /** `history` may be passed in (a value or a promise) so a polled server can reuse a cached copy. */
 async function fetchBundle({ minutes = 60, target, source = 'live', limits, history, historyDays = HISTORY_DAYS, query }) {
   const window = clampMinutes(minutes);
@@ -129,7 +198,7 @@ async function fetchBundle({ minutes = 60, target, source = 'live', limits, hist
   const requestSummaries = !combined && spanRows.length >= SPAN_LIMIT
     ? await fetchRequestSummaries(target, window, query) : sourceSummaries;
   const generatedAt = new Date().toISOString();
-  return buildBundle({
+  const bundle = buildBundle({
     spans: spanRows,
     requestSummaries,
     logs: logRows,
@@ -141,6 +210,8 @@ async function fetchBundle({ minutes = 60, target, source = 'live', limits, hist
     combined,
     limits,
   });
+  if (combined && source === 'live') bundle.mirrorInventory = await fetchMirrorInventory(target, bundle, query);
+  return bundle;
 }
 
 export function createTelemetryQueries(query) {

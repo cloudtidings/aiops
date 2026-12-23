@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { readLiveConfig, telemetryTransport, validateTarget } from '../live-config.ts';
-import { createBrowserCommand, createBrowserQuery, parseKustoRows } from '../kusto-browser.ts';
+import { createBrowserCommand, createBrowserQuery, MIRROR_TABLES_KQL, parseKustoRows } from '../kusto-browser.ts';
 import { createHistoryCache, createRefreshGate, initialRefreshState, liveSuccess, refreshFailure } from '../refresh-state.ts';
 
 const target = { uri: 'https://example.z1.kusto.fabric.microsoft.com', database: 'demo' };
@@ -42,6 +42,18 @@ test('REST requests are read-only and retry 401 once with silent token renewal',
   });
   assert.deepEqual(await query('print count=2', target), [{ count: 2 }]);
   assert.deepEqual(renewals, [false, true]);
+});
+
+test('only the fixed external inventory read goes to management, still with write access disabled', async () => {
+  const query = createBrowserQuery(async () => 'test-only', async (url, init) => {
+    const body = JSON.parse(init.body);
+    assert.equal(body.properties.Options.request_readonly, true);
+    assert.equal(url, `${target.uri}/v1/rest/${body.csl === MIRROR_TABLES_KQL ? 'mgmt' : 'query'}`);
+    return Response.json(response);
+  });
+  await query(MIRROR_TABLES_KQL, target);
+  await query(`${MIRROR_TABLES_KQL}\n| take 1`, target);
+  await query("external_table('Heartbeat') | take 1", target);
 });
 
 test('403 and HTTP-200 partial failures never produce a live bundle', async () => {

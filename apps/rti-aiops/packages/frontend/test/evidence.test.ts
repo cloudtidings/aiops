@@ -43,6 +43,29 @@ test('OTel-only, empty combined and snapshot inputs are not interchangeable', ()
   assert.equal(sourcePanels(buildBundle({ ...input, source: 'snapshot' })), null);
 });
 
+test('mirror panel separates newly observed tables, unregistered inputs, empty reads and errors', () => {
+  const bundle = buildBundle({
+    ...window, combined: true, spans: [],
+    logs: [{ ts: time(1), source: 'AppTraces', service: 'api', severity: 'WARN', body: 'retry' }],
+  });
+  const sample = { source: 'Custom_CL', t: time(2), service: 'jobs', signal: 'completed' };
+  const { mirror, otel } = sourcePanels({
+    ...bundle, mirrorInventory: {
+      state: 'ready', registered: ['Custom_CL', 'AppTraces', 'Heartbeat', 'Syslog'], samples: [sample], failed: ['Syslog'],
+    },
+  });
+  assert.deepEqual(mirror.rows.map((row) => row.source), ['Custom_CL', 'AppTraces']);
+  assert.deepEqual(mirror.unregistered, ['AppRequests', 'ContainerLogV2']);
+  assert.deepEqual(mirror.missing, ['Heartbeat']);
+  assert.deepEqual(mirror.inventory.failed, ['Syslog']);
+  assert.deepEqual(mirror.totals, { requests: 0, errors: 0 });
+  assert.deepEqual(otel.rows, []);
+  const failed = sourcePanels({ ...bundle, mirrorInventory: { state: 'error' } }).mirror;
+  assert.deepEqual(failed.missing, []);
+  assert.deepEqual(failed.unregistered, []);
+  assert.equal(failed.rows[0].body, 'retry');
+});
+
 test('bounds evidence by alert and detail window while correlating downstream logs by trace ID', () => {
   const now = Date.parse('2026-12-17T20:00:00Z');
   const recent = new Date(now - 60_000).toISOString();

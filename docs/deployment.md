@@ -1199,6 +1199,20 @@ and read access. Because the external tables use `;impersonate`, also verify
 database and OneLake read access as each app viewer, rule owner and agent.
 Do not give readers administrative rights.
 
+**`ItemNotFound` on status or refresh:** After verifying a new or existing
+catalog, the catalog helper prints its [Get Mirroring Status](https://learn.microsoft.com/en-us/rest/api/fabric/mirroredcatalog/monitoring/get-mirroring-status)
+URL. This read-only `GET` checks the mirror; it does not start a sync.
+Both status and [Refresh Catalog Metadata](https://learn.microsoft.com/en-us/rest/api/fabric/mirroredcatalog/refresh/refresh-catalog-metadata)
+require the catalog item's `id`. To find it again, [list mirrored catalogs](https://learn.microsoft.com/en-us/rest/api/fabric/mirroredcatalog/items/list-mirrored-catalogs)
+in the target workspace and match the catalog name and `properties.connectionId`
+to the configured name and `connectionId` in `azmon-connection.local.json`.
+Use the matching item's top-level `id`, not the connection ID.
+
+If setup says **no catalog was created**, there is no new status URL.
+Verify recent streaming data and the connection identity's read access to
+Log Analytics, then run the catalog-only steps below. A metadata refresh
+does not create the item or register tables in this Eventhouse.
+
 To preview or reconcile **only this stage** after bootstrap, set the IDs from
 `fabric.local.json` and `azmon-connection.local.json` in the calling shell
 (`workspaceId`, `connectionId`, `sourceWorkspaceId` respectively). Use the

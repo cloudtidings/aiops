@@ -339,15 +339,20 @@ def tables_by_name(rows):
     return tables
 
 
+def mirroring_status_url(workspace_id, catalog_id):
+    return bootstrap.validate_api_url(f"/workspaces/{workspace_id}/mirroredCatalogs/{catalog_id}/mirroringStatus")
+
+
 def mirror_paths(client, workspace_id, connection_id, catalog_id, apply=False, *, setup_attempt=None):
     """Return verified OneLake paths and any discovered tables deferred by setup."""
     workspace = f"/workspaces/{workspace_id}"
     catalog = f"{workspace}/mirroredCatalogs/{catalog_id}"
+    status_url = mirroring_status_url(workspace_id, catalog_id)
     root = f"{catalog_id}/Tables"
     deadline = client.clock() + 900
     retried = False
     while True:
-        _, _, status = client.request("GET", catalog + "/mirroringStatus")
+        _, _, status = client.request("GET", status_url)
         if status.get("status") != "Running" or status.get("error"):
             raise bootstrap.FabricError("Catalog mirroring is not running. Check its status and connection.")
         expected = tables_by_name(root_tables(client, workspace, connection_id))
@@ -519,7 +524,10 @@ def deploy(args, client):
             raise bootstrap.FabricError("Database Admin is required to enable query acceleration. Check the deployment identity.")
 
     catalog_id = ensure_catalog(args, client, workspace, connection)
-    if target and catalog_id:
+    if not catalog_id:
+        return []
+    print(f"Mirroring status: GET {mirroring_status_url(args.workspace_id, catalog_id)}", flush=True)
+    if target:
         paths, pending = mirror_paths(client, args.workspace_id, args.connection_id, catalog_id, args.apply,
                                       setup_attempt=getattr(args, "setup_attempt", None))
         if paths:
@@ -582,17 +590,20 @@ def ensure_catalog(args, client, workspace, connection):
         if len(root) != 1:
             raise bootstrap.FabricError("The connection does not expose a selectable root scope.")
         tables = root_tables(client, workspace_path, args.connection_id)
-        if not tables and args.apply and getattr(args, "setup_attempt", None) != "final":
+        setup_attempt = getattr(args, "setup_attempt", None)
+        if not tables and args.apply and setup_attempt != "final":
             print("No Log Analytics tables visible yet. Retrying discovery in 30 seconds...", flush=True)
             client.sleep(30)
             tables = root_tables(client, workspace_path, args.connection_id)
         if not tables:
-            raise EmptyRootDiscovery(
-                "Fabric returned no Log Analytics tables; no catalog was created. "
-                "Only tables with recent streaming data appear in discovery. "
-                "Verify the selected Log Analytics workspace and retry after new logs arrive. "
-                "The demo sends OpenTelemetry directly to Eventhouse, not to Log Analytics."
-            )
+            reason = "Fabric returned no Log Analytics tables; no catalog was created."
+            if not setup_attempt:
+                reason += (
+                    " Only tables with recent streaming data appear in discovery. "
+                    "Verify the selected Log Analytics workspace and retry after new logs arrive. "
+                    "The demo sends OpenTelemetry directly to Eventhouse, not to Log Analytics."
+                )
+            raise EmptyRootDiscovery(reason)
         print(json.dumps({
             "workspace": workspace["displayName"],
             "connection": connection["displayName"],
@@ -718,7 +729,7 @@ def main():
             pending = deploy(args, client)
     except (bootstrap.FabricError, argparse.ArgumentTypeError, KeyError, TypeError, ValueError, OSError) as exc:
         if args.setup_attempt and isinstance(exc, EmptyRootDiscovery):
-            print("No Log Analytics tables visible; no external tables were registered.", file=sys.stderr)
+            print(f"{exc} No external tables were registered.", file=sys.stderr)
             return 3
         print(f"Error: {exc}", file=sys.stderr)
         return 1

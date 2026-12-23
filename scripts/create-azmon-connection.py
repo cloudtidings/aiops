@@ -129,7 +129,8 @@ def setup_connection(mode, grant_private_secret, grant_setup_owners):
             f"Connection {connection_id} could not be verified: {error}\n"
             f"After resolving the error, set AZMON_CONNECTION_ID={connection_id} before retrying."
         ) from error
-    print(f"Connection setup succeeded: {label} [{'reused' if existing else 'created'}]")
+    print(f"Connection setup succeeded: {label} [{'reused' if existing else 'created'}]. "
+          "Use the separate mirrored catalog ID for status and refresh.")
     return {"connectionId": connection_id, "sourceWorkspaceId": source_id}
 
 

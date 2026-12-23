@@ -321,10 +321,17 @@ sampling and clock skew. Rates describe observations, not extrapolated traffic.
 With `ENABLE_APPS=true`, setup installs the functions and configures RTI AIOps
 for `combined` inputs even if Activator or catalog deployment is disabled.
 The functions require OpenTelemetry and use [fuzzy union source resolution](https://learn.microsoft.com/en-us/kusto/query/union-operator?view=microsoft-fabric)
-for the optional mirrors. Each registered mirror joins the next query without
-reinstalling KQL. Disabling catalog sync does not exclude existing tables.
+for the three optional monitoring inputs. Each joins the next query once
+registered, without reinstalling KQL. Disabling catalog sync does not exclude existing tables.
 After [syncing new tables](deployment.md#use-the-existing-eventhouse), repeat
 the preflight and verify access as each reader.
+
+The live **Overview** also checks all external Delta registrations matching
+the catalog helper's OneLake table paths and `;impersonate` access. It reuses
+normalized samples and reads up to two recent `TimeGenerated` rows per
+remaining table, including custom logs. A failed inventory or table read is
+shown separately from an empty window. These extra samples are not inputs to
+monitoring functions. **Refresh** repeats the reads, not the catalog sync.
 
 For [standalone deployment](mock-apps.md#rti-aiops-real-user-roster), set
 `VITE_AIOPS_SOURCES=combined` alongside the public Entra/Kusto settings.
@@ -334,8 +341,8 @@ The [shared queries](../apps/telemetry/query-bundle.mjs)
 load multi-day 5-minute request history, correlated request and log evidence,
 additional OTEL spans and workload metrics. Collector internals are not
 business metrics. Detail samples are capped; use KQL for full investigations.
-The bundle marks missing signals `no-data`; a failed or partial query rejects
-the refresh. A stale prior bundle or labeled snapshot is **not** a new
+The bundle marks missing signals `no-data`; a failed or partial core telemetry
+query rejects the refresh. A stale prior bundle or labeled snapshot is **not** a new
 successful observation.
 
 ### Combine telemetry with business data

@@ -69,6 +69,18 @@ export interface ServicePoint {
 /** One service's server requests for the full window, timestamped at the latest request. */
 export type RequestInput = Pick<ServicePoint, 't' | 'service' | 'requests' | 'errors' | 'p95'>;
 
+export interface MirrorSample {
+  source: string;
+  t: string;
+  service: string;
+  signal: string;
+}
+
+/** Overview evidence only. Unmapped tables have no request or severity contract. */
+export type MirrorInventory =
+  | { state: 'error' }
+  | { state: 'ready'; registered: string[]; samples: MirrorSample[]; failed: string[] };
+
 export interface DependencyEdge {
   from: string;
   to: string;
@@ -181,6 +193,7 @@ export interface TelemetryBundle {
   services: ServiceSummary[];
   /** Absent on older bundles. A missing AppRequests key means the mirror was not queried. */
   requestInputs?: { OTELTraces: RequestInput[]; AppRequests?: RequestInput[] };
+  mirrorInventory?: MirrorInventory;
   servicePoints: ServicePoint[];
   edges: DependencyEdge[];
   logs: LogEntry[];

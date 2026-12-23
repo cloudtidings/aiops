@@ -297,7 +297,8 @@
 .source-panel .stats div + div { border-left: 1px solid var(--border); }
 .source-panel dt, .source-panel .detail { color: var(--text-2); font-size: 12px; }
 .source-panel dd { font-size: 20px; line-height: 28px; font-weight: 600; }
-.source-panel td { overflow-wrap: anywhere; }
+.source-panel .table-wrap { max-height: 28rem; }
+.source-panel td, .source-panel .table-meta { overflow-wrap: anywhere; }
 .source-panel time, .source-panel code { white-space: nowrap; }
 .source-panel .detail { display: block; }
 .source-panel .level { font-weight: 600; }
