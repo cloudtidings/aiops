@@ -1135,6 +1135,15 @@ still allows combined queries. Permission failures, failed or unknown mirror
 states, a stop after a previous sync, conflicting registrations and query
 errors still stop setup.
 
+**Earlier setup stopped right after catalog creation:** The exact message
+`Catalog mirroring is not running. Check its status and connection.` predates
+the first-sync retry. Check the checkout used by the deployment, then check
+[catalog and table status](mock-apps.md#troubleshoot-the-azure-monitor-mirror).
+If both are `Running`, keep the existing connection and catalog. Rerun the
+updated `setup.sh` with the same settings to finish an interrupted deployment,
+or use the [catalog-only sync](#use-the-existing-eventhouse) if only Eventhouse
+registration remains.
+
 Confirm `LOG_ANALYTICS_WORKSPACE` and `LOG_ANALYTICS_RESOURCE_GROUP` and send
 fresh logs to that source. The demo sends OpenTelemetry directly to Eventhouse,
 not to Log Analytics. From the repository root, use the printed
