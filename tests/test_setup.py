@@ -385,10 +385,10 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(commands, [])
 
         result, commands = self.run_setup(
-            "--interactive", answers=DEFAULT_TARGETS[:4] + (arrows, "Chosen Workspace")
+            "--interactive", answers=DEFAULT_TARGETS[:4] + (arrows, "   ", "Chosen Workspace")
             + DEFAULT_TARGETS[5:] + DEFAULT_STAGES + ("", "no"))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr.count("WORKSPACE_NAME [WKS-Observability]"), 2)
+        self.assertEqual(result.stderr.count("WORKSPACE_NAME [WKS-Observability]"), 3)
         self.assertIn("Chosen Workspace", result.stdout)
         self.assertNotIn("\x1b", result.stdout + result.stderr)
         self.assertEqual(commands, [])

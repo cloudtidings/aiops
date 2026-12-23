@@ -75,7 +75,7 @@ valid_workspace_name "$WORKSPACE_NAME" || exit 1
 
 ask() {
   local IFS=$' \t\r'
-  if [[ "$1" == --literal ]]; then IFS=; shift; fi
+  if [[ "$1" == --literal ]]; then IFS=$'\r'; shift; fi
   printf '%s: ' "$1" >&2
   shift
   read -r "$@" REPLY || fail "Input ended. Deployment cancelled; no changes made."
