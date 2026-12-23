@@ -6,8 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import socket
-import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -116,15 +114,7 @@ class ArmReader:
                 return None
             raise Error(f"Cannot read {path} (ARM HTTP {exc.code}). Check access and provider registration.") from exc
         except (OSError, http.client.HTTPException) as exc:
-            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-            if isinstance(reason, ssl.SSLCertVerificationError):
-                detail = "TLS certificate verification failed. Check the trusted certificates used by deployment Python."
-            elif isinstance(reason, socket.gaierror):
-                detail = "DNS lookup failed. Check DNS and HTTPS proxy settings."
-            elif isinstance(reason, TimeoutError):
-                detail = "The request timed out. Check connectivity to management.azure.com and retry."
-            else:
-                detail = "Check connectivity to management.azure.com and HTTPS proxy settings."
+            detail, _ = bootstrap.network_error_details(exc, parsed.netloc)
             raise Error(f"Cannot read ARM metadata for {path}. {detail}") from exc
         except ValueError as exc:
             raise Error(f"Invalid ARM JSON response for {path}. Check for an unexpected proxy response.") from exc

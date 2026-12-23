@@ -666,8 +666,10 @@ export KUSTO_CLUSTER_URI KUSTO_DATABASE FABRIC_WORKSPACE_ID
 monitoring_args=(--workspace "$WORKSPACE_NAME" --workspace-id "$FABRIC_WORKSPACE_ID" --eventhouse "$EVENTHOUSE_NAME" \
   --database "$KUSTO_DATABASE" --app "$MONITORING_APP_NAME")
 if [[ "$ENABLE_APPS" == true ]]; then
+  printf 'Preparing on-call tables and verifying roster access...\n'
   "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --setup-oncall "$ONCALL_PRINCIPAL_ID" \
-    --oncall-principal-type "$ONCALL_PRINCIPAL_TYPE" --tenant-id "$AZURE_TENANT_ID" --apply
+    --oncall-principal-type "$ONCALL_PRINCIPAL_TYPE" --tenant-id "$AZURE_TENANT_ID" --apply \
+    || fail "On-call access setup failed before collector runtime deployment. Review the error and existing grants before retrying."
 fi
 
 az deployment group create --name "$RUNTIME_DEPLOYMENT" --resource-group "$RESOURCE_GROUP" \

@@ -861,6 +861,8 @@ class SetupTests(unittest.TestCase):
                                           ONCALL_PRINCIPAL_TYPE="User", FAIL_ONCALL="true")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Table Ingestor", result.stderr)
+        self.assertIn("On-call access setup failed", result.stderr)
+        self.assertFalse(any("aiops-runtime" in cmd for cmd in commands))
         self.assertEqual([cmd for cmd in commands if cmd[0] in ("npm", "npx")],
                          [["npm", "--version"], ["npx", "--version"]])
 

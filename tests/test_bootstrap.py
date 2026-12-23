@@ -2,10 +2,13 @@
 
 import argparse
 import base64
+import http.client
 import importlib.util
 import io
 import json
 from pathlib import Path
+import socket
+import ssl
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -286,6 +289,48 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(client.list_all("/workspaces"), [])
         self.assertEqual(len(opener.requests), 2)
         self.assertTrue(body.closed)
+
+    def test_transient_read_retries_only_the_interrupted_page(self):
+        client, opener = self.client([
+            Response(200, {"value": [{"id": "one"}], "continuationToken": "private-token"}),
+            urllib.error.URLError(TimeoutError("private detail")),
+            http.client.IncompleteRead(b"private content"),
+            Response(200, {"value": [{"id": "two"}]}),
+        ])
+        delays = []
+        client.sleep = delays.append
+        with patch("sys.stderr", new_callable=io.StringIO) as log:
+            self.assertEqual(client.list_all("/workspaces"), [{"id": "one"}, {"id": "two"}])
+        self.assertEqual(delays, [1, 2])
+        self.assertEqual([request.full_url for request in opener.requests[1:]],
+                         [bootstrap.API_ROOT + "/workspaces?continuationToken=private-token"] * 3)
+        self.assertIn("GET /v1/workspaces", log.getvalue())
+        self.assertNotIn("private", log.getvalue())
+
+    def test_fabric_transport_errors_identify_the_read_without_private_details(self):
+        for failure, diagnostic, attempts in (
+            (urllib.error.URLError(socket.gaierror(socket.EAI_AGAIN, "private detail")), "DNS", 3),
+            (TimeoutError("private detail"), "timed out", 3),
+            (urllib.error.URLError(ssl.SSLCertVerificationError("private detail")), "certificate", 1),
+        ):
+            with self.subTest(diagnostic=diagnostic), patch("sys.stderr", new_callable=io.StringIO) as log:
+                client, opener = self.client([failure] * attempts)
+                with self.assertRaisesRegex(bootstrap.FabricError, diagnostic) as caught:
+                    client.request("GET", "/workspaces/w/eventhouses?continuationToken=private-token")
+                self.assertEqual(len(opener.requests), attempts)
+                self.assertIn("GET /v1/workspaces/w/eventhouses", str(caught.exception))
+                self.assertIn("api.fabric.microsoft.com", str(caught.exception))
+                self.assertNotIn("private", log.getvalue() + str(caught.exception))
+
+    def test_lost_write_response_never_replays_the_mutation(self):
+        for method in ("POST", "PATCH"):
+            with self.subTest(method=method):
+                client, opener = self.client([urllib.error.URLError(ConnectionResetError("private detail"))])
+                with self.assertRaisesRegex(bootstrap.FabricError, "before retrying") as caught:
+                    client.mutate(method, "/connections", {"credentials": "private secret"})
+                self.assertEqual([request.method for request in opener.requests], [method])
+                self.assertIn(method + " /v1/connections", str(caught.exception))
+                self.assertNotIn("private", str(caught.exception))
 
     def test_api_errors_identify_request_path_without_echoing_response_body(self):
         private_detail = "tenant-specific diagnostic"

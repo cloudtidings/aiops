@@ -8,11 +8,14 @@ capacity. See docs/deployment.md for prerequisites and separate identity grants.
 
 import argparse
 import base64
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -151,6 +154,23 @@ def delay_seconds(headers):
         return max(1, min(60, int(headers.get("Retry-After", "5"))))
     except ValueError:
         return 5
+
+
+def network_error_details(error, host):
+    """Return a safe diagnostic and whether a read could succeed on retry."""
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return (f"TLS certificate verification failed for {host}. "
+                "Check the trusted certificates used by deployment Python."), False
+    if isinstance(reason, socket.gaierror):
+        return f"DNS lookup failed for {host}. Check DNS and HTTPS proxy settings.", reason.errno == socket.EAI_AGAIN
+    if isinstance(reason, TimeoutError):
+        return f"The request to {host} timed out. Check connectivity and HTTPS proxy settings.", True
+    if isinstance(reason, (ConnectionError, http.client.IncompleteRead, ssl.SSLEOFError)):
+        return f"The connection to {host} failed or closed early. Check connectivity and HTTPS proxy settings.", True
+    if isinstance(reason, ssl.SSLError):
+        return f"TLS negotiation with {host} failed. Check TLS and HTTPS proxy settings.", False
+    return f"Check connectivity to {host} and HTTPS proxy settings.", isinstance(error, urllib.error.URLError)
 
 
 def trusted_operation_url(location):
@@ -300,6 +320,8 @@ class FabricClient:
 
     def request(self, method, path, body=None):
         url = validate_api_url(path)
+        endpoint = urllib.parse.urlsplit(url)
+        operation = f"{method} {endpoint.path}"
         data = json.dumps(body).encode() if body is not None else None
         for attempt in range(5):
             request = urllib.request.Request(url, data=data, method=method, headers={
@@ -327,11 +349,18 @@ class FabricClient:
                     exc.close()
                 if not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", str(error_code)):
                     error_code = "UnknownError"
-                path = urllib.parse.urlsplit(url).path
                 error = FabricForbidden if exc.code == 403 else FabricError
-                raise error(f"Fabric HTTP {exc.code} ({error_code}) for {method} {path}; check tenant permissions, capacity state and API prerequisites.") from exc
-            except urllib.error.URLError as exc:
-                raise FabricError("Cannot reach the Fabric API. Check connectivity and retry; existing items can be reused.") from exc
+                raise error(f"Fabric HTTP {exc.code} ({error_code}) for {operation}; check tenant permissions, capacity state and API prerequisites.") from exc
+            except (OSError, http.client.HTTPException) as exc:
+                detail, transient = network_error_details(exc, endpoint.netloc)
+                if method == "GET" and transient and attempt < 2:
+                    delay = 2 ** attempt
+                    print(f"Fabric {operation}: {detail} Retrying in {delay}s.", file=sys.stderr)
+                    self.sleep(delay)
+                    continue
+                if method != "GET":
+                    detail += " The request may have taken effect. Check existing resources before retrying."
+                raise FabricError(f"Cannot reach the Fabric API for {operation}. {detail}") from exc
 
     def list_all(self, path):
         items = []

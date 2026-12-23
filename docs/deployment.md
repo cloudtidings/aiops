@@ -422,7 +422,8 @@ rename, migrate or delete existing resources, data or grants.
 
 After workspace access and resource group setup, deployment proceeds through
 the Azure foundation, Eventhouse and database bootstrap, verified Database
-Ingestor grant, collector runtime, separate job, and dashboards.
+Ingestor grant, optional on-call access setup, collector runtime, separate job,
+and dashboards.
 [`grant-collector-ingestion.py`](../scripts/grant-collector-ingestion.py)
 checks the collector's exact application and tenant IDs before granting access.
 It reuses a verified grant on retry. If the grant is missing, it adds it and
@@ -433,6 +434,14 @@ display name. Setup recognizes the selected database's internal ID from
 `current_database()` when checking Ingestor, Viewer and Admin roles. If an
 earlier run stopped at collector verification, rerun setup with the same
 settings. No broader role is needed.
+
+With `ENABLE_APPS=true`, on-call setup checks the Fabric target after the
+collector grant. `Cannot reach the Fabric API` indicates a connection failure,
+not a rejected grant. The client retries interrupted Fabric reads up to twice,
+but does not replay writes after a lost response. If the failure persists,
+check the reported DNS, HTTPS proxy or TLS issue for `api.fabric.microsoft.com`
+in the same shell and Python environment. Review existing resources and grants
+before rerunning setup with the same settings. Do not disable certificate checks.
 
 The script reads resource IDs and endpoints from deployment outputs instead of
 hard-coding them. Results and optional AKS state are in the ignored `output/`
