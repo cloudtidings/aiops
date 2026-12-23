@@ -585,7 +585,7 @@ access is verified:
 | `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. The [receiver identity](#event-hubs-receiver) is discovered automatically. This does **not** implement Eventstream/Kafka ingestion or projections. |
 | `ENABLE_APPS` | Requires the on-call prerequisites above, [Rayfin setup and user sign-in](#rayfin-token-storage) and permission to create or update the Entra SPA registration. Installs shared KQL, deploys both apps, configures live access, then redeploys. RTI AIOps uses `combined` even when catalog sync or Activator deployment is disabled. See [the app guide](mock-apps.md). |
 | `AZMON_AUTH_MODE` | `WorkspaceIdentity` (default) or `ServicePrincipal`. Controls every enabled Azure Monitor stage, not the two independent Fabric bootstrap grants. |
-| `ENABLE_AZMON_IDENTITY` | Grants and verifies the connection role on the selected Log Analytics workspace for the deployment SP or the Fabric workspace identity. Provisions the latter if missing. Does not create credentials. |
+| `ENABLE_AZMON_IDENTITY` | Grants and verifies the connection-creation role and **Reader** for table discovery on the selected Log Analytics workspace for the deployment SP or the Fabric workspace identity. Provisions the latter if missing. Does not create credentials. |
 | `ENABLE_AZMON_CONNECTION` | Automatically find and reuse a matching connection. Set `AZMON_CONNECTION_ID` to pin one or `AZMON_CONNECTION_NAME` to allow creation if missing. Both modes [ensure connection Owner](#create-the-azure-monitor-connection) for the deployment app and Fabric admin. SP mode also grants the Key Vault reader Owner and needs vault and secret names for creation. |
 | `ENABLE_AZMON_CATALOG` | Mirrors **all current and future tables** at the root scope and registers materialized tables in the [existing Eventhouse](#use-the-existing-eventhouse) on each run. Set `AZMON_CATALOG_NAME` and, for SP mode only, `FABRIC_SP_PROFILE`. Without the connection stage, also supply `AZMON_CONNECTION_ID` and `LOG_ANALYTICS_WORKSPACE_ID` (customer GUID). |
 | `ENABLE_MONITORING` | Installs monitoring KQL and reconciles **stopped** rules. Requires Node.js 24+ and approved `AIOPS_EMAIL` and `AIOPS_TEAMS` recipients. Delivery canary and enabling notifications remain separate approvals. |
@@ -754,8 +754,8 @@ end-to-end acceptance have not been executed for this repository.
   Contributor alone is insufficient. For a new group, the caller must inherit
   the necessary permissions, or an administrator can pre-create the group
   and grant access there. The Azure Monitor identity stage also
-  needs permission to manage the custom role definition at the source group
-  and assign it at the Log Analytics workspace. A subscription administrator may need
+  needs permission to create a missing custom role definition at the source group
+  and assign missing roles at the Log Analytics workspace. A subscription administrator may need
   to register the required providers: `Microsoft.ManagedIdentity`,
   `Microsoft.Dashboard`, `Microsoft.App`, `Microsoft.OperationalInsights`,
   `Microsoft.Insights`, and `Microsoft.Fabric` when creating a capacity.
@@ -973,20 +973,24 @@ collector's managed identity.
   and, for a new connection, create connections. Use the two
   [Azure CLI profiles](#sign-in-and-check-permissions) above.
 
-The identity stage needs permission to create a missing custom Azure role
-at the source resource-group scope and assign it on the Log Analytics workspace.
-If you disable this stage, prepare the identity and source access first.
-Review the
-[Microsoft mirroring tutorial](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial)
-and use only a Log Analytics workspace you are authorized to expose.
+The identity stage verifies two Azure roles for the **connection identity**,
+even when reusing a connection. It assigns missing roles only on the selected
+Log Analytics workspace:
 
-The selected identity receives a custom Azure role with only
-workspace read, query read, and role-assignment write actions. The role definition
-is available within the source resource group, but the role assignment is scoped
-to the single specified Log Analytics workspace. **Role-assignment write is
-privileged:** it can grant other access at that scope. Azure Monitor table-level
-restrictions do not automatically carry over to Fabric; review access to the
-Fabric workspace and mirrored data before proceeding.
+- The custom [connection-creation role](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor#security-and-permissions)
+  grants workspace read, query read and role-assignment write. Its definition
+  is available in the source resource group. **Role-assignment write is
+  privileged:** it can grant other access at that scope.
+- The built-in **Reader** role lets the connection identity
+  [enumerate tables](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-troubleshoot#a-table-is-missing-from-the-mirrored-item).
+  This includes `Microsoft.OperationalInsights/workspaces/tables/read`.
+  Reader alone does not authorize connection creation.
+
+If you disable this stage, prepare the identity and source access first.
+Reusing a Fabric connection does not verify its identity's Azure read access.
+Azure Monitor table-level restrictions do not automatically carry over to
+Fabric. Review the [mirroring tutorial](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial)
+and use only a workspace you are authorized to expose.
 
 For a standalone **preview**, choose the appropriate mode and pass the
 existing Fabric workspace ID:
@@ -1010,6 +1014,11 @@ python3 scripts/setup-azmon-deployment-identity.py \
 
 # After reviewing the scope and permissions above, rerun with --apply.
 ```
+
+If an earlier setup granted only the custom role, the standalone helper with
+`--apply` adds Reader without changing the custom role or recreating the
+connection. Allow Azure RBAC changes to propagate, then retry the
+[catalog-only sync](#use-the-existing-eventhouse).
 
 In standalone `ServicePrincipal` mode only, omit `--app-id` to request a new
 registration. This requires Entra app and SP creation rights. If a later step
@@ -1209,8 +1218,8 @@ to the configured name and `connectionId` in `azmon-connection.local.json`.
 Use the matching item's top-level `id`, not the connection ID.
 
 If setup says **no catalog was created**, there is no new status URL.
-Verify recent streaming data and the connection identity's read access to
-Log Analytics, then run the catalog-only steps below. A metadata refresh
+Verify recent streaming data and the [connection identity's Reader access](#identity-for-azure-monitor-mirroring)
+to Log Analytics, then run the catalog-only steps below. A metadata refresh
 does not create the item or register tables in this Eventhouse.
 
 To preview or reconcile **only this stage** after bootstrap, set the IDs from
@@ -1252,7 +1261,7 @@ tables. **Rerun this stage when new tables appear**: the catalog scope is
 automatic, but registrations in this database are reconciled per run.
 See [verification and business data](aiops-monitoring.md#combine-telemetry-with-business-data).
 
-Remove the role assignment, custom role definition if unused, Fabric workspace
+Remove the role assignments created by setup, custom role definition if unused, Fabric workspace
 role, and app registration separately when no longer needed. Deleting the resource
 group alone does not remove the Fabric role or Entra application.
 

@@ -355,8 +355,9 @@ For a same-tenant deployment, Microsoft recommends a
 instead of personal credentials. Sign in as the approved user and follow the
 [standalone identity and connection steps](deployment.md#identity-for-azure-monitor-mirroring)
 with `AZMON_AUTH_MODE=WorkspaceIdentity`. Separately approve provisioning
-the identity as workspace Admin and granting the [connection creation role](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor#create-connection-permissions)
-at the LAW scope. Reader alone is not sufficient.
+the identity as workspace Admin and granting the [connection creation role](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor#security-and-permissions)
+and **Reader** for table discovery at the LAW scope. Reader alone is not
+sufficient to create the connection.
 
 For the restricted preview above, replace the `--auth-mode` line (including
 `--app-id`) with `'--auth-mode', 'WorkspaceIdentity',` and use the verified workspace

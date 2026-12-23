@@ -600,7 +600,8 @@ def ensure_catalog(args, client, workspace, connection):
             if not setup_attempt:
                 reason += (
                     " Only tables with recent streaming data appear in discovery. "
-                    "Verify the selected Log Analytics workspace and retry after new logs arrive. "
+                    "Verify the connection identity has Reader on the selected Log Analytics workspace. "
+                    "Allow time for role changes to propagate before retrying. "
                     "The demo sends OpenTelemetry directly to Eventhouse, not to Log Analytics."
                 )
             raise EmptyRootDiscovery(reason)

@@ -606,8 +606,9 @@ class CatalogTests(unittest.TestCase):
         for apply in (False, True):
             with self.subTest(apply=apply):
                 client = Client(tables=False)
-                with self.assertRaisesRegex(catalog.bootstrap.FabricError, "recent streaming data"):
+                with self.assertRaisesRegex(catalog.bootstrap.FabricError, "recent streaming data") as error:
                     self.deploy(arguments(apply=apply), client)
+                self.assertIn("connection identity has Reader", str(error.exception))
                 self.assertEqual(client.sleep.call_count, 1 if apply else 0)
                 self.assertFalse(client.creates)
 

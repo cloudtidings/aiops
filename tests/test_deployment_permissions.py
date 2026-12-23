@@ -823,6 +823,8 @@ class PermissionTests(unittest.TestCase):
                                     LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
                                     LOG_ANALYTICS_WORKSPACE_ID=WORKSPACE)
         self.assertEqual(code, 0, text)
+        self.assertIn("UNVERIFIED: Identity setup is disabled", text)
+        self.assertIn("Reader", text)
         self.assertNotIn(f"/connections/{CONNECTION}/roleAssignments",
                          [call.args[0] for call in self.client.list_all.call_args_list])
 

@@ -339,7 +339,7 @@ show_plan() {
       printf 'Service Principal: verify or grant connection Owner for the Key Vault reader user.\n'
     fi
     if [[ "$ENABLE_AZMON_IDENTITY" == true ]]; then
-      printf 'Grant the selected identity read, query/read and privileged roleAssignments/write only on this Log Analytics workspace.\n'
+      printf 'Grant the selected identity Reader for table discovery and the connection role (read, query/read and privileged roleAssignments/write) only on this Log Analytics workspace.\n'
     fi
     if [[ "$ENABLE_AZMON_CONNECTION" == true ]]; then
       printf 'Azure Monitor connection: %s. Existing connections must match the selected source and credential.\n' \
@@ -566,7 +566,7 @@ if [[ "$mode" == --interactive ]]; then
   fi
   if [[ "$ENABLE_AZMON_IDENTITY" == true && "$AZMON_AUTH_MODE" == WorkspaceIdentity ]]; then
     confirm "Provision a workspace identity for $WORKSPACE_NAME if missing?"
-    confirm "Grant that identity the connection role including roleAssignments/write on $LOG_ANALYTICS_WORKSPACE if missing?"
+    confirm "Grant that identity Reader for table discovery and the connection role (including roleAssignments/write) on $LOG_ANALYTICS_WORKSPACE if missing?"
   fi
   confirm 'Apply this deployment? Resources may incur charges'
 fi
@@ -1018,8 +1018,9 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
       printf 'Warning: Setup finished with Azure Monitor sync pending. '
       if [[ "$catalog_pending" == empty ]]; then
         printf 'No Log Analytics tables were discovered.\n'
-        printf 'Verify the Log Analytics source (%s / %s) and send fresh logs there. The OTLP demo writes directly to Eventhouse.\n' \
-          "$LOG_ANALYTICS_RESOURCE_GROUP" "$LOG_ANALYTICS_WORKSPACE"
+        printf 'Verify recent streaming data in %s / %s and Reader access for the %s connection identity. Allow time for Azure role changes to propagate.\n' \
+          "$LOG_ANALYTICS_RESOURCE_GROUP" "$LOG_ANALYTICS_WORKSPACE" "$AZMON_AUTH_MODE"
+        printf 'The OTLP demo writes directly to Eventhouse, not to Log Analytics.\n'
       else
         printf 'Some discovered Log Analytics tables are still materializing.\n'
         printf 'Check the pending tables in the mirrored catalog. Allow up to 15 minutes for their OneLake paths to appear.\n'
