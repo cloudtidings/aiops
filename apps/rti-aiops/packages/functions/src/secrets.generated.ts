@@ -25,6 +25,7 @@ declare module '@microsoft/fabric-user-data-functions' {
     AIOPS_DATA_AGENT_NAME: string;
     AIOPS_KQL_DATABASE: string;
     AIOPS_KQL_QUERY_URI: string;
+    AIOPS_MIRROR_REFRESH_OPERATORS: string;
     AIOPS_OPS_AGENT_NAME: string;
     SRE_CALLER_CLIENT_ID: string;
     SRE_CALLER_CLIENT_SECRET: string;

@@ -2,6 +2,7 @@ import type { LucideIcon } from 'lucide-react';
 import type { MirrorInventory } from '@telemetry';
 import { formatClock, formatPercent } from '../../../../../telemetry/client/format.ts';
 import { requestTotals, type SourceRow } from '../lib/evidence';
+import { href, paths } from '../lib/router';
 import { Card } from './ui';
 
 export function Reading({ row }: { row: SourceRow }) {
@@ -40,7 +41,10 @@ export function SourcePanel({ title, icon, rows, totals, missing, unregistered, 
       {inventory?.state === 'ready' && (
         <>
           {!inventory.registered.length ? (
-            <p className="table-meta">No mirror tables registered in this Eventhouse. Verify that Log Analytics is receiving new records, then run the catalog-only sync from setup.</p>
+            <p className="table-meta">
+              No mirror tables registered in this Eventhouse. <a href={href(paths.settings())}>Check mirroring in Settings</a> and verify that Log Analytics is receiving new records.
+              Have the deployment operator run the catalog-only sync. Metadata refresh alone does not register tables.
+            </p>
           ) : !!unregistered?.length && <p className="table-meta">Not registered: {unregistered.join(', ')}.</p>}
           {!!inventory.failed.length && <p className="table-meta" role="status">Could not read: {inventory.failed.join(', ')}. Check OneLake access and table schemas.</p>}
         </>

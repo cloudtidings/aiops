@@ -297,7 +297,10 @@
 .source-panel .stats div + div { border-left: 1px solid var(--border); }
 .source-panel dt, .source-panel .detail { color: var(--text-2); font-size: 12px; }
 .source-panel dd { font-size: 20px; line-height: 28px; font-weight: 600; }
-.source-panel .table-wrap { max-height: 28rem; }
+.mirror-tools { overflow-wrap: anywhere; }
+.mirror-tools .code__title { white-space: normal; }
+.mirror-tools .code pre { white-space: pre-wrap; }
+.mirror-tools .table-wrap, .source-panel .table-wrap { max-height: 28rem; }
 .source-panel td, .source-panel .table-meta { overflow-wrap: anywhere; }
 .source-panel time, .source-panel code { white-space: nowrap; }
 .source-panel .detail { display: block; }

@@ -18,6 +18,7 @@ export const OPTIONAL_SECRETS = [
   'SRE_MAX_INVESTIGATIONS_PER_HOUR',
   'AIOPS_DATA_AGENT_NAME',
   'AIOPS_OPS_AGENT_NAME',
+  'AIOPS_MIRROR_REFRESH_OPERATORS',
 ] as const;
 
 export type SecretName = (typeof REQUIRED_SECRETS)[number] | (typeof OPTIONAL_SECRETS)[number];

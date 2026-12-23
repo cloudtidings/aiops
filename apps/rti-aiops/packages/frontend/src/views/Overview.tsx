@@ -120,7 +120,7 @@ export function Overview() {
           Refresh checks all registered mirror tables in Eventhouse. It does not sync the Azure Monitor catalog. Additional table samples do not affect monitor totals.
         </p>}
         <p className="muted small">Monitors use request history. Logs and metrics provide supporting evidence. Empty inputs and query failures are not healthy signals.</p>
-        <p className="muted small">Profiles come from OnCallRoster. Team and schedule templates require configuration. Page timelines and actions remain simulations; only published Fabric alerts execute externally.</p>
+        <p className="muted small">Profiles come from OnCallRoster. Team and schedule templates require configuration. Page timelines and actions remain simulations. Published alerts and confirmed catalog refreshes run in Fabric.</p>
       </Card>}
 
       {panels && <div className={panels.mirror ? 'grid grid--split' : 'grid'}>

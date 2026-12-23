@@ -228,8 +228,9 @@ for inspection only; they do not change normalized log counts, alerts or
 request totals. Request and failure totals cover all services in the window.
 A matching request appears in both panels and once in monitor history.
 
-**Refresh** rereads Eventhouse. It does not sync the Azure Monitor connection
-or register new tables. If none are registered, first verify recent streaming
+**Overview > Refresh** rereads Eventhouse. It does not sync the Azure Monitor
+catalog or register new tables. Use [Settings > Troubleshooting](#troubleshoot-the-azure-monitor-mirror)
+to check the catalog. If no tables are registered, first verify recent streaming
 data in the selected Log Analytics workspace. The OTLP demo writes directly to
 Eventhouse. Have the deployment operator preview and apply the
 [catalog-only sync](deployment.md#use-the-existing-eventhouse), then select
@@ -299,8 +300,8 @@ a hosting URL between the apps' configurations.
    `rti-oncall`. Then deploy
    static content from `apps/rti-aiops` with
    `npx @microsoft/rayfin-cli@2.1.0 up staticapp deploy --skip-build`. Use the existing
-   deployment record. If the item has no deployed Functions (the alert panel
-   reports this explicitly), first run
+   deployment record. If Functions are new or have changed (including the
+   `catalogMirroring` function), first run
    `npm --prefix apps/rti-aiops/packages/functions test` from the repository
    root, then `npx @microsoft/rayfin-cli@2.1.0 up functions deploy` from
    `apps/rti-aiops`. The standalone Functions entry point is compiled under
@@ -470,6 +471,44 @@ They still **do not** persist `OnCallPages`/`OnCallPageEvents`, send
 notifications, or control a real Power Automate flow. Invented manual pages and
 simulated human acknowledgments are disabled in this standalone app. Published
 Activator alerts remain the separate execution path described below.
+
+### Troubleshoot the Azure Monitor mirror
+
+In RTI AIOps, open **Settings > Troubleshooting** (`#/settings`). Select
+**Sign in to Fabric** if prompted, then **Find catalogs**. Select the Azure
+Monitor catalog in the app workspace, or paste its item ID, **not** the
+connection ID. A single match is selected automatically.
+
+- [Get mirroring status](https://learn.microsoft.com/en-us/rest/api/fabric/mirroredcatalog/monitoring/get-mirroring-status)
+  shows the catalog state, last sync attempt and any error code.
+- [List tables mirroring status](https://learn.microsoft.com/en-us/rest/api/fabric/mirroredcatalog/monitoring/list-tables-mirroring-status)
+  reads all pages. With live combined inputs, compare each table name with
+  the latest Eventhouse inventory. A name match alone does not prove that
+  the table is readable or contains recent rows.
+- [Refresh catalog metadata](https://learn.microsoft.com/en-us/rest/api/fabric/mirroredcatalog/refresh/refresh-catalog-metadata)
+  requires confirmation. The app polls accepted requests for up to a minute.
+  If completion is unconfirmed, check status before retrying. A successful
+  refresh does not backfill data or [register external Delta tables](deployment.md#use-the-existing-eventhouse).
+
+**Copy Azure CLI commands** works without a Rayfin session. Use `az login`
+with your own authorized account. Before a catalog is selected, the panel
+provides a lookup command. Each list command returns one page.
+
+Deploy both Functions and the frontend to the existing `rti-aiops-app` item.
+The authenticated `catalogMirroring` function uses the app owner's Fabric
+permissions. Only share Execute access with users trusted to see catalog and
+table names and status in that workspace. Listing needs workspace Viewer;
+status needs catalog read access. Refresh also needs catalog write access and
+is **disabled by default**. To enable it, run the following from
+[`apps/rti-aiops`](../apps/rti-aiops/) and enter approved Fabric sign-in
+emails at the masked prompt (comma-separated; `@domain` allows the whole domain):
+
+```bash
+npx @microsoft/rayfin-cli@2.1.0 secret set AIOPS_MIRROR_REFRESH_OPERATORS
+```
+
+This allow-list applies only to in-app refresh, not to CLI calls or SRE Agent
+access. The app does not need database administrator permissions.
 
 ### Alert rules built in the app
 

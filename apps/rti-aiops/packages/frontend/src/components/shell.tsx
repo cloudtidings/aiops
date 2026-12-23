@@ -137,7 +137,7 @@ function TopBar({ onMenu, menuOpen }: { onMenu: () => void; menuOpen: boolean })
           <Bell size={18} />
           {open > 0 && <span className="topbar__count" aria-hidden>{open}</span>}
         </a>
-        <a className="icon-btn topbar__settings" href={href(paths.settings())} aria-label="Notification settings">
+        <a className="icon-btn topbar__settings" href={href(paths.settings())} aria-label="Settings">
           <Settings size={18} />
         </a>
         {onCall && (

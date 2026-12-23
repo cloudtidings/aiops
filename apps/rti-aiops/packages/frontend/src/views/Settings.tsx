@@ -1,8 +1,9 @@
 import { AlarmClock, Bell, Contact, Mail, MessageSquare, Phone, Smartphone, UserCog } from 'lucide-react';
 import { DAY, dateTime, duration, shiftsFor, type Channel, type NotificationRule, type Urgency } from '@oncall';
+import { MirrorTroubleshooting } from '../components/MirrorTroubleshooting';
 import { Card, CapabilityList, CodeBlock, Disclosure, Person, SupportBadge, ViewHeader } from '../components/ui';
 import { capability, CHANNEL_FABRIC, CHANNEL_ROUTE } from '../lib/fabric';
-import { useOnCall } from '../lib/oncall';
+import { useData, useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
 
 const CHANNEL_ICON: Record<Channel, typeof Bell> = { push: Bell, chat: MessageSquare, email: Mail, sms: Smartphone, voice: Phone };
@@ -32,7 +33,8 @@ function RuleList({ rules, urgency }: { rules: NotificationRule[]; urgency: Urge
 }
 
 export function Settings() {
-  const { me, model, lk, now } = useOnCall();
+  const { me, model, lk, now, liveAlerts } = useOnCall();
+  const { bundle } = useData();
   const shifts = shiftsFor(me.id, model.schedules, now, now + 14 * DAY).slice(0, 6);
   const channels = capability('channels');
   const badge = channels ? <SupportBadge support={channels.support} /> : undefined;
@@ -43,9 +45,11 @@ export function Settings() {
 
   return (
     <>
-      <ViewHeader eyebrow="OnCallRoster table · your profile" title="Notification settings">
-        How the paging flow reaches {me.name}. Preferences live in OnCallRoster.Preferences and are read by the flow on every step.
+      <ViewHeader eyebrow="Azure Monitor mirror · your profile" title="Settings">
+        Troubleshoot mirroring and review how the paging flow reaches {me.name}. The flow reads OnCallRoster.Preferences at every step.
       </ViewHeader>
+
+      <MirrorTroubleshooting key={liveAlerts.connected ? liveAlerts.email : 'signed-out'} session={liveAlerts} inventory={bundle?.mirrorInventory} />
 
       <div className="grid grid--main">
         <div className="stack">

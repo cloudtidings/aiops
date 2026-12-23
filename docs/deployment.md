@@ -1115,22 +1115,25 @@ Connection creation alone does not create a mirrored item or enable an agent.
 Fabric [lists only tables that recently received streaming data](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial#select-tables-to-expose).
 With `ENABLE_AZMON_CATALOG=true`, `setup.sh` scans the **entire source** twice:
 
-1. Before app publishing and agent setup, it retries empty discovery or
-   incomplete mirroring once after 30 seconds. It registers every discovered
-   table with a running mirror and a verified OneLake path. The other stages
-   can use OpenTelemetry and any registered tables while the rest sync.
+1. Before app publishing and agent setup, it retries a pending first sync,
+   empty discovery or incomplete mirroring once after 30 seconds. A catalog
+   or table can report `Stopped` before its first sync. Setup waits only if
+   there is no error, prior sync or successful update. It registers tables
+   only when the catalog and table are both `Running` and the OneLake path
+   exists. The other stages can use OpenTelemetry and any registered tables.
 2. After the selected stages finish, it scans again, even if the first scan
    was complete or monitoring is disabled. It registers newly available tables
-   and reports how many it verified. If discovery is still empty or some
-   tables are still materializing, **setup exits successfully with a warning**
-   and prints sync instructions. For a partial sync it also lists the pending
-   table names.
+   and reports how many it verified. If the first sync is still pending,
+   discovery is empty or tables are still materializing, **setup exits
+   successfully with a warning** and prints sync instructions. For a partial
+   sync it also lists the pending table names.
 
 The monitoring preflight checks `AppRequests`, `AppTraces` and `ContainerLogV2`
 as optional inputs, not as a catalog inventory. An input absent from source
 discovery does not make a completed sync incomplete. Disabling catalog sync
-still allows combined queries. Permission failures, failed mirroring, conflicting
-registrations and query errors still stop setup.
+still allows combined queries. Permission failures, failed or unknown mirror
+states, a stop after a previous sync, conflicting registrations and query
+errors still stop setup.
 
 Confirm `LOG_ANALYTICS_WORKSPACE` and `LOG_ANALYTICS_RESOURCE_GROUP` and send
 fresh logs to that source. The demo sends OpenTelemetry directly to Eventhouse,
@@ -1208,6 +1211,11 @@ and read access. Because the external tables use `;impersonate`, also verify
 database and OneLake read access as each app viewer, rule owner and agent.
 Do not give readers administrative rights.
 
+In RTI AIOps, [Settings > Troubleshooting](mock-apps.md#troubleshoot-the-azure-monitor-mirror)
+can check catalog and table statuses, refresh metadata and copy the equivalent
+Azure CLI commands. If the catalog is running but the app reports zero registered
+tables, use the catalog-only steps below, not another metadata refresh.
+
 **`ItemNotFound` on status or refresh:** After verifying a new or existing
 catalog, the catalog helper prints its [Get Mirroring Status](https://learn.microsoft.com/en-us/rest/api/fabric/mirroredcatalog/monitoring/get-mirroring-status)
 URL. This read-only `GET` checks the mirror; it does not start a sync.
@@ -1251,8 +1259,9 @@ once it has materialized.
 The standalone command is stricter than `setup.sh`: preview checks once,
 and `--apply` retries empty discovery once after 30 seconds before creating a
 catalog. For an existing or newly created catalog, `--apply` waits up to
-15 minutes for discovery, running table statuses and OneLake directories to
-agree before registering anything. Empty or incomplete results are errors.
+15 minutes for first sync, discovery, running table statuses and OneLake
+directories to agree before registering anything. Empty or incomplete results
+at the deadline are errors.
 The helper infers schemas from Delta logs, refuses conflicting
 names or unverifiable sources, enables acceleration and probes each table for
 at most one row. `no-data` means a successful empty read, not proof of ingestion.

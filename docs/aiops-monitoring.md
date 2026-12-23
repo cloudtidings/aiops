@@ -331,7 +331,9 @@ the catalog helper's OneLake table paths and `;impersonate` access. It reuses
 normalized samples and reads up to two recent `TimeGenerated` rows per
 remaining table, including custom logs. A failed inventory or table read is
 shown separately from an empty window. These extra samples are not inputs to
-monitoring functions. **Refresh** repeats the reads, not the catalog sync.
+monitoring functions. **Overview > Refresh** repeats the reads, not the catalog
+sync. Use [Settings > Troubleshooting](mock-apps.md#troubleshoot-the-azure-monitor-mirror)
+to check catalog and per-table status separately from Eventhouse registration.
 
 For [standalone deployment](mock-apps.md#rti-aiops-real-user-roster), set
 `VITE_AIOPS_SOURCES=combined` alongside the public Entra/Kusto settings.
