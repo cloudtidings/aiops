@@ -40,7 +40,7 @@ Use the existing Azure CLI and Bicep workflow, not a new deployment stack.
   validate the four on-call tables, grant Database Viewer and Table Ingestor
   on `OnCallRoster` only, then verify the assignments before app publication.
   Never infer the app audience from the deployment or admin account.
-- Offer private vault provisioning in baseline and custom modes, off by
+- Offer private vault provisioning during interactive setup, off by
   default. Use the monitoring resource group for a Standard RBAC vault
   with soft delete, purge protection and public network access disabled.
   Join an existing non-delegated subnet in the selected subscription. Use

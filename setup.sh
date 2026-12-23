@@ -165,33 +165,11 @@ for flag in "${flags[@]}" DEPLOY_KEY_VAULT; do
   [[ "${!flag}" == true || "${!flag}" == false ]] || fail "$flag must be true or false."
 done
 
-selection=current
 choose_components() {
   local flag
   printf '\nComponents:\n' >&2
-  printf '  baseline - mirror Azure Monitor (all current and future tables); choose dashboards and Operations Agent\n' >&2
-  printf '  custom   - choose each stage (Enter keeps its configured value)\n' >&2
-  printf '  current  - use environment switches as-is (default on except private vault)\n' >&2
-  while true; do
-    ask 'Components [baseline]'
-    case "${REPLY,,}" in
-      ''|baseline) selection=baseline; break ;;
-      custom) selection=custom; break ;;
-      current) return ;;
-      *) printf 'Enter baseline, custom or current.\n' >&2 ;;
-    esac
-  done
   for flag in "${flags[@]}"; do
-    if [[ "$selection" == baseline ]]; then
-      case "$flag" in
-        ENABLE_AZMON_IDENTITY|ENABLE_AZMON_CONNECTION|ENABLE_AZMON_CATALOG)
-          printf -v "$flag" '%s' true; continue ;;
-        DEPLOY_*) ;;
-        ENABLE_OPS_AGENT)
-          printf 'Fabric Operations Agent needs Node.js 24+ and a signed-in user. It can use OpenTelemetry before mirrored tables are available.\n' >&2 ;;
-        *) printf -v "$flag" '%s' false; continue ;;
-      esac
-    elif [[ "$ENABLE_AKS" == false && ( "$flag" == PROVISION_AKS || "$flag" == ENABLE_RUM ) ]]; then
+    if [[ "$ENABLE_AKS" == false && ( "$flag" == PROVISION_AKS || "$flag" == ENABLE_RUM ) ]]; then
       printf -v "$flag" '%s' false
       continue
     elif [[ "$flag" == ENABLE_AKS_CONTAINER_INSIGHTS && "$PROVISION_AKS" == false ]]; then
@@ -244,7 +222,7 @@ if [[ "$ENABLE_AZMON_IDENTITY" == true || "$ENABLE_AZMON_CONNECTION" == true || 
 fi
 if [[ "$azmon_enabled" == true && "$AZMON_AUTH_MODE" == WorkspaceIdentity ]]; then
   [[ "$DEPLOY_KEY_VAULT" == false ]] || fail 'WorkspaceIdentity does not use SP secrets. Set DEPLOY_KEY_VAULT=false.'
-elif [[ "$mode" == --interactive && "$selection" != current ]]; then
+elif [[ "$mode" == --interactive ]]; then
   prompt_switch DEPLOY_KEY_VAULT 'DEPLOY_KEY_VAULT (private endpoint and create-only SP secret)'
 fi
 flags+=(DEPLOY_KEY_VAULT)
@@ -286,7 +264,7 @@ show_plan() {
   printf 'Fabric: create or reuse %s; verify Contributor for AZURE_DEPLOYMENT_APP_ID and Admin for FABRIC_ADMIN_PRINCIPAL_ID (%s) before integration checks.\n' "$WORKSPACE_NAME" "$FABRIC_ADMIN_PRINCIPAL_TYPE"
   printf 'Fabric capacity: %s; Eventhouse / database: %s / %s\n' "${FABRIC_CAPACITY_ID:-<FABRIC_CAPACITY_ID>}" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
   printf 'Preflight installs missing Bicep and required Azure CLI extensions in the active CLI profile.\n'
-  printf 'Baseline: local dependencies -> read-only permission check -> workspace access -> register providers -> create missing resource groups -> verify demo access -> Azure foundation -> Eventhouse and database -> verified ingestor grant -> collector -> separate demo job\n'
+  printf 'Core steps: local dependencies -> read-only permission check -> workspace access -> register providers -> create missing resource groups -> verify demo access -> Azure foundation -> Eventhouse and database -> verified ingestor grant -> collector -> separate demo job\n'
   for flag in "${flags[@]}"; do
     printf '%s=%s\n' "$flag" "${!flag}"
   done

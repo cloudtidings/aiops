@@ -110,13 +110,16 @@ After signing in, run the guided Bicep deployment in Bash (Git Bash on Windows):
 bash setup.sh --interactive
 ```
 
-**Baseline** and full setup reuse the selected Log Analytics workspace for
-platform diagnostics and optional RUM. Setup creates the named workspace only
-if it is missing. Both mirror **all current and future tables** from that
-workspace and default to **Fabric Workspace
-Identity**: sign in as a user in the same tenant, without an SP profile or
-client secret. **Service Principal** remains an explicit option. Choose
-**custom** to select individual stages or omit mirroring.
+Choose each stage when prompted. Enter keeps the displayed setting, including
+any environment override. By default, all stages except private Key Vault are
+enabled, including AKS provisioning, demo execution and schema updates.
+
+Setup reuses the selected Log Analytics workspace for platform diagnostics
+and optional RUM, creating it only if missing. Azure Monitor mirroring includes
+**all current and future tables** and defaults to **Fabric Workspace Identity**:
+sign in as a user in the same tenant, without an SP profile or client secret.
+**Service Principal** remains an explicit option. To omit mirroring, answer
+`n` to all three `ENABLE_AZMON_*` prompts.
 
 RTI AIOps and the Fabric agents use OpenTelemetry together with available
 Azure Monitor tables. With catalog sync enabled, setup registers every ready
@@ -125,8 +128,8 @@ finish. Empty discovery or tables still syncing do not block app publishing
 or agent setup. If either persists, setup prints
 [sync instructions](docs/deployment.md#create-the-mirrored-catalog).
 
-Press Enter to accept the displayed defaults. Review the summary and type
-`yes` to deploy. Pressing Enter at the final prompt cancels. See
+Review the summary and type `yes` to deploy. Pressing Enter at the final
+prompt cancels. See
 [sign-in and permissions](docs/deployment.md#sign-in-and-check-permissions)
 and [private Key Vault setup](docs/deployment.md#optional-private-key-vault).
 
@@ -143,7 +146,7 @@ setup looks for a matching [Azure Monitor connection](docs/deployment.md#create-
 before creating one and verifies or grants both principals **Owner**.
 Leave `AZMON_CONNECTION_NAME` unset to reuse only, or supply a name to allow
 creation if no match is visible. For a new workspace with `--apply`, use
-the [baseline-only settings](docs/deployment.md#main-deployment-script):
+the [new workspace example](docs/deployment.md#main-deployment-script):
 the unattended defaults include AKS, demo execution, and integrations that require
 existing Fabric tables and permissions. Setup creates or reuses a separate
 demo resource group for the synthetic job and optional AKS cluster and verifies
@@ -173,7 +176,7 @@ Choose the [Bicep deployment guide](docs/deployment.md) or
 
 For a manual deployment, use the resource group containing `DEMO_JOB_NAME`.
 The main script uses `DEMO_RESOURCE_GROUP` and starts one execution when
-`RUN_DEMO=true`. The interactive baseline creates the job without starting it.
+`RUN_DEMO=true`. Choose `n` for `RUN_DEMO` to create the job without starting it.
 
 ```shell
 az containerapp job start \

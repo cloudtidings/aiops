@@ -10,7 +10,7 @@ Azure resource.
 
 ## Main deployment script
 
-[`setup.sh`](../setup.sh) orchestrates the baseline and optional integrations.
+[`setup.sh`](../setup.sh) orchestrates the core deployment and optional integrations.
 Run it with Bash (Git Bash on Windows), not `source`. It uses the existing
 Azure CLI login and individual Python deployment tools. It does not sign you
 in. When deploying both apps and SRE grants, it can create a missing
@@ -28,23 +28,18 @@ bash setup.sh --interactive
 ```
 
 Setup asks for missing IDs and shows editable defaults for the administrator
-type, resource groups, region, workspace, Eventhouse and database. Press Enter
-to keep a value in brackets. Choose a component set:
+type, resource groups, region, workspace, Eventhouse and database. It then
+asks about each applicable [integration stage](#integration-stages). Enter
+keeps the value in brackets, including any environment override. Answer `n`
+to skip a stage. Disabling AKS also skips provisioning, Container Insights
+and RUM. To create the demo job without starting it, answer `n` for `RUN_DEMO`.
 
-- **baseline** (default): set up the Azure Monitor identity, connection and
-  mirrored catalog. Choose Grafana, Fabric dashboards and Fabric Operations
-  Agent. Setup creates the collector and demo job without starting the job,
-  updating the baseline schema or enabling other integrations.
-  **Operations Agent defaults to Yes** (`ENABLE_OPS_AGENT=true`). It can use
-  OpenTelemetry before any Azure Monitor tables are available.
-- **custom**: choose each stage. Disabling AKS also disables provisioning and RUM.
-- **current**: use the same stage switches as `--apply`, including their defaults.
-
-Both baseline and full setup mirror **all current and future tables** from the
-selected Log Analytics workspace and register them in the target Eventhouse.
+With `ENABLE_AZMON_CATALOG=true`, setup mirrors **all current and future tables**
+from the selected Log Analytics workspace and registers them in the target Eventhouse.
 Use a source with [recent streaming data](#create-the-mirrored-catalog).
 Review the data exposure and capacity cost before confirming. To skip
-mirroring, use **custom** and disable all three `ENABLE_AZMON_*` stages.
+mirroring, disable all three `ENABLE_AZMON_*` stages. Operations Agent can
+use OpenTelemetry before any Azure Monitor tables are available.
 
 For Azure Monitor, press Enter for **2. Fabric Workspace Identity** (default,
 same tenant, no secret) or select **1. Service Principal**.
@@ -60,7 +55,8 @@ any Azure or Fabric calls. After confirmation, the same deployment steps and
 permissions as `--apply` apply.
 
 For non-interactive use, set environment variables instead. Missing required
-inputs stop `--apply`. This example selects the baseline for a **new workspace**:
+inputs stop `--apply`. This example enables mirroring and Operations Agent
+for a **new workspace**:
 
 ```bash
 export AZURE_TENANT_ID='<tenant UUID>'
@@ -81,7 +77,7 @@ export LOG_ANALYTICS_WORKSPACE='<source Log Analytics workspace name>'
 export AZMON_CONNECTION_NAME='<Fabric connection name>'
 export AZMON_CATALOG_NAME='<Fabric mirrored catalog name>'
 
-# Baseline only, without starting the synthetic job. Set RUN_DEMO=true to start it.
+# Create the synthetic job without starting it. Set RUN_DEMO=true to start it.
 export RUN_DEMO=false
 export DEPLOY_KEY_VAULT=false
 export AZMON_AUTH_MODE=WorkspaceIdentity
@@ -205,11 +201,11 @@ From the repository root, run:
 bash setup.sh --interactive
 ```
 
-Choose **baseline** or **custom**. Keep **Service Principal** for Azure
+Choose the stages you need. Keep **Service Principal** for Azure
 Monitor mirroring. The connection stage still needs a signed-in user in
 `KEY_VAULT_READER_PROFILE`, and Rayfin apps require a separate user sign-in.
 
-For **non-interactive setup**, first set all the baseline variables above,
+For **non-interactive setup**, first set the variables in the example above,
 skip the deployment user login and use the SP profile and mode above. For a
 new connection also set the [vault and secret names](#create-the-azure-monitor-connection).
 Run `bash setup.sh --plan`
@@ -471,7 +467,7 @@ bash setup.sh --check-permissions
 ### Optional private Key Vault
 
 For Service Principal mirroring, set `DEPLOY_KEY_VAULT=true` or opt in during
-**baseline** or **custom** setup. This is off by default and incompatible
+interactive setup. This is off by default and incompatible
 with Workspace Identity mirroring.
 The [vault helper](../scripts/setup-key-vault.py) runs after resource group
 creation. It uses [Bicep](../infra/optional/key-vault.bicep) with
@@ -503,12 +499,12 @@ Allow time for private DNS and RBAC propagation before retrying a failed read.
 
 ### Integration stages
 
-For `--plan`, `--apply` and the interactive **current** and **custom** choices,
-unset stage switches except `DEPLOY_KEY_VAULT` default to `true`, **including AKS provisioning, demo job
-execution and schema updates**. Configure the required inputs or explicitly
+In all modes, unset stage switches except `DEPLOY_KEY_VAULT` default to `true`,
+**including AKS provisioning, demo job execution and schema updates**.
+Configure the required inputs or explicitly
 disable unwanted stages before `--apply`. Disable RUM if you disable AKS.
 
-For a new workspace, use the baseline settings above first. Mirroring needs
+For a new workspace, start with the [example settings](#main-deployment-script). Mirroring needs
 an existing Log Analytics source; creating the Fabric workspace does not
 generate source telemetry. The following stages run **after** workspace
 access is verified:
