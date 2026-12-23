@@ -26,6 +26,7 @@ WORKSPACE = "55555555-5555-4555-8555-555555555555"
 GROUP = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/demo"
 SOURCE = GROUP + "/providers/Microsoft.OperationalInsights/workspaces/logs"
 ROLE_ID = GROUP + "/providers/Microsoft.Authorization/roleDefinitions/66666666-6666-4666-8666-666666666666"
+READER = "acdd72a7-3385-48ef-bd42-f606fba81ae7"
 
 
 def existing_role():
@@ -59,9 +60,9 @@ class Client:
 
 
 class Azure:
-    def __init__(self, existing_app=False, assignment=False, role=True):
+    def __init__(self, existing_app=False, assignments=(), role=True):
         self.existing_app = existing_app
-        self.assignment = assignment
+        self.assignments = set(assignments)
         self.role = role
         self.calls = []
 
@@ -81,16 +82,17 @@ class Azure:
             return [{"id": PRINCIPAL, "appId": APP}] if self.existing_app else []
         if args[:3] == ("ad", "sp", "create"):
             return {"id": PRINCIPAL}
-        if args[:3] == ("role", "assignment", "list"):
-            return [self.grant()] if self.assignment else []
-        if args[:3] == ("role", "assignment", "create"):
-            self.assignment = True
-            return self.grant()
+        if args[:2] == ("role", "assignment"):
+            role = args[args.index("--role") + 1]
+            definition = f"/subscriptions/{SUBSCRIPTION}/providers/Microsoft.Authorization/roleDefinitions/{READER}" \
+                if role == READER else role
+            grant = {"principalId": PRINCIPAL, "scope": SOURCE, "roleDefinitionId": definition}
+            if args[2] == "list":
+                return [grant] if role in self.assignments else []
+            if args[2] == "create":
+                self.assignments.add(role)
+                return grant
         raise AssertionError(args)
-
-    @staticmethod
-    def grant():
-        return {"principalId": PRINCIPAL, "scope": SOURCE, "roleDefinitionId": ROLE_ID}
 
 
 def arguments(**overrides):
@@ -106,13 +108,15 @@ def arguments(**overrides):
 class DeploymentIdentityTests(unittest.TestCase):
     def run_setup(self, args, azure, client):
         with patch.object(identity, "azure", azure), patch.dict(os.environ, AZURE_TENANT_ID=TENANT), \
-                redirect_stdout(io.StringIO()):
+                redirect_stdout(io.StringIO()) as output:
             identity.configure(args, client)
+        return output.getvalue()
 
     def test_preview_makes_no_changes(self):
         az = Azure()
         client = Client()
-        self.run_setup(arguments(), az, client)
+        output = self.run_setup(arguments(), az, client)
+        self.assertIn("Reader", output)
         self.assertFalse(client.mutations)
         self.assertFalse(any("create" in call for call in az.calls))
 
@@ -124,15 +128,16 @@ class DeploymentIdentityTests(unittest.TestCase):
         self.assertEqual(create.call_args.args[0]["AssignableScopes"], [GROUP])
         self.assertEqual(len(client.mutations), 1)
         self.assertEqual(client.mutations[0][2]["role"], "Contributor")
-        assignment = next(call for call in az.calls if call[:3] == ("role", "assignment", "create"))
-        self.assertEqual(assignment[assignment.index("--scope") + 1], SOURCE)
-        listing = next(call for call in az.calls if call[:3] == ("role", "assignment", "list"))
-        self.assertEqual(listing[listing.index("--scope") + 1], SOURCE)
-        self.assertNotIn("--all", listing)
+        self.assertEqual(az.assignments, {ROLE_ID, READER})
+        for call in az.calls:
+            if call[:2] == ("role", "assignment"):
+                self.assertEqual(call[call.index("--scope") + 1], SOURCE)
+                self.assertEqual(call[call.index("--assignee-object-id") + 1], PRINCIPAL)
+                self.assertNotIn("--all", call)
         self.assertFalse(any("credential" in call for call in az.calls))
 
     def test_reuses_explicit_identity_and_existing_grants(self):
-        az = Azure(existing_app=True, assignment=True)
+        az = Azure(existing_app=True, assignments=(ROLE_ID, READER))
         client = Client([{"principal": {"id": PRINCIPAL}, "role": "Contributor"}])
         self.run_setup(arguments(app_id=APP, apply=True), az, client)
         self.assertFalse(client.mutations)
@@ -150,10 +155,27 @@ class DeploymentIdentityTests(unittest.TestCase):
         self.run_setup(args, azure, client)
         self.assertEqual(client.mutations, [("POST", f"/workspaces/{WORKSPACE}/provisionIdentity", None)])
         self.assertFalse(any(call[0] == "ad" for call in azure.calls))
-        grant, = [call for call in azure.calls if call[:3] == ("role", "assignment", "create")]
-        for flag, expected in (("--assignee-object-id", PRINCIPAL), ("--role", ROLE_ID), ("--scope", SOURCE)):
-            self.assertEqual(grant[grant.index(flag) + 1], expected)
-        self.assertEqual(azure.calls[azure.calls.index(grant) + 1][:3], ("role", "assignment", "list"))
+        grants = [call for call in azure.calls if call[:3] == ("role", "assignment", "create")]
+        self.assertCountEqual([call[call.index("--role") + 1] for call in grants], [ROLE_ID, READER])
+        for grant in grants:
+            for flag, expected in (("--assignee-object-id", PRINCIPAL), ("--assignee-principal-type", "ServicePrincipal"),
+                                   ("--scope", SOURCE)):
+                self.assertEqual(grant[grant.index(flag) + 1], expected)
+            readback = azure.calls[azure.calls.index(grant) + 1]
+            self.assertEqual(readback[:3], ("role", "assignment", "list"))
+            self.assertEqual(readback[readback.index("--role") + 1], grant[grant.index("--role") + 1])
+
+    def test_existing_creator_gets_only_reader_once_without_changing_the_custom_role(self):
+        az = Azure(assignments=(ROLE_ID,))
+        client = Client(workspace_identity={"applicationId": APP, "servicePrincipalId": PRINCIPAL})
+        args = arguments(auth_mode="WorkspaceIdentity", apply=True)
+        self.run_setup(args, az, client)
+        self.run_setup(args, az, client)
+        grant, = [call for call in az.calls if "create" in call or "update" in call]
+        self.assertEqual(grant[:3], ("role", "assignment", "create"))
+        self.assertEqual(grant[grant.index("--role") + 1], READER)
+        self.assertEqual(grant[grant.index("--scope") + 1], SOURCE)
+        self.assertFalse(client.mutations)
 
     def test_workspace_identity_provisioning_requires_admin_and_a_confirmed_principal(self):
         args = arguments(auth_mode="WorkspaceIdentity", apply=True)
@@ -184,7 +206,7 @@ class DeploymentIdentityTests(unittest.TestCase):
         self.assertFalse(any("create" in call for call in azure.calls))
 
     def test_long_running_identity_provisioning_uses_verified_workspace_readback(self):
-        azure = Azure(assignment=True)
+        azure = Azure(assignments=(ROLE_ID, READER))
         headers = {"x-ms-operation-id": APP}
         workspace = {"id": WORKSPACE, "displayName": "Fabric demo"}
         assigned = {**workspace, "workspaceIdentity": {"applicationId": APP, "servicePrincipalId": PRINCIPAL}}
@@ -204,6 +226,21 @@ class DeploymentIdentityTests(unittest.TestCase):
         with patch.object(identity.bootstrap, "has_assignment", return_value=False), \
                 patch.object(client, "sleep", create=True), self.assertRaisesRegex(identity.bootstrap.FabricError, "not confirmed"):
             self.run_setup(arguments(auth_mode="WorkspaceIdentity", apply=True), Azure(), client)
+
+    def test_reader_readback_at_the_wrong_scope_is_not_success(self):
+        az = Azure(assignments=(ROLE_ID,))
+        client = Client(workspace_identity={"applicationId": APP, "servicePrincipalId": PRINCIPAL})
+
+        def wrong_scope(*args):
+            result = az(*args)
+            if args[:3] == ("role", "assignment", "list") and READER in args:
+                return [dict(item, scope=GROUP) for item in result]
+            return result
+
+        with patch.object(client, "sleep", create=True), \
+                self.assertRaisesRegex(identity.bootstrap.FabricError, "Reader.*not confirmed"):
+            self.run_setup(arguments(auth_mode="WorkspaceIdentity", apply=True), wrong_scope, client)
+        self.assertEqual(sum("create" in call for call in az.calls), 1)
 
     def test_rejects_broader_existing_custom_role(self):
         role = existing_role()

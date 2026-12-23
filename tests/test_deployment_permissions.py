@@ -37,6 +37,8 @@ DEMO_GRANT = {"principalId": SP, "scope": DEMO,
               "roleDefinitionId": ROOT + "/providers/Microsoft.Authorization/roleDefinitions/" + CONTRIBUTOR}
 SOURCE_GROUP = ROOT + "/resourceGroups/logs"
 SOURCE = SOURCE_GROUP + "/providers/Microsoft.OperationalInsights/workspaces/source"
+CREATOR = ROOT + "/providers/Microsoft.Authorization/roleDefinitions/" + APP
+READER = "acdd72a7-3385-48ef-bd42-f606fba81ae7"
 RULE_PATH = "/providers/Microsoft.Insights/dataCollectionRules/platform"
 RULE_WRITE = "Microsoft.Insights/dataCollectionRules/write"
 PLATFORM = dict(LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source", PLATFORM_DCR_NAME="platform")
@@ -75,7 +77,7 @@ class PermissionTests(unittest.TestCase):
         self.connection = {"id": CONNECTION, "myRole": "User",
                            "credentialDetails": {"credentialType": "WorkspaceIdentity"},
                            "connectionDetails": {"type": "AzureMonitorMirroredCatalog", "path": WORKSPACE + ";endpoint"}}
-        self.assignment = False
+        self.source_roles = set()
         self.role_principal = IDENTITY
         self.pages = {"/workspaces": [WS], f"/workspaces/{WORKSPACE}/roleAssignments": GRANTS,
                       f"/workspaces/{WORKSPACE}/kqlDatabases": [], "/connections": [],
@@ -110,7 +112,7 @@ class PermissionTests(unittest.TestCase):
             self.assertEqual(args[args.index("--query") + 1], "registrationState")
             return self.registrations[args[args.index("--namespace") + 1]]
         if args[:3] == ("role", "definition", "list"):
-            return [{"roleType": "CustomRole", "id": ROOT + "/providers/Microsoft.Authorization/roleDefinitions/" + APP,
+            return [{"roleType": "CustomRole", "id": CREATOR,
                      "permissions": [{"actions": list(check.identity.ACTIONS)}], "assignableScopes": [SOURCE_GROUP]}]
         if args[:3] == ("role", "assignment", "list"):
             scope = args[args.index("--scope") + 1]
@@ -123,8 +125,10 @@ class PermissionTests(unittest.TestCase):
                 return self.demo_grants
             self.assertEqual(scope, SOURCE)
             self.assertEqual(args[args.index("--assignee-object-id") + 1], self.role_principal)
+            role = args[args.index("--role") + 1]
             return [{"principalId": self.role_principal, "scope": SOURCE,
-                     "roleDefinitionId": args[args.index("--role") + 1]}] if self.assignment else []
+                     "roleDefinitionId": ROOT + "/providers/Microsoft.Authorization/roleDefinitions/" +
+                     role.rsplit("/", 1)[-1]}] if role in self.source_roles else []
         raise AssertionError(args)
 
     def arm_get(self, url, path, optional=False):
@@ -307,7 +311,7 @@ class PermissionTests(unittest.TestCase):
                 self.assertNotIn("PLATFORM_DCR_EXISTS=", text)
 
     def test_entra_lookups_are_tenant_scoped_but_role_checks_use_the_subscription(self):
-        self.assignment = True
+        self.source_roles = {CREATOR, READER}
         self.role_principal = SP
         code, text = self.run_check(ENABLE_AZMON_IDENTITY="true", AZMON_AUTH_MODE="ServicePrincipal",
                                     LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source")
@@ -648,6 +652,12 @@ class PermissionTests(unittest.TestCase):
         self.assertIn("AZMON_CONNECTION_LOOKUP=none", text)
         self.assertIn("No secret value", text)
         self.assertEqual({profile for _, profile in self.cli_calls}, {None, "reader", "sp"})
+        table_read = "Microsoft.OperationalInsights/workspaces/tables/read"
+        self.permissions = [{"actions": ["*"], "notActions": [table_read]}]
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1, text)
+        self.assertIn(f"Missing at FABRIC_SP_PROFILE: {SOURCE}: {table_read}", text)
+        self.permissions = [{"actions": ["*"]}]
         options["KEY_VAULT_READER_PROFILE"] = "sp"
         self.assertEqual(self.run_check(**options)[0], 1)
 
@@ -716,7 +726,12 @@ class PermissionTests(unittest.TestCase):
             code, text = self.run_check(**options)
             self.assertEqual(code, 1)
             self.assertIn("source role", text)
-            self.assignment = True
+            self.source_roles.add(CREATOR)
+            code, text = self.run_check(**options)
+            self.assertEqual(code, 1, text)
+            self.assertIn("Reader", text)
+            self.assertIn("ENABLE_AZMON_IDENTITY", text)
+            self.source_roles.add(READER)
             db.reset_mock()
             code, text = self.run_check(**options)
             self.assertEqual(code, 0, text)
@@ -726,6 +741,25 @@ class PermissionTests(unittest.TestCase):
             code, text = self.run_check(**options)
             self.assertEqual(code, 1)
             self.assertIn("does not advertise WorkspaceIdentity", text)
+
+    def test_reused_connection_still_checks_missing_reader_before_identity_setup(self):
+        self.caller_type = "user"
+        self.workspace["workspaceIdentity"] = {"applicationId": APP, "servicePrincipalId": IDENTITY}
+        self.source_roles.add(CREATOR)
+        options = dict(ENABLE_AZMON_IDENTITY="true", ENABLE_AZMON_CATALOG="true", AZMON_CONNECTION_ID=CONNECTION,
+                       LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
+                       LOG_ANALYTICS_WORKSPACE_ID=WORKSPACE)
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1, text)
+        self.assertIn("Reader", text)
+        self.assertIn(f"Missing at {SOURCE}: Microsoft.Authorization/roleAssignments/write", text)
+        self.assertNotIn("roleDefinitions/write", text)
+        self.assertNotIn("Verified WorkspaceIdentity role", text)
+        self.source_roles.add(READER)
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 0, text)
+        self.assertIn("Verified WorkspaceIdentity role", text)
+        self.assertNotIn("roleAssignments/write", text)
 
     def test_workspace_connection_checks_deployment_and_admin_owners_not_the_workspace_identity(self):
         self.caller_type = "user"
