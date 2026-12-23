@@ -25,6 +25,8 @@ RECEIVER = "00000000-0000-0000-0000-00000000000a"
 SRE_IDENTITY = "00000000-0000-0000-0000-00000000000b"
 LEDGER_APP = "00000000-0000-0000-0000-00000000000c"
 TARGET = {"databaseName": "Observability", "queryServiceUri": "https://example.kusto.fabric.microsoft.com"}
+RAYFIN_PROBE = ["npx", "--offline", "--no-install", "--package=@microsoft/rayfin-cli@2.1.0",
+                "--", "node", "scripts/check-rayfin-storage.mjs"]
 
 
 class GrantTests(unittest.TestCase):
@@ -114,7 +116,15 @@ if os.environ.get("EXPECT_OPS_PROFILE"):
     assert os.environ.get("AZURE_CONFIG_DIR") == expected, (kind, args)
 if kind in os.environ.get("FAIL_TOOLS", "").split():
     sys.exit(7)
-if kind == "kubelogin" and args == ["convert-kubeconfig", "--help"]:
+if kind == "npx":
+    assert os.environ.get("RAYFIN_ENCRYPTION_FALLBACK_ENABLED", "").lower() != "true"
+    assert "--encryption-fallback-enabled" not in args
+    if "scripts/check-rayfin-storage.mjs" in args and os.environ.get("FAIL_RAYFIN_STORAGE"):
+        sys.exit("OS keychain is not available")
+    if "up" in args and os.environ.get("FAIL_RAYFIN_UP"):
+        print("Rayfin publication failed", file=sys.stderr)
+        sys.exit(19)
+elif kind == "kubelogin" and args == ["convert-kubeconfig", "--help"]:
     print(os.environ.get("KUBELOGIN_HELP", "--login string: devicecode, azurecli, spn"))
 elif kind == "kubelogin":
     config = Path(args[args.index("--kubeconfig") + 1])
@@ -345,7 +355,7 @@ class SetupTests(unittest.TestCase):
             env = {key: val for key, val in os.environ.items()
                    if not key.startswith(("ENABLE_", "DEPLOY_", "PROVISION_AKS", "AZURE_", "FABRIC_", "RUN_DEMO", "UPDATE_SCHEMA",
                                           "AZMON_", "KEY_VAULT_", "LOG_ANALYTICS_", "WORKSPACE_", "EVENTHOUSE_", "KUSTO_", "ONCALL_",
-                                          "OPS_AGENT_", "SRE_", "PLATFORM_DCR_"))}
+                                          "OPS_AGENT_", "SRE_", "PLATFORM_DCR_", "RAYFIN_"))}
             env.update(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=CLIENT,
                        AZURE_DEPLOYMENT_APP_ID=DEPLOYMENT_APP, FABRIC_ADMIN_PRINCIPAL_ID=FABRIC_ADMIN,
                        FABRIC_CAPACITY_ID=CLIENT, RESOURCE_GROUP="monitoring",
@@ -586,10 +596,23 @@ class SetupTests(unittest.TestCase):
             ["az", "grafana", "data-source", "list", "--help"],
             ["az", "resource", "show", "--help"],
             ["kubectl", "version", "--client"], ["kubelogin", "convert-kubeconfig", "--help"],
-            ["helm", "version", "--short"], ["node", "-e"], ["npm", "--version"], ["npx", "--version"],
+            ["helm", "version", "--short"], ["node", "-e"], ["npm", "--version"], RAYFIN_PROBE,
         )
         self.assertIn("Microsoft.ContainerService", commands[-1])
         self.assertIn("Microsoft.EventHub", commands[-1])
+
+    def test_rayfin_storage_failure_blocks_apps_before_cloud_access(self):
+        result, commands = self.run_setup(
+            ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, FAIL_RAYFIN_STORAGE="true",
+            RAYFIN_ENCRYPTION_FALLBACK_ENABLED="true",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("OS keychain is not available", result.stderr)
+        self.assertIn("keytar", result.stderr)
+        self.assertIn("No cloud resources changed", result.stderr)
+        self.assertEqual([cmd for cmd in commands if cmd[0] == "npx"], [RAYFIN_PROBE])
+        self.assertFalse(any("scripts/check-deployment-permissions.py" in cmd or "--apply" in cmd
+                             or "ci" in cmd or cmd[:2] == ["az", "account"] for cmd in commands))
 
     def test_unusable_aks_tools_and_wrong_kubelogin_stop_all_modes_before_cloud_access(self):
         for mode in ("--check-permissions", "--apply", "--interactive"):
@@ -900,7 +923,17 @@ class SetupTests(unittest.TestCase):
         self.assertIn("On-call access setup failed", result.stderr)
         self.assertFalse(any("aiops-runtime" in cmd for cmd in commands))
         self.assertEqual([cmd for cmd in commands if cmd[0] in ("npm", "npx")],
-                         [["npm", "--version"], ["npx", "--version"]])
+                         [["npm", "--version"], RAYFIN_PROBE])
+
+    def test_failed_rayfin_publication_reports_once_and_stops_before_configuration(self):
+        result, commands = self.run_setup(
+            ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ALREADY_REGISTERED="true", FAIL_RAYFIN_UP="true",
+        )
+        self.assertEqual(result.returncode, 19, result.stderr)
+        self.assertIn("Rayfin publication failed", result.stderr)
+        self.assertEqual(result.stderr.count("Setup failed at line"), 1, result.stderr)
+        self.assertEqual(sum(cmd[0] == "npx" and "up" in cmd for cmd in commands), 1)
+        self.assertFalse(any("scripts/configure-mock-live.py" in cmd for cmd in commands))
 
     def test_failed_monitoring_read_blocks_agent_after_database_bootstrap(self):
         result, commands = self.run_setup(ENABLE_DATA_AGENT="true", FAIL_PREFLIGHT="true",
@@ -1332,10 +1365,13 @@ class SetupTests(unittest.TestCase):
         check, = [i for i, cmd in enumerate(commands) if "--preflight" in cmd]
         install, = [i for i, cmd in enumerate(commands) if "--install-kql" in cmd]
         publish = [i for i, cmd in enumerate(commands) if cmd[0] == "npx" and "up" in cmd]
-        self.assertEqual(len(publish), 4)
+        self.assertEqual([commands[i][commands[i].index("--item-name") + 1] for i in publish],
+                         ["rti-oncall", "rti-aiops-app"] * 2)
         self.assertLess(check, install)
         self.assertLess(install, publish[0])
         configure, = [cmd for cmd in commands if "--aiops-sources" in cmd]
+        self.assertLess(publish[1], commands.index(configure))
+        self.assertLess(commands.index(configure), publish[2])
         self.assertEqual(configure[configure.index("--aiops-sources") + 1], "combined")
         self.assertEqual([cmd[cmd.index("--stage") + 1] for cmd in commands if "scripts/setup-sre-agent.py" in cmd],
                          ["kql", "grants", "data-agent", "ops-agent"])

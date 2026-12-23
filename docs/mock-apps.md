@@ -89,6 +89,9 @@ assets retain their existing access controls. The separate
 
 ## Deploy to Fabric with Rayfin
 
+Use the [pinned CLI and encrypted token storage](deployment.md#rayfin-token-storage)
+in the same user session as setup.
+
 The deployed visualization pages can query Eventhouse directly as the signed-in
 viewer and refresh automatically. This uses a single-tenant Microsoft Entra SPA
 registration with delegated Azure Data Explorer `user_impersonation`, authorization
@@ -143,9 +146,9 @@ npm run snapshot -- 60                      # optional RTI On-Call fallback, plu
 npm run build                               # typecheck and build RTI On-Call
 export RAYFIN_TELEMETRY_OPTOUT=1            # optional
 cd rti-oncall                               # RTI On-Call only; RTI AIOps deploys from apps/rti-aiops, see below
-npx @microsoft/rayfin-cli login --tenant <tenant-id>      # interactive sign-in
-npx @microsoft/rayfin-cli up -n --workspace-id <workspace-id>   # dry run
-npx @microsoft/rayfin-cli up --workspace-id <workspace-id>
+npx @microsoft/rayfin-cli@2.1.0 login --tenant <tenant-id>      # interactive sign-in
+npx @microsoft/rayfin-cli@2.1.0 up -n --workspace-id <workspace-id>   # dry run
+npx @microsoft/rayfin-cli@2.1.0 up --workspace-id <workspace-id>
 ```
 
 Use the signed-in user identity; do not create a service principal
@@ -163,7 +166,7 @@ grep '"hostingUrl"' */rayfin/.deployments.json     # run from apps/
 
 If the Fabric item exists but its deployment record has no `hostingUrl`, publish
 the frontend from that app's directory with
-`npx @microsoft/rayfin-cli up staticapp deploy`. This also adds the generated
+`npx @microsoft/rayfin-cli@2.1.0 up staticapp deploy`. This also adds the generated
 hosting origin to `services.auth.allowedRedirectUris` and applies the runtime
 settings. Open the returned hosting URL, not the Fabric item editor URL or a
 hostname copied from another deployment.
@@ -283,7 +286,7 @@ a hosting URL between the apps' configurations.
    Check the dry run: the item must be `rti-aiops-app`. Stop if it names
    `rti-oncall`. Then deploy
    static content from `apps/rti-aiops` with
-   `npx @microsoft/rayfin-cli up staticapp deploy --skip-build`. Use the existing
+   `npx @microsoft/rayfin-cli@2.1.0 up staticapp deploy --skip-build`. Use the existing
    deployment record. If the item has no deployed Functions (the alert panel
    reports this explicitly), first run
    `npm --prefix apps/rti-aiops/packages/functions test` from the repository

@@ -4,7 +4,8 @@ set -Eeuo pipefail
 umask 077
 # Git Bash must not reinterpret ARM IDs as local filesystem paths.
 export MSYS2_ARG_CONV_EXCL="${MSYS2_ARG_CONV_EXCL:+$MSYS2_ARG_CONV_EXCL;}collectorIdentityId=;environmentId=;logAnalyticsWorkspaceId=;/subscriptions/"
-trap 'printf "Setup failed at line %s. Review the error and deployed resources before retrying.\n" "$LINENO" >&2' ERR
+# With errtrace, a failed subshell also triggers ERR in its parent.
+trap '(( BASH_SUBSHELL )) || printf "Setup failed at line %s. Review the error and deployed resources before retrying.\n" "$LINENO" >&2' ERR
 
 # Parse the entire deployment before running it. Exit inside the group so Bash
 # never reads a replacement script or an appended tail after a mid-run edit.
@@ -223,6 +224,10 @@ if [[ "$mode" == --interactive ]]; then
   prompt_default KUSTO_DATABASE
   choose_components
 fi
+if [[ "$ENABLE_APPS" == true ]]; then
+  rayfin_cli='@microsoft/rayfin-cli@2.1.0'
+  export RAYFIN_ENCRYPTION_FALLBACK_ENABLED=false
+fi
 if [[ "$ENABLE_AKS" == false || "$PROVISION_AKS" == false ]]; then
   ENABLE_AKS_CONTAINER_INSIGHTS=false
 else
@@ -301,6 +306,7 @@ show_plan() {
       "${FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID:-automatic discovery}"
   fi
   if [[ "$ENABLE_APPS" == true ]]; then
+    printf 'Apps: check cached %s and encrypted token storage before cloud access, without signing in.\n' "$rayfin_cli"
     printf 'Apps: prepare on-call tables; grant %s %s Database Viewer on %s and Table Ingestor on OnCallRoster only.\n' \
       "$ONCALL_PRINCIPAL_TYPE" "${ONCALL_PRINCIPAL_ID:-<ONCALL_PRINCIPAL_ID>}" "$KUSTO_DATABASE"
     if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
@@ -446,7 +452,9 @@ print("Deployment Python:", sys.version.split()[0])' || fail "BLOCKED: Set PYTHO
   fi
   if [[ "$ENABLE_APPS" == true ]]; then
     check_dependency npm 'Install npm with Node.js.' npm --version
-    check_dependency npx 'Install npx with npm.' npx --version
+    check_dependency 'npx, Rayfin CLI and encrypted token storage' \
+      "Use Node.js 24 and cache the CLI with 'npx $rayfin_cli --version'. Check keytar and the OS keychain (docs/deployment.md#rayfin-token-storage), or set ENABLE_APPS=false." \
+      npx --offline --no-install --package="$rayfin_cli" -- node scripts/check-rayfin-storage.mjs
   fi
   [[ "$dependencies_ok" == true ]] || fail "Dependency check failed. Resolve blockers before deploying. No cloud resources changed."
 }
@@ -933,20 +941,25 @@ if [[ "$install_monitoring_kql" == true ]]; then
   "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --install-kql --apply
 fi
 if [[ "$ENABLE_APPS" == true ]]; then
-  # Rayfin must create real hosting URLs before the SPA registration can be configured.
-  (cd apps; npm ci --ignore-scripts; npm ci --ignore-scripts --prefix rti-oncall/packages/functions; \
-    npm ci --ignore-scripts --prefix rti-aiops/packages/functions)
+  apps=(rti-oncall rti-aiops)
+  (
+    cd apps
+    npm ci --ignore-scripts
+    for app in "${apps[@]}"; do npm ci --ignore-scripts --prefix "$app/packages/functions"; done
+  )
   rayfin_target=(--workspace-id "$FABRIC_WORKSPACE_ID")
   if [[ "$ENABLE_SRE_GRANTS" == true ]]; then rayfin_target+=(--tenant "$AZURE_TENANT_ID"); fi
-  for app in rti-oncall rti-aiops; do
-    item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
-    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up "${rayfin_target[@]}" --item-name "$item")
-  done
-  "$PYTHON" scripts/configure-mock-live.py --apps rti-oncall rti-aiops --aiops-sources combined
-  for app in rti-oncall rti-aiops; do
-    item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
-    (cd "apps/$app"; npx @microsoft/rayfin-cli@2.1.0 up "${rayfin_target[@]}" --item-name "$item")
-  done
+  publish_apps() {
+    local app item
+    for app in "${apps[@]}"; do
+      item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
+      (cd "apps/$app"; npx --no-install "$rayfin_cli" up "${rayfin_target[@]}" --item-name "$item")
+    done
+  }
+  # Rayfin must create real hosting URLs before the SPA registration can be configured.
+  publish_apps
+  "$PYTHON" scripts/configure-mock-live.py --apps "${apps[@]}" --aiops-sources combined
+  publish_apps
 fi
 if [[ "$ENABLE_MONITORING" == true ]]; then
   "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --apply

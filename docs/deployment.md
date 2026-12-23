@@ -218,6 +218,35 @@ Keep `AZMON_AUTH_MODE=ServicePrincipal` and `FABRIC_SP_PROFILE` to use the
 SP **only for mirroring**, or `unset AZMON_AUTH_MODE` to restore the
 Workspace Identity default.
 
+#### Rayfin token storage
+
+With `ENABLE_APPS=true`, use Node.js 24 and a desktop session with an available
+OS keychain. Cache the pinned CLI in the same account and shell as setup:
+
+```bash
+npx @microsoft/rayfin-cli@2.1.0 --version
+```
+
+The first invocation can download the CLI. Setup checks its encrypted storage
+with a disposable profile before cloud access. This does not read your Rayfin
+token cache or sign you in. Before publishing, sign in separately with
+`npx @microsoft/rayfin-cli@2.1.0 login --tenant "$AZURE_TENANT_ID"`.
+
+If the keychain check fails, use a session with Windows DPAPI, macOS Keychain
+or Linux Secret Service. Rayfin also needs the native `keytar` binding, even on
+Windows. If `keytar.node` is missing, `--version` alone will not repair it.
+Use `npm cache npx ls` and `npm cache npx info <key>` to identify the cache
+directory for **`@microsoft/rayfin-cli@2.1.0`**. If the matching native prebuild
+is cached and its install script is approved, rebuild only that dependency:
+
+```bash
+npm --prefix "<Rayfin npx cache directory>" rebuild keytar@7.9.0 --offline
+bash setup.sh --check-permissions
+```
+
+Do not enable plaintext token storage. Set `ENABLE_APPS=false` to skip app
+publishing and ledger credential seeding if secure storage is unavailable.
+
 #### Permission checks
 
 `bash setup.sh --plan` is offline and installs nothing. `--check-permissions`,
@@ -239,8 +268,9 @@ Azure CLI profile (`AZURE_CONFIG_DIR`). `--check-permissions` makes no cloud cha
   [Microsoft Azure kubelogin](https://azure.github.io/kubelogin/) with
   `convert-kubeconfig --login azurecli` support. These probes do not contact
   a cluster or change your kubeconfig.
-- Apps and stages that install monitoring KQL need Node.js 24+. Only apps
-  also need `npm` and `npx`. The checks do not download or sign in to Rayfin.
+- Monitoring KQL needs Node.js 24+. Apps also need `npm`, `npx` and
+  [Rayfin token storage](#rayfin-token-storage). The checks do not download
+  or sign in to Rayfin.
 
 Setup does not upgrade working tools. It rechecks each command after installation
 and stops before cloud checks if installation or verification fails. If blocked,
@@ -553,7 +583,7 @@ access is verified:
 | `ENABLE_AKS_CONTAINER_INSIGHTS` | Defaults to `true` only when setup provisions AKS. Set `false` to skip [billable container log collection](#aks-provisioning). Setup leaves monitoring on reused clusters unchanged. |
 | `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
 | `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. The [receiver identity](#event-hubs-receiver) is discovered automatically. This does **not** implement Eventstream/Kafka ingestion or projections. |
-| `ENABLE_APPS` | Requires the on-call prerequisites above, Node.js 24+, npm, npx, a Rayfin user login and permission to create or update the Entra SPA registration. Installs shared KQL, deploys both apps, configures live access, then redeploys. RTI AIOps uses `combined` even when catalog sync or Activator deployment is disabled. See [the app guide](mock-apps.md). |
+| `ENABLE_APPS` | Requires the on-call prerequisites above, [Rayfin setup and user sign-in](#rayfin-token-storage) and permission to create or update the Entra SPA registration. Installs shared KQL, deploys both apps, configures live access, then redeploys. RTI AIOps uses `combined` even when catalog sync or Activator deployment is disabled. See [the app guide](mock-apps.md). |
 | `AZMON_AUTH_MODE` | `WorkspaceIdentity` (default) or `ServicePrincipal`. Controls every enabled Azure Monitor stage, not the two independent Fabric bootstrap grants. |
 | `ENABLE_AZMON_IDENTITY` | Grants and verifies the connection role on the selected Log Analytics workspace for the deployment SP or the Fabric workspace identity. Provisions the latter if missing. Does not create credentials. |
 | `ENABLE_AZMON_CONNECTION` | Automatically find and reuse a matching connection. Set `AZMON_CONNECTION_ID` to pin one or `AZMON_CONNECTION_NAME` to allow creation if missing. Both modes [ensure connection Owner](#create-the-azure-monitor-connection) for the deployment app and Fabric admin. SP mode also grants the Key Vault reader Owner and needs vault and secret names for creation. |

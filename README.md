@@ -50,7 +50,7 @@ Prepare only the tools and access needed for your chosen path.
 | Azure demonstration | Current Azure CLI, Python 3.10+, and either Bicep through `az bicep` or Terraform |
 | Local collector debug | Python 3.10+, Docker, and Docker Compose |
 | Optional AKS workload | Bicep or Terraform, Azure CLI, `kubectl`, `kubelogin`, and Helm |
-| Optional Fabric apps | Node.js 24+, npm, Azure CLI, and Rayfin CLI through `npx` |
+| Optional Fabric apps | Node.js 24, npm, Azure CLI, and [Rayfin CLI with encrypted token storage](docs/deployment.md#rayfin-token-storage) |
 
 Deployment scripts and the finite producer use the Python standard library.
 The [validation workflow](.github/workflows/validate.yml) tests the scripts on
