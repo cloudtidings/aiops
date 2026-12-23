@@ -566,7 +566,15 @@ def deployment_principal(azure, app_id, admin_id):
     return deployment_id
 
 
+def validate_workspace_name(name):
+    if not isinstance(name, str) or not name.strip() or re.search(r"[\x00-\x1f\x7f-\x9f]", name):
+        raise FabricError("Invalid WORKSPACE_NAME. Use a nonblank, plain-text Fabric workspace name without "
+                          "control characters. For an existing workspace, verify its ID and display name before retrying.")
+
+
 def find_workspace_id(client, args):
+    if args.workspace_name is not None or not args.workspace_id:
+        validate_workspace_name(args.workspace_name)
     if args.workspace_id:
         return args.workspace_id
     workspaces = client.list_all("/workspaces")
@@ -597,6 +605,7 @@ def workspace_principal(workspace, workspace_id):
 
 def verify_workspace(client, workspace_id, args):
     _, _, workspace = client.request("GET", "/workspaces/" + workspace_id)
+    validate_workspace_name(workspace.get("displayName"))
     if (workspace.get("id", "").lower() != workspace_id.lower()
             or (args.workspace_name is not None and workspace.get("displayName") != args.workspace_name)):
         raise FabricError("The selected workspace does not match the requested ID and name.")

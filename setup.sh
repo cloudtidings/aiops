@@ -66,10 +66,19 @@ case "$mode" in
 esac
 
 uuid_pattern='^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$'
+valid_workspace_name() {
+  [[ "$1" =~ [^[:space:]] && ! "$1" =~ [[:cntrl:]] ]] && return 0
+  printf 'Invalid WORKSPACE_NAME. Enter a nonblank, plain-text Fabric workspace name without control characters.\n' >&2
+  return 1
+}
+valid_workspace_name "$WORKSPACE_NAME" || exit 1
+
 ask() {
+  local IFS=$' \t\r'
+  if [[ "$1" == --literal ]]; then IFS=; shift; fi
   printf '%s: ' "$1" >&2
   shift
-  IFS=$' \t\r' read -r "$@" REPLY || fail "Input ended. Deployment cancelled; no changes made."
+  read -r "$@" REPLY || fail "Input ended. Deployment cancelled; no changes made."
 }
 require() {
   local key=$1 hint=${2:-}
@@ -89,9 +98,15 @@ require() {
   [[ -n "${!key:-}" ]] || fail "Set $key before deployment."
 }
 prompt_default() {
-  local key=$1 hint=${2:-}
+  local key=$1 hint=${2:-} prompt
+  prompt="$key${hint:+ ($hint)} [${!key}]"
   while true; do
-    ask "$key${hint:+ ($hint)} [${!key}]"
+    if [[ "$key" == WORKSPACE_NAME ]]; then
+      ask --literal "$prompt" -e
+      valid_workspace_name "${REPLY:-${!key}}" || continue
+    else
+      ask "$prompt"
+    fi
     REPLY="${REPLY:-${!key}}"
     case "$key" in
       AZMON_AUTH_MODE)

@@ -118,7 +118,13 @@ def workspace_principal(args, client, fabric_path, workspace):
         if not args.apply:
             return
         # Wait for any long-running operation and verify the identity on the pinned workspace.
-        created = client.mutate("POST", fabric_path + "/provisionIdentity", None)
+        try:
+            created = client.mutate("POST", fabric_path + "/provisionIdentity", None)
+        except bootstrap.FabricError as exc:
+            raise bootstrap.FabricError(
+                f"Could not provision the Fabric workspace identity for {args.fabric_workspace_id}: {exc} "
+                "Verify the workspace display name and identity status before retrying."
+            ) from exc
         _, _, workspace = client.request("GET", fabric_path)
         principal_id = azmon.workspace_principal(workspace, args.fabric_workspace_id)
         if not principal_id or (created and created.get("servicePrincipalId", "").lower() != principal_id):
@@ -153,6 +159,7 @@ def configure(args, client):
         raise bootstrap.FabricError("The returned Log Analytics workspace has an unexpected resource ID.")
     fabric_path = f"/workspaces/{args.fabric_workspace_id}"
     _, _, workspace = client.request("GET", fabric_path)
+    bootstrap.validate_workspace_name(workspace.get("displayName"))
     definition = role_definition(group_scope)
     role_id = find_role(azure, group_scope, definition)
     print(json.dumps({
