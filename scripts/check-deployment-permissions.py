@@ -5,7 +5,6 @@ import argparse
 from fnmatch import fnmatchcase
 import os
 import sys
-import uuid
 
 import azmon
 from azure_deployment import ArmReader, Error, account, bootstrap, fabric_client, load_script, reader_identity, resource_name
@@ -296,9 +295,7 @@ def check_log_workspace(checks, arm, group, source):
     if workspace is not None:
         if str(workspace.get("id", "")).lower() != source.lower():
             raise Error("Unexpected Log Analytics workspace resource ID.")
-        customer = str(uuid.UUID(str(workspace["properties"]["customerId"])))
-        if env.get("LOG_ANALYTICS_WORKSPACE_ID") and env["LOG_ANALYTICS_WORKSPACE_ID"].lower() != customer:
-            raise Error("LOG_ANALYTICS_WORKSPACE_ID does not match the selected source.")
+        customer = azmon.source_workspace_id(workspace["properties"]["customerId"])
         checks.actions(arm, source, destination_actions)
         print(f"PLAN: Reuse Log Analytics workspace {source} for platform diagnostics.")
         return customer, source
@@ -337,11 +334,7 @@ def check_monitor(checks, arm, deployment_id, workspace_principal, mode):
         else:
             print("PASS: Fabric workspace identity exists.")
     elif connection or catalog:
-        profile = env["FABRIC_SP_PROFILE"]
-        sp = account(profile)
-        if (sp.get("type") != "servicePrincipal"
-                or sp.get("name", "").lower() != env["AZURE_DEPLOYMENT_APP_ID"].lower()):
-            raise Error("FABRIC_SP_PROFILE must be signed in as AZURE_DEPLOYMENT_APP_ID.")
+        profile = azmon.service_principal_profile()
         print("PASS: Fabric service-principal profile and tenant match.")
     source_id, scope = check_log_workspace(checks, arm, group, source)
     print("LOG_ANALYTICS_WORKSPACE_EXISTS=" + ("true" if source_id else "false"))

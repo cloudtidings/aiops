@@ -5,7 +5,7 @@ import os
 import sys
 import uuid
 
-from azure_deployment import Error, bootstrap
+from azure_deployment import Error, account, bootstrap, required_env
 
 
 SP = "ServicePrincipal"
@@ -35,6 +35,28 @@ def verify_user(user):
                     "For service principal mirroring, set AZMON_AUTH_MODE=ServicePrincipal.")
 
 
+def service_principal_profile():
+    profile = os.environ.get("FABRIC_SP_PROFILE", os.environ.get("AZURE_CONFIG_DIR", ""))
+    if not profile.strip():
+        raise Error("Set FABRIC_SP_PROFILE to the signed-in service-principal Azure CLI profile.")
+    app_id = required_env("AZURE_DEPLOYMENT_APP_ID")
+    user = account(profile)
+    if user.get("type") != "servicePrincipal" or user.get("name", "").lower() != app_id.lower():
+        raise Error("FABRIC_SP_PROFILE must be signed in as AZURE_DEPLOYMENT_APP_ID.")
+    return profile
+
+
+def source_workspace_id(customer_id):
+    try:
+        source_id = str(uuid.UUID(str(customer_id)))
+    except ValueError as exc:
+        raise Error("Log Analytics did not return a valid workspace customer ID.") from exc
+    expected = os.environ.get("LOG_ANALYTICS_WORKSPACE_ID")
+    if expected and expected.lower() != source_id:
+        raise Error("LOG_ANALYTICS_WORKSPACE_ID does not match the selected Log Analytics workspace.")
+    return source_id
+
+
 def connection_target_matches(item, source_id, mode):
     details = item.get("connectionDetails") or {}
     return (details.get("type") == SOURCE_TYPE
@@ -46,20 +68,25 @@ def matching_connection(items, source_id, mode, *, for_setup=False):
     # Setup verifies candidates by ID before reuse. A name collision or unconfirmed
     # access must not be mistaken for permission to create a second connection.
     name = os.environ.get("AZMON_CONNECTION_NAME") if for_setup else None
-    matches = [item for item in items
-               if (name and (item.get("displayName") or "").casefold() == name.casefold())
-               or (connection_target_matches(item, source_id, mode)
-                   and (for_setup or item.get("myRole") in CONNECTION_ROLES))]
+    matches = {}
+    for item in items:
+        named = name and (item.get("displayName") or "").casefold() == name.casefold()
+        if named or (connection_target_matches(item, source_id, mode)
+                     and (for_setup or item.get("myRole") in CONNECTION_ROLES)):
+            connection_id = item.get("id")
+            if not isinstance(connection_id, str) or not connection_id:
+                raise Error("The matching connection has no valid ID.")
+            matches[connection_id.lower()] = item
     if len(matches) > 1:
         raise Error("Multiple matching connections are visible; specify AZMON_CONNECTION_ID or --connection-id.")
-    return matches[0] if matches else None
+    return next(iter(matches.values()), None)
 
 
 def get_connection(client, connection_id, source_id, mode):
     connection_id = str(uuid.UUID(connection_id))
-    _, _, item = client.request("GET", "/connections/" + connection_id)
-    if (item.get("id", "").lower() != connection_id or not connection_target_matches(item, source_id, mode)
-            or item.get("myRole") not in CONNECTION_ROLES):
+    status, _, item = client.request("GET", "/connections/" + connection_id)
+    if (status != 200 or not isinstance(item, dict) or str(item.get("id")).lower() != connection_id
+            or not connection_target_matches(item, source_id, mode) or item.get("myRole") not in CONNECTION_ROLES):
         raise Error(f"The connection does not match the requested ID, source, {mode} credential or required access.")
     return item
 

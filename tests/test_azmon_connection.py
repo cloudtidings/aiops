@@ -41,7 +41,7 @@ class ConnectionTests(unittest.TestCase):
                    expected_source=WORKSPACE, mode="ServicePrincipal", credential=None, supported=None,
                    discover=False, user_type="user", required_extra=False, setup=False,
                    admin_id=ADMIN, admin_type="User", roles=None, persist=True,
-                   partial_grant=False, stale_readback=False):
+                   partial_grant=False, stale_readback=False, unset=()):
         requests = []
         commands = []
         self.sleep = Mock()
@@ -62,6 +62,8 @@ class ConnectionTests(unittest.TestCase):
         if mode == "WorkspaceIdentity":
             env["FABRIC_SP_PROFILE"] = "unused-sp"
             del env["KEY_VAULT_READER_PROFILE"], env["AZURE_DEPLOYMENT_APP_ID"]
+        else:
+            env.update(AZURE_KEY_VAULT_NAME="test-vault", AZURE_KEY_VAULT_SECRET_NAME="deployment-credential")
         if setup:
             argv.append("--grant-setup-owners")
             env.update(AZURE_CONFIG_DIR="user-profile", AZURE_DEPLOYMENT_APP_ID=APP,
@@ -70,6 +72,8 @@ class ConnectionTests(unittest.TestCase):
                 env["FABRIC_SP_PROFILE"] = "sp-profile"
         if reuse or mismatch or grant_failure:
             env["AZMON_CONNECTION_ID"] = CONNECTION
+        for key in unset:
+            del env[key]
 
         def fake_az(args, **kwargs):
             profile = (kwargs.get("env") or os.environ)["AZURE_CONFIG_DIR"]
@@ -202,6 +206,35 @@ class ConnectionTests(unittest.TestCase):
         self.assertIn(f"Connection setup succeeded: example ({CONNECTION})", output)
         self.assertFalse(any(method == "POST" for method, _ in requests))
         self.assertFalse(any(args[1:4] == ["keyvault", "secret", "show"] for args, _ in commands))
+
+    def test_missing_name_allows_reuse_but_never_creation(self):
+        for mode in ("ServicePrincipal", "WorkspaceIdentity"):
+            unset = ("AZMON_CONNECTION_NAME",)
+            if mode == "ServicePrincipal":
+                unset += ("AZURE_KEY_VAULT_NAME", "AZURE_KEY_VAULT_SECRET_NAME")
+            for discover in (False, True):
+                with self.subTest(mode=mode, discover=discover):
+                    requests, commands, failure, output = self.run_script(
+                        mode=mode, discover=discover, roles=[assignment(USER)], unset=unset, as_json=True)
+                    if discover:
+                        self.assertIsNone(failure)
+                        self.assertEqual(json.loads(output), {"connectionId": CONNECTION, "sourceWorkspaceId": WORKSPACE})
+                    else:
+                        self.assertIn("AZMON_CONNECTION_NAME", failure or "")
+                        self.assertEqual(output, "")
+                    self.assertTrue(all(method == "GET" for method, _ in requests))
+                    self.assertFalse(any("keyvault" in args for args, _ in commands))
+
+    def test_standalone_sp_never_guesses_deployment_or_vault_settings(self):
+        for key in ("AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID", "AZURE_DEPLOYMENT_APP_ID",
+                    "LOG_ANALYTICS_RESOURCE_GROUP", "LOG_ANALYTICS_WORKSPACE", "KEY_VAULT_READER_PROFILE",
+                    "AZURE_KEY_VAULT_NAME", "AZURE_KEY_VAULT_SECRET_NAME"):
+            with self.subTest(key=key):
+                requests, commands, failure, output = self.run_script(unset=(key,), as_json=True)
+                self.assertIn(key, failure or "")
+                self.assertEqual(output, "")
+                self.assertTrue(all(method == "GET" for method, _ in requests))
+                self.assertFalse(any("keyvault" in args for args, _ in commands))
 
     def test_workspace_identity_uses_only_the_user_profile_without_secrets_or_sharing(self):
         for options in ({}, {"reuse": True}, {"discover": True}):
@@ -345,8 +378,9 @@ class ConnectionTests(unittest.TestCase):
 
     def test_new_workspace_connection_must_pass_readback_before_returning_ids(self):
         requests, _, failure, output = self.run_script(mode="WorkspaceIdentity", as_json=True, credential="OAuth2")
-        self.assertIn(("POST", "connections"), requests)
+        self.assertEqual(requests.count(("POST", "connections")), 1)
         self.assertIn("does not match", failure)
+        self.assertIn(f"AZMON_CONNECTION_ID={CONNECTION}", failure)
         self.assertEqual(output, "")
 
     def test_json_returns_only_verified_ids_and_never_reports_partial_success(self):

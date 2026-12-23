@@ -26,12 +26,20 @@ Error = bootstrap.FabricError
 ARM = "https://management.azure.com"
 
 
+def required_env(name):
+    value = os.environ.get(name, "")
+    if not value.strip():
+        raise Error(f"Set {name} before deployment.")
+    return value
+
+
 def account(profile=None):
-    subscription = os.environ["AZURE_SUBSCRIPTION_ID"].lower()
+    subscription = required_env("AZURE_SUBSCRIPTION_ID").lower()
+    tenant = required_env("AZURE_TENANT_ID").lower()
     options = [] if profile else ["--subscription", subscription]
     selected = bootstrap.azure_json("account", "show", *options, profile=profile)
     if (not isinstance(selected, dict) or selected.get("environmentName") != "AzureCloud"
-            or selected.get("tenantId", "").lower() != os.environ["AZURE_TENANT_ID"].lower()
+            or selected.get("tenantId", "").lower() != tenant
             or (not profile and selected.get("id", "").lower() != subscription)):
         raise Error("Azure CLI cloud, tenant or subscription mismatch. Check the selected login.")
     if not profile:
@@ -44,8 +52,8 @@ def account(profile=None):
 
 
 def reader_identity():
-    profile = os.environ["KEY_VAULT_READER_PROFILE"]
-    user = account(profile) if profile else None
+    profile = required_env("KEY_VAULT_READER_PROFILE")
+    user = account(profile)
     if not user or user.get("type") != "user":
         raise Error("KEY_VAULT_READER_PROFILE must be signed in as a user in the selected tenant.")
     value = bootstrap.azure_json("ad", "signed-in-user", "show", "--query", "id", profile=profile)

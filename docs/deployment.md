@@ -959,12 +959,14 @@ The permission check searches all connections visible to the selected identity
 for the Log Analytics workspace and credential type. Setup pins a unique
 verified match for the rest of the run. The [connection helper](../scripts/create-azmon-connection.py)
 rechecks it by ID and never creates a replacement if that check fails.
-Multiple candidates, a conflicting name or unverified access stop setup
-before creation. A name alone never authorizes reuse or sharing.
+Repeated listings of the same connection ID count as one candidate. Multiple
+distinct matches, a conflicting name or unverified access stop setup before
+creation. A name alone never authorizes reuse or sharing.
 
 If the permission check finds no match, or the Log Analytics workspace is
-new, the helper searches again before creating anything. `setup.sh` requires
-`AZMON_CONNECTION_NAME` to allow creation. A connection can be invisible
+new, the helper searches again before creating anything. Both `setup.sh` and
+the standalone helper require a nonblank `AZMON_CONNECTION_NAME` to allow
+creation. Leave it unset to reuse only. A connection can be invisible
 until the caller has a role on it. If you know it exists, grant the caller
 access and set `AZMON_CONNECTION_ID` to its reviewed ID before retrying.
 Before creating a connection, the helper checks
@@ -1007,12 +1009,12 @@ Conflicting identity details or duplicate assignments stop setup. This
 exception never authorizes a role upgrade and does not apply to the Fabric
 admin or Key Vault reader.
 
-**Service Principal only:** for creation, set `AZURE_KEY_VAULT_NAME` and
-`AZURE_KEY_VAULT_SECRET_NAME` to an existing secret for the deployment app.
-The user in `KEY_VAULT_READER_PROFILE` needs secret read access. The SP in
-`FABRIC_SP_PROFILE` creates the connection. Even on reuse, the helper also
-ensures connection **Owner** for the reader user. If the reader is the
-configured admin, one assignment covers both.
+**Service Principal only:** explicitly set `KEY_VAULT_READER_PROFILE` even
+on reuse. The helper ensures connection **Owner** for that user, so it never
+selects a default reader. If the reader is the configured admin, one
+assignment covers both. Only creation requires `AZURE_KEY_VAULT_NAME`,
+`AZURE_KEY_VAULT_SECRET_NAME` and secret read access for the reader. The SP
+in `FABRIC_SP_PROFILE` creates the connection.
 
 **Workspace Identity only:** use the main user login and set
 `FABRIC_WORKSPACE_ID` to the workspace with the provisioned identity.
