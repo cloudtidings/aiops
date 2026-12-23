@@ -255,9 +255,12 @@ Once the local checks pass,
 setup reads the selected profiles, provider and resource state, effective Azure actions,
 Fabric roles, capacity or workspace, database administration and enabled
 integration prerequisites. It neither switches the active subscription nor
-reads secret values. `BLOCKED` stops deployment; review `UNVERIFIED` items
-such as tenant policies, conditional grants, private reachability and rights on
-not-yet-created resources. Passing is not proof that writes will succeed.
+reads secret values. On failure, setup sends the report to standard error.
+Each `BLOCKED:` reason appears directly below the `Permission check:` count.
+Resolve those errors and rerun `bash setup.sh --check-permissions` with the
+same settings before deploying. `UNVERIFIED` items do not stop deployment,
+but review tenant policies, conditional grants, private reachability and rights
+on not-yet-created resources. Passing is not proof that writes will succeed.
 
 Entra directory lookups use the active Azure CLI tenant. If preflight reports
 an active tenant mismatch, select the subscription in the deployment profile

@@ -32,12 +32,11 @@ def allowed(permissions, action):
 
 class Checks:
     def __init__(self):
-        self.blockers = 0
+        self.blockers = []
         self.unverified = 0
 
     def block(self, message):
-        self.blockers += 1
-        print("BLOCKED: " + message, file=sys.stderr)
+        self.blockers.append(message)
 
     def unknown(self, message):
         self.unverified += 1
@@ -450,7 +449,10 @@ def main(providers):
         checks.block(str(exc))
     except (argparse.ArgumentTypeError, OSError, KeyError, TypeError, ValueError) as exc:
         checks.block(f"Cannot complete a required read: {exc}")
-    print(f"Permission check: {checks.blockers} blocker(s), {checks.unverified} unverified. No resources changed.")
+    # setup.sh captures stdout. Keep each reason with its summary in the same report.
+    print(f"Permission check: {len(checks.blockers)} blocker(s), {checks.unverified} unverified. No resources changed.")
+    for message in checks.blockers:
+        print("BLOCKED: " + message)
     return int(bool(checks.blockers))
 
 
