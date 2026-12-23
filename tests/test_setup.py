@@ -120,8 +120,13 @@ elif kind == "kubelogin":
     config = Path(args[args.index("--kubeconfig") + 1])
     assert config.read_text() == "fresh AKS credentials"
     config.write_text("converted AKS credentials")
+elif kind == "kubectl" and args[:2] == ["auth", "can-i"]:
+    assert Path(os.environ["KUBECONFIG"]).read_text() == "converted AKS credentials"
+    print("yes")
 elif (kind == "kubectl" and args[0] == "apply") or (kind == "helm" and args[0] == "upgrade"):
     assert Path(os.environ["KUBECONFIG"]).read_text() == "converted AKS credentials"
+    if "rum.enabled=true" in args and os.environ.get("FAIL_RUM"):
+        sys.exit("rum-simulator: Progress deadline exceeded")
 elif kind == "az":
     if args[:2] in (["bicep", "install"], ["extension", "add"]):
         package = "bicep" if args[0] == "bicep" else args[args.index("--name") + 1]
@@ -222,6 +227,8 @@ elif kind == "az":
         print("InstrumentationKey=00000000-0000-0000-0000-000000000000;")
 elif kind in ("python", "python3.15", "python3"):
     if args and args[0].endswith("check-deployment-permissions.py"):
+        if os.environ.get("ENABLE_AKS") == "true":
+            assert os.environ["AKS_CLUSTER"]
         if os.environ.get("FAIL_PERMISSIONS"):
             print("Permission check: 1 blocker(s), 5 unverified. No resources changed.")
             print("BLOCKED: missing roleAssignments/write")
@@ -243,6 +250,10 @@ elif kind in ("python", "python3.15", "python3"):
             assert "--live" in args
             print("SRE_AGENT_IDENTITY_CLIENT_ID=" + os.environ["FAKE_SRE_CLIENT_ID"])
     elif args and args[0].endswith("setup-demo-access.py"):
+        if "--aks" in args:
+            assert os.environ["AKS_CLUSTER"] and "--apply" in args
+            if os.environ.get("FAIL_AKS_ACCESS"):
+                sys.exit("AKS role assignment not confirmed")
         if os.environ.get("FAIL_DEMO_ACCESS"):
             sys.exit("Demo group Contributor not confirmed")
     elif args and args[0].endswith("bootstrap-fabric.py"):
@@ -399,11 +410,17 @@ class SetupTests(unittest.TestCase):
         self.assertIn("ENABLE_AKS_CONTAINER_INSIGHTS=true", result.stdout)
         self.assertIn("ContainerLogV2", result.stdout)
         self.assertIn("ENABLE_MONITORING=false", result.stdout)
+        self.assertIn("demo-aks-observability", result.stdout)
+        self.assertIn("1 to 2", result.stdout)
+        self.assertIn("RBAC Cluster Admin", result.stdout)
         self.assertEqual(commands, [])
-        result, commands = self.run_setup("--plan", ENABLE_AKS="true", PROVISION_AKS="false")
+        result, commands = self.run_setup("--plan", ENABLE_AKS="true", PROVISION_AKS="false", AKS_CLUSTER="existing")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ENABLE_AKS_CONTAINER_INSIGHTS=false", result.stdout)
         self.assertNotIn("ContainerLogV2", result.stdout)
+        self.assertNotIn("1 to 2", result.stdout)
+        self.assertIn("existing", result.stdout)
+        self.assertIn("RBAC Cluster Admin", result.stdout)
         self.assertEqual(commands, [])
         result, commands = self.run_setup("--plan", ENABLE_AKS="true", ENABLE_AKS_CONTAINER_INSIGHTS="yes")
         self.assertNotEqual(result.returncode, 0)
@@ -1003,7 +1020,30 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(len(aks), 0 if "AKS_CLUSTER" in options else 2)
                 self.assertFalse(any(arg.startswith("logAnalyticsWorkspace") for cmd in aks for arg in cmd))
                 self.assertEqual([cmd[2] for cmd in commands if cmd[:2] == ["az", "aks"]], ["get-credentials"])
+                grant, = [i for i, cmd in enumerate(commands) if "scripts/setup-demo-access.py" in cmd and "--aks" in cmd]
+                if aks:
+                    self.assertLess(commands.index(aks[-1]), grant)
+                credentials = next(i for i, cmd in enumerate(commands) if "get-credentials" in cmd)
+                authorize = next(i for i, cmd in enumerate(commands) if cmd[:3] == ["kubectl", "auth", "can-i"])
+                namespace = next(i for i, cmd in enumerate(commands) if cmd[:2] == ["kubectl", "apply"])
+                self.assertLess(grant, credentials)
+                self.assertLess(credentials, authorize)
+                self.assertLess(authorize, namespace)
                 self.assertTrue(any(cmd[:4] == ["helm", "upgrade", "--install", "otel-demo"] for cmd in commands))
+
+    def test_reused_aks_stops_on_unconfirmed_access_and_explains_rum_capacity(self):
+        options = dict(ENABLE_AKS="true", PROVISION_AKS="false", AKS_CLUSTER="existing",
+                       AKS_HELM_VALUES=bash_path(ROOT / "k8s/otel-demo/values.yaml"),
+                       ENABLE_RUM="true", ALREADY_REGISTERED="1")
+        result, commands = self.run_setup(**options, FAIL_AKS_ACCESS="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("AKS role assignment not confirmed", result.stderr)
+        self.assertFalse(any("get-credentials" in cmd or "upgrade" in cmd for cmd in commands))
+        result, commands = self.run_setup(**options, FAIL_RUM="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Progress deadline exceeded", result.stderr)
+        self.assertIn("Insufficient cpu", result.stderr)
+        self.assertFalse(any("nodepool" in cmd or "infra/optional/aks-demo.bicep" in cmd for cmd in commands))
 
     def test_event_hubs_reads_the_receiver_after_identity_setup_and_never_uses_a_missing_id(self):
         options = dict(ENABLE_EVENT_HUBS="true", ENABLE_AZMON_IDENTITY="true", ALREADY_REGISTERED="1",

@@ -30,6 +30,8 @@ CONNECTION = "00000000-0000-0000-0000-000000000009"
 CONNECTION_ROLE = "00000000-0000-0000-0000-00000000000a"
 ROOT = f"/subscriptions/{SUB}"
 DEMO = ROOT + "/resourceGroups/demo"
+CLUSTER = DEMO + "/providers/Microsoft.ContainerService/managedClusters/demo-aks-observability"
+AKS_ROLES = {"b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b", "4abbcc35-e782-43d8-92c5-2d3f1bd2253f"}
 CONTRIBUTOR = "b24988ac-6180-42a0-ab88-20f7382dd24c"
 DEMO_GRANT = {"principalId": SP, "scope": DEMO,
               "roleDefinitionId": ROOT + "/providers/Microsoft.Authorization/roleDefinitions/" + CONTRIBUTOR}
@@ -48,7 +50,7 @@ class PermissionTests(unittest.TestCase):
     def setUp(self):
         self.env = dict(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=SUB, AZURE_DEPLOYMENT_APP_ID=APP,
                         RESOURCE_GROUP="monitoring", DEMO_RESOURCE_GROUP="demo", FABRIC_CAPACITY_ID=CAPACITY,
-                        ENABLE_AKS_CONTAINER_INSIGHTS="true",
+                        ENABLE_AKS_CONTAINER_INSIGHTS="true", AKS_CLUSTER="demo-aks-observability",
                         FABRIC_ADMIN_PRINCIPAL_ID=ADMIN, FABRIC_ADMIN_PRINCIPAL_TYPE="User",
                         WORKSPACE_NAME="Monitoring", KUSTO_DATABASE="Telemetry", EVENTHOUSE_NAME="Test")
         for flag in ("DEPLOY_GRAFANA", "DEPLOY_KEY_VAULT", "ENABLE_AKS", "ENABLE_EVENT_HUBS", "ENABLE_RUM",
@@ -60,6 +62,9 @@ class PermissionTests(unittest.TestCase):
         self.new_group = False
         self.new_demo = False
         self.demo_grants = [DEMO_GRANT]
+        self.cluster = {"id": CLUSTER, "properties": {"aadProfile": {"enableAzureRBAC": True, "tenantID": TENANT}}}
+        self.cluster_permissions = None
+        self.aks_grants = []
         self.resources = []
         self.caller_type = "servicePrincipal"
         self.active_tenant = TENANT
@@ -109,6 +114,8 @@ class PermissionTests(unittest.TestCase):
                      "permissions": [{"actions": list(check.identity.ACTIONS)}], "assignableScopes": [SOURCE_GROUP]}]
         if args[:3] == ("role", "assignment", "list"):
             scope = args[args.index("--scope") + 1]
+            if scope == CLUSTER:
+                return self.aks_grants
             if scope in (ROOT, DEMO):
                 self.assertEqual(args[args.index("--assignee-object-id") + 1], SP)
                 if "--role" not in args:
@@ -122,6 +129,10 @@ class PermissionTests(unittest.TestCase):
 
     def arm_get(self, url, path, optional=False):
         self.assertTrue(url.startswith(azure.ARM + "/"))
+        if path == CLUSTER:
+            return self.cluster
+        if path == CLUSTER + "/providers/Microsoft.Authorization/permissions" and self.cluster_permissions is not None:
+            return {"value": self.cluster_permissions}
         if path.endswith("/providers/Microsoft.Authorization/permissions"):
             return {"value": self.permissions}
         if path.endswith("/resources"):
@@ -366,6 +377,86 @@ class PermissionTests(unittest.TestCase):
         code, text = self.run_check(ENABLE_AKS="true", PROVISION_AKS="true")
         self.assertEqual(code, 1, text)
         self.assertIn(f"Missing at {DEMO}: Microsoft.Authorization/roleAssignments/write", text)
+
+    def test_aks_preflight_checks_the_cluster_not_unrelated_group_grants(self):
+        self.caller_type = "user"
+        options = dict(ENABLE_AKS="true", PROVISION_AKS="false")
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1, text)
+        self.assertIn(f"Missing at {CLUSTER}: {check.ASSIGN}", text)
+        self.assertNotIn(f"Missing at {DEMO}:", text)
+        for principal in (ADMIN, SP):
+            self.assertIn(principal, text)
+        self.cluster_permissions = [{"actions": [check.ASSIGN]}]
+        for provision in ("true", "false"):
+            code, text = self.run_check(ENABLE_AKS="true", PROVISION_AKS=provision)
+            self.assertEqual(code, 0, text)
+        self.assertFalse(any("create" in args for args, _ in self.cli_calls))
+
+        self.cluster = None
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 1, text)
+        self.assertIn(CLUSTER, text)
+        self.resources = [{"type": "Microsoft.ContainerService/managedClusters"}]
+        code, text = self.run_check(ENABLE_AKS="true", PROVISION_AKS="true")
+        self.assertEqual(code, 1, text)
+        self.assertIn(f"Missing at {DEMO}: {check.ASSIGN}", text)
+        self.assertIn(CLUSTER, text)
+
+    def apply_aks_grants(self, *, readback_scope=CLUSTER, provision="false", **settings):
+        creates = []
+
+        def cli(*args, profile=None):
+            if args[:3] == ("role", "assignment", "create"):
+                self.assertEqual(args[args.index("--subscription") + 1], SUB)
+                self.assertEqual(args[args.index("--scope") + 1], CLUSTER)
+                principal = args[args.index("--assignee-object-id") + 1]
+                kind = args[args.index("--assignee-principal-type") + 1]
+                role = args[args.index("--role") + 1]
+                creates.append((principal, kind, role))
+                grant = {"principalId": principal, "scope": readback_scope,
+                         "roleDefinitionId": ROOT + "/providers/Microsoft.Authorization/roleDefinitions/" + role}
+                self.aks_grants.append(grant)
+                return grant
+            return self.cli(*args, profile=profile)
+
+        env = dict(self.env, ENABLE_AKS="true", PROVISION_AKS=provision, **settings)
+        with patch.dict(os.environ, env, clear=True), patch.object(azure.bootstrap, "azure_json", cli), \
+                patch.object(azure.ArmReader, "_read", self.arm_get), patch("time.sleep"), redirect_stdout(io.StringIO()):
+            check.demo_access.ensure_aks_access(azure.ArmReader(), azure.account())
+        return creates
+
+    def test_aks_reuse_grants_both_object_ids_once_and_needs_no_write_right_on_rerun(self):
+        self.caller_type = "user"
+        self.assertCountEqual(self.apply_aks_grants(), [
+            (oid, kind, role) for oid, kind in ((ADMIN, "User"), (SP, "ServicePrincipal")) for role in AKS_ROLES
+        ])
+        self.assertEqual(self.apply_aks_grants(), [])
+        code, text = self.run_check(ENABLE_AKS="true", PROVISION_AKS="false")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn(check.ASSIGN, text)
+        removed = self.aks_grants.pop()
+        self.assertEqual(len(self.apply_aks_grants()), 1)
+        self.assertEqual(self.aks_grants[-1], removed)
+
+    def test_aks_matching_cli_app_and_bicep_admin_are_not_granted_twice(self):
+        self.assertCountEqual(self.apply_aks_grants(provision="true", AKS_ADMIN_PRINCIPAL_ID=ADMIN),
+                              [(SP, "ServicePrincipal", role) for role in AKS_ROLES])
+        self.assertEqual(self.apply_aks_grants(provision="true", AKS_ADMIN_PRINCIPAL_ID=SP,
+                                               AKS_ADMIN_PRINCIPAL_TYPE="ServicePrincipal"), [])
+        self.aks_grants.clear()
+        with self.assertRaisesRegex(azure.Error, "not confirmed"):
+            self.apply_aks_grants(provision="true", AKS_ADMIN_PRINCIPAL_ID=SP,
+                                  AKS_ADMIN_PRINCIPAL_TYPE="ServicePrincipal")
+        self.assertEqual(self.aks_grants, [])
+
+    def test_aks_does_not_accept_an_unverified_target_or_wrong_grant_scope(self):
+        for cluster in (None, dict(self.cluster, id=DEMO), dict(self.cluster, properties={"aadProfile": {}})):
+            with self.subTest(cluster=cluster), patch.object(self, "cluster", cluster), self.assertRaises(azure.Error):
+                self.apply_aks_grants()
+            self.assertEqual(self.aks_grants, [])
+        with self.assertRaisesRegex(azure.Error, "not confirmed"):
+            self.apply_aks_grants(readback_scope=DEMO)
 
     def test_aks_container_insights_checks_only_the_selected_scopes_when_provisioning(self):
         rules = ["Microsoft.Insights/dataCollectionRules/read", RULE_WRITE,
