@@ -12,7 +12,7 @@ from azure_deployment import ArmReader, Error, account, bootstrap, fabric_client
 
 identity = load_script("setup-azmon-deployment-identity")
 demo_access = load_script("setup-demo-access")
-ASSIGN = "Microsoft.Authorization/roleAssignments/write"
+ASSIGN = demo_access.ASSIGN
 DEPLOY = {"Microsoft.Resources/deployments/read", "Microsoft.Resources/deployments/write"}
 WORKSPACE_READ = "Microsoft.OperationalInsights/workspaces/read"
 
@@ -68,8 +68,7 @@ class Checks:
                 types = {item["type"].lower() for item in arm.list(scope + "/resources", "2021-04-01")}
                 narrower = {a for a in candidates if
                             (a == ASSIGN and not enabled("ENABLE_SRE_AGENT") and
-                             types.intersection({"microsoft.dashboard/grafana", "microsoft.eventhub/namespaces",
-                                                 "microsoft.containerservice/managedclusters"}))
+                             types.intersection({"microsoft.dashboard/grafana", "microsoft.eventhub/namespaces"}))
                             or any(a.lower().startswith(t + "/") for t in types)}
             except Error as exc:
                 self.unknown(str(exc))
@@ -104,18 +103,15 @@ def group_actions(checks):
     if enabled("DEPLOY_GRAFANA"):
         monitoring.update({"Microsoft.Dashboard/grafana/write", ASSIGN})
         checks.unknown("Grafana Admin data-plane access for the dashboard importer.")
-    if enabled("ENABLE_AKS"):
-        if enabled("PROVISION_AKS"):
-            demo.update({"Microsoft.Resources/deployments/whatIf/action",
-                         "Microsoft.ContainerService/managedClusters/write", ASSIGN})
-            monitoring.add("Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/write")
-            if enabled("ENABLE_AKS_CONTAINER_INSIGHTS"):
-                demo.update({"Microsoft.Insights/dataCollectionRules/read",
-                             "Microsoft.Insights/dataCollectionRules/write",
-                             "Microsoft.Insights/dataCollectionRuleAssociations/write"})
-                if not os.environ.get("LOG_ANALYTICS_WORKSPACE"):
-                    monitoring.add(WORKSPACE_READ)
-        checks.unknown("AKS credentials, Kubernetes authorization and API server connectivity.")
+    if enabled("ENABLE_AKS") and enabled("PROVISION_AKS"):
+        demo.update({"Microsoft.Resources/deployments/whatIf/action", "Microsoft.ContainerService/managedClusters/write"})
+        monitoring.add("Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/write")
+        if enabled("ENABLE_AKS_CONTAINER_INSIGHTS"):
+            demo.update({"Microsoft.Insights/dataCollectionRules/read",
+                         "Microsoft.Insights/dataCollectionRules/write",
+                         "Microsoft.Insights/dataCollectionRuleAssociations/write"})
+            if not os.environ.get("LOG_ANALYTICS_WORKSPACE"):
+                monitoring.add(WORKSPACE_READ)
     if enabled("ENABLE_EVENT_HUBS") or enabled("ENABLE_RUM"):
         monitoring.update({"Microsoft.EventHub/namespaces/write", "Microsoft.EventHub/namespaces/eventhubs/write",
                            "Microsoft.EventHub/namespaces/eventhubs/consumerGroups/write", ASSIGN})
@@ -160,6 +156,21 @@ def check_azure(checks, arm, providers, caller, principal):
                 else:
                     actions.add(ASSIGN)
                 resource_scoped.discard(ASSIGN)
+            if enabled("ENABLE_AKS"):
+                scope, exists, missing = demo_access.aks_access_plan(
+                    arm, caller, principal, lookup=groups[key] and "Microsoft.ContainerService/register/action" not in subscription)
+                for oid, kind, role, managed in missing:
+                    source = "Bicep" if managed else "Setup"
+                    print(f"PLAN: {source} grants {demo_access.AKS_ROLES[role]} to {kind} {oid} on {scope}.")
+                if not missing:
+                    print(f"PASS: Setup login and deployment app already have both AKS roles on {scope}.")
+                if not exists:
+                    # The grant will be cluster-scoped, but must be authorized by inheritance until the cluster exists.
+                    actions.add(ASSIGN)
+                    resource_scoped.discard(ASSIGN)
+                elif missing or enabled("PROVISION_AKS"):
+                    checks.actions(arm, scope, {ASSIGN})
+                checks.unknown("AKS credential download, Kubernetes authorization and API server connectivity on apply.")
         if not groups[key]:
             subscription.update(actions)
         else:

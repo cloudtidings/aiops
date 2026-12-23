@@ -90,7 +90,9 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-07-01' = {
         osSKU: 'AzureLinux'
         osDiskType: 'Ephemeral'
         osDiskSizeGB: 64
-        enableAutoScaling: false
+        enableAutoScaling: true
+        minCount: 1
+        maxCount: 2
         tags: tags
         upgradeSettings: {
           maxSurge: '10%'

@@ -225,7 +225,10 @@ if [[ "$mode" == --interactive ]]; then
 fi
 if [[ "$ENABLE_AKS" == false || "$PROVISION_AKS" == false ]]; then
   ENABLE_AKS_CONTAINER_INSIGHTS=false
+else
+  AKS_CLUSTER="${AKS_ENVIRONMENT:-demo}-aks-${AKS_PROJECT:-observability}"
 fi
+export AKS_CLUSTER AKS_ADMIN_PRINCIPAL_TYPE
 azmon_enabled=false
 if [[ "$ENABLE_AZMON_IDENTITY" == true || "$ENABLE_AZMON_CONNECTION" == true || "$ENABLE_AZMON_CATALOG" == true ]]; then
   azmon_enabled=true
@@ -284,6 +287,15 @@ show_plan() {
     printf '%s=%s\n' "$flag" "${!flag}"
   done
   printf 'PROVISION_AKS is used only with ENABLE_AKS=true.\n'
+  if [[ "$ENABLE_AKS" == true ]]; then
+    printf 'AKS access: grant missing Azure Kubernetes Service RBAC Cluster Admin and Cluster User roles to the Azure CLI login and AZURE_DEPLOYMENT_APP_ID on %s / %s only.\n' \
+      "$DEMO_RESOURCE_GROUP" "${AKS_CLUSTER:-<AKS_CLUSTER>}"
+    if [[ "$PROVISION_AKS" == true ]]; then
+      printf 'AKS: retain the configured administrator grants and autoscale from 1 to 2 billable nodes.\n'
+    else
+      printf 'AKS: reuse the cluster without changing its node pools or collector federation.\n'
+    fi
+  fi
   if [[ "$ENABLE_EVENT_HUBS" == true ]]; then
     printf 'Event Hubs (broker only): verify the Fabric workspace identity for Data Receiver on the hub (%s).\n' \
       "${FABRIC_WORKSPACE_IDENTITY_PRINCIPAL_ID:-automatic discovery}"
@@ -443,13 +455,18 @@ if [[ "$DEPLOY_GRAFANA" == true && "$mode" != --check-permissions ]]; then
   require GRAFANA_ADMIN_PRINCIPAL_ID 'Grafana administrator object UUID'
   if [[ "$mode" == --interactive ]]; then prompt_default GRAFANA_ADMIN_PRINCIPAL_TYPE 'User, Group or ServicePrincipal'; fi
 fi
-if [[ "$ENABLE_AKS" == true && "$mode" != --check-permissions ]]; then
+if [[ "$ENABLE_AKS" == true ]]; then
   if [[ "$PROVISION_AKS" == true ]]; then
-    require AKS_ADMIN_PRINCIPAL_ID 'AKS administrator object UUID'
+    if [[ "$mode" != --check-permissions ]]; then require AKS_ADMIN_PRINCIPAL_ID 'AKS administrator object UUID'; fi
     if [[ "$mode" == --interactive ]]; then prompt_default AKS_ADMIN_PRINCIPAL_TYPE 'User, Group or ServicePrincipal'; fi
+    [[ -z "${AKS_ADMIN_PRINCIPAL_ID:-}" || "$AKS_ADMIN_PRINCIPAL_ID" =~ $uuid_pattern ]] \
+      || fail "AKS_ADMIN_PRINCIPAL_ID must be a UUID."
   else
-    for name in AKS_CLUSTER AKS_HELM_VALUES; do require "$name"; done
-    [[ -f "$AKS_HELM_VALUES" ]] || fail "AKS_HELM_VALUES must be an existing reviewed Helm values file."
+    require AKS_CLUSTER
+    if [[ "$mode" != --check-permissions ]]; then
+      require AKS_HELM_VALUES
+      [[ -f "$AKS_HELM_VALUES" ]] || fail "AKS_HELM_VALUES must be an existing reviewed Helm values file."
+    fi
   fi
 fi
 [[ "$ENABLE_RUM" == false || "$ENABLE_AKS" == true ]] || fail "ENABLE_RUM requires ENABLE_AKS and its workload identity."
@@ -798,11 +815,24 @@ if [[ "$ENABLE_AKS_CONTAINER_INSIGHTS" == true || "$ENABLE_RUM" == true ]]; then
     [[ "${law,,}" == "${expected_law,,}" ]] || fail "Runtime workspace does not match LOG_ANALYTICS_RESOURCE_GROUP and LOG_ANALYTICS_WORKSPACE."
   fi
 fi
+wait_for_aks_access() {
+  local delay answer
+  for delay in 0 5 10 15 30 60 60 60 60; do
+    if (( delay )); then
+      printf 'Waiting for AKS RBAC on %s; checking again in %ss...\n' "$AKS_CLUSTER" "$delay"
+      sleep "$delay"
+    fi
+    if answer="$(kubectl auth can-i create namespaces --request-timeout=15s)"; then return 0; fi
+    [[ "$answer" == no* ]] || fail "Cannot check Kubernetes access on $AKS_CLUSTER. Verify the Azure CLI login and API server connectivity."
+  done
+  fail "Kubernetes still denies namespace creation on $AKS_CLUSTER. Verify the setup login's AKS RBAC Cluster Admin assignment before retrying."
+}
 deploy_aks_and_rum() {
   if [[ "$PROVISION_AKS" == true ]]; then
+    local deployed_cluster
     mkdir -p "$OUTPUT_DIR/aks"
     aks_parameters=("location=$LOCATION" \
-      "clusterName=${AKS_ENVIRONMENT:-demo}-aks-${AKS_PROJECT:-observability}" \
+      "clusterName=$AKS_CLUSTER" \
       "collectorIdentityId=$COLLECTOR_IDENTITY_ID" "adminPrincipalId=$AKS_ADMIN_PRINCIPAL_ID" \
       "adminPrincipalType=$AKS_ADMIN_PRINCIPAL_TYPE" \
       "authorizedIpRanges=${AKS_AUTHORIZED_IP_RANGES:-[]}")
@@ -822,17 +852,18 @@ if p.get("status") != "Succeeded" or not isinstance(p.get("changes"),list): sys.
 if any(r["changeType"] == "Delete" for r in p["changes"]): sys.exit("AKS what-if contains deletion; review and deploy separately")' "$OUTPUT_DIR/aks/plan.local.json"
     az deployment group create --name "$AKS_DEPLOYMENT" --resource-group "$DEMO_RESOURCE_GROUP" \
       --template-file infra/optional/aks-demo.bicep --parameters "${aks_parameters[@]}" --output none
-    AKS_CLUSTER="$(output "$AKS_DEPLOYMENT" aksClusterName "$DEMO_RESOURCE_GROUP")"
-    export AKS_CLUSTER
+    deployed_cluster="$(output "$AKS_DEPLOYMENT" aksClusterName "$DEMO_RESOURCE_GROUP")"
+    [[ "${deployed_cluster,,}" == "${AKS_CLUSTER,,}" ]] || fail "AKS deployment returned a different cluster. Stopping before access grants."
     AKS_HELM_VALUES="$OUTPUT_DIR/aks/helm.local.yaml"
     "$PYTHON" -c 'import json,os; print(json.dumps({"clusterName":os.environ["AKS_CLUSTER"], "kusto":{"clusterUri":os.environ["KUSTO_CLUSTER_URI"],"database":os.environ["KUSTO_DATABASE"]}, "workloadIdentity":{"clientId":os.environ["COLLECTOR_CLIENT_ID"],"tenantId":os.environ["COLLECTOR_TENANT_ID"]}}))' \
       > "$AKS_HELM_VALUES"
   fi
-  export AKS_CLUSTER
   # An existing cluster must already trust this collector identity. Never change
   # an unrelated cluster's federated credentials through the reuse path.
-  az aks get-credentials --resource-group "$DEMO_RESOURCE_GROUP" --name "$AKS_CLUSTER" --file "$KUBECONFIG"
+  "$PYTHON" scripts/setup-demo-access.py --apply --aks </dev/null
+  az aks get-credentials --subscription "$AZURE_SUBSCRIPTION_ID" --resource-group "$DEMO_RESOURCE_GROUP" --name "$AKS_CLUSTER" --file "$KUBECONFIG"
   kubelogin convert-kubeconfig --login azurecli --kubeconfig "$KUBECONFIG"
+  wait_for_aks_access
   kubectl apply -f k8s/namespace.yaml
   helm upgrade --install otel-demo k8s/otel-demo --namespace otel-demo \
     --values "$AKS_HELM_VALUES" --set-string "clusterName=$AKS_CLUSTER" \
@@ -841,6 +872,7 @@ if any(r["changeType"] == "Delete" for r in p["changes"]): sys.exit("AKS what-if
     --set-string "workloadIdentity.tenantId=$COLLECTOR_TENANT_ID" --wait --timeout 10m
 
   [[ "$ENABLE_RUM" == true ]] || return 0
+  printf 'Provisioning RUM and waiting for the browser simulator on %s...\n' "$AKS_CLUSTER"
   az deployment group create --name aiops-rum --resource-group "$RESOURCE_GROUP" \
     --template-file infra/optional/rum.bicep --parameters "logAnalyticsWorkspaceId=$law" --output none
   "$PYTHON" scripts/bootstrap-fabric.py "${workspace_args[@]}" \
@@ -863,7 +895,13 @@ if any(r["changeType"] == "Delete" for r in p["changes"]): sys.exit("AKS what-if
     --set rum.enabled=true --set-string "rum.connectionString=$connection_string" \
     --set rum.bridge.enabled=true --set-string "rum.bridge.eventHubNamespace=$hub_namespace.servicebus.windows.net" \
     --set-string "rum.bridge.eventHubName=$hub_name" --set-string "rum.bridge.consumerGroup=$consumer_group" \
-    --wait --timeout 10m
+    --wait --timeout 10m || {
+      printf 'RUM rollout failed. Check pod scheduling events for rum-simulator in otel-demo.\n' >&2
+      if [[ "$PROVISION_AKS" == false ]]; then
+        printf 'Setup does not resize reused clusters. If events show Insufficient cpu, make capacity available on %s before retrying.\n' "$AKS_CLUSTER" >&2
+      fi
+      return 1
+    }
   "$PYTHON" scripts/deploy-fabric-dashboard.py --workspace-id "$FABRIC_WORKSPACE_ID" \
     --database-name "$KUSTO_DATABASE" --subjects rum > "$OUTPUT_DIR/rum-dashboards.local.json"
 }
