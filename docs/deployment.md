@@ -684,8 +684,17 @@ Preflight checks `Microsoft.Authorization/roleAssignments/write` on an existing
 cluster when grants are needed or Bicep manages the administrator. For a new
 cluster, the caller must inherit this permission from the demo group or its
 parent. Setup cannot grant itself that authority. On reuse, existing direct
-grants need no new assignment. Setup waits for Kubernetes to allow namespace
-creation before applying the namespace and installing the chart.
+grants need no new assignment. Azure role verification does not test the
+Kubernetes API. Before applying the namespace or installing the chart, setup
+runs `kubectl auth can-i create namespaces --all-namespaces --request-timeout=60s`.
+Namespaces are cluster-scoped. A `no` response allows time for RBAC propagation;
+three consecutive API timeouts stop setup. A discovery timeout followed by
+`Kubernetes allows namespace creation` means the check recovered.
+
+For persistent timeouts, check API server DNS and HTTPS (443) from the setup
+machine, VPN or proxy routing, and any authorized IP ranges. For a `kubelogin`
+error, verify that `az account show --query tenantId -o tsv` matches
+`AZURE_TENANT_ID` in the same shell and Azure CLI profile used by setup.
 
 Setup downloads fresh credentials into a temporary
 directory under `OUTPUT_DIR` (default `output/`). It uses that kubeconfig for

@@ -825,15 +825,37 @@ if [[ "$ENABLE_AKS_CONTAINER_INSIGHTS" == true || "$ENABLE_RUM" == true ]]; then
   fi
 fi
 wait_for_aks_access() {
-  local delay answer
+  local delay result status retry_reason timeouts=0
+  printf 'Checking Kubernetes namespace creation access on %s...\n' "$AKS_CLUSTER"
   for delay in 0 5 10 15 30 60 60 60 60; do
     if (( delay )); then
-      printf 'Waiting for AKS RBAC on %s; checking again in %ss...\n' "$AKS_CLUSTER" "$delay"
+      printf '%s on %s; checking again in %ss...\n' "$retry_reason" "$AKS_CLUSTER" "$delay"
       sleep "$delay"
     fi
-    if answer="$(kubectl auth can-i create namespaces --request-timeout=15s)"; then return 0; fi
-    [[ "$answer" == no* ]] || fail "Cannot check Kubernetes access on $AKS_CLUSTER. Verify the Azure CLI login and API server connectivity."
+    status=0
+    result="$(kubectl auth can-i create namespaces --all-namespaces --request-timeout=60s 2>&1)" || status=$?
+    # Discovery can log a timeout before kubectl returns a definitive yes or no.
+    result="${result%$'\r'}"
+    case "$status:${result##*$'\n'}" in
+      0:yes)
+        if [[ "$result" == *$'\n'* ]]; then printf '%s\n' "${result%$'\n'*}" >&2; fi
+        printf 'Kubernetes allows namespace creation on %s.\n' "$AKS_CLUSTER"
+        return 0 ;;
+      1:no|1:'no - '*)
+        timeouts=0
+        retry_reason='Waiting for AKS RBAC' ;;
+      *'context deadline exceeded'*|*'Client.Timeout exceeded'*|*'i/o timeout'*|*'TLS handshake timeout'*|*'timeout awaiting response headers'*)
+        retry_reason='AKS API request timed out'
+        (( ++timeouts < 3 )) || break ;;
+      *)
+        printf '%s\n' "$result" >&2
+        fail "Cannot check Kubernetes access on $AKS_CLUSTER. Verify kubelogin, the Azure CLI login, AZURE_TENANT_ID and API server connectivity." ;;
+    esac
   done
+  printf '%s\n' "$result" >&2
+  if (( timeouts )); then
+    fail "AKS API requests timed out on $AKS_CLUSTER. Check DNS, HTTPS (443), VPN/proxy routing and API server authorized IP ranges from this machine."
+  fi
   fail "Kubernetes still denies namespace creation on $AKS_CLUSTER. Verify the setup login's AKS RBAC Cluster Admin assignment before retrying."
 }
 deploy_aks_and_rum() {
