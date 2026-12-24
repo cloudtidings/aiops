@@ -125,7 +125,7 @@ export function MirrorTroubleshooting({ session, inventory }: { session: OnCall[
         <div>
           {inventory?.state === 'ready' ? (
             <p><strong>{inventory.registered.length} mirror tables registered in {database}.</strong>
-              {!inventory.registered.length && <> Ask the deployment operator to verify accelerated OneLake shortcuts from the mirrored catalog in this database, then refresh <a href={href(paths.overview())}>Overview</a>.</>}
+              {!inventory.registered.length && <> Ask the deployment operator to rerun catalog sync to create missing OneLake shortcuts in this database, then refresh <a href={href(paths.overview())}>Overview</a>.</>}
             </p>
           ) : <p>{inventory?.state === 'error' ? 'Could not list Eventhouse tables. Check read access and refresh Overview.' : 'Eventhouse registrations are only checked with live combined inputs.'}</p>}
           <p className="small">Refreshing metadata does not create Eventhouse shortcuts or backfill logs. A matching table name alone does not confirm acceleration or read access.</p>

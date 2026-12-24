@@ -51,10 +51,10 @@ The collectors only need ingestion rights, not mirror access.
 
 **Main setup:** with `ENABLE_AZMON_CATALOG=true`, the
 [existing Eventhouse stage](deployment.md#use-the-existing-eventhouse) mirrors
-**all current and future tables**. Setup verifies each ready table and
-rescans the whole source at the end. For tables that appear later, provision
-their KQL shortcuts and rerun only the linked catalog stage. Do not create a
-second catalog or repeat the creation commands below.
+**all current and future tables**. Setup creates missing accelerated KQL
+shortcuts for ready tables, verifies reads and rescans the whole source at
+the end. For tables that appear later, rerun only the linked catalog stage.
+Do not create a second catalog or repeat the creation commands below.
 Verify acceleration, schema and data as described in steps 3 and 4 for the
 three inputs used by monitoring. These checks do not limit mirror scope.
 

@@ -53,15 +53,22 @@ The [Mirror Azure Monitor tutorial](https://learn.microsoft.com/en-us/fabric/mir
 documents accelerated OneLake shortcuts in an existing KQL database. The
 [KQL shortcut creation API](https://learn.microsoft.com/en-us/rest/api/fabric/kqldatabase/table-shortcuts/create-shortcut#onelake)
 lists Lakehouse, KQLDatabase and Warehouse as OneLake source items, not
-MirroredCatalog. Do not submit an unsupported item type. If a shortcut is
-missing and no supported creation path is available, **stop** and report
-the prerequisite. A direct external Delta table with `;impersonate` is
+MirroredCatalog. Do not assume acceptance. The repository's
+[catalog sync](../../../../docs/deployment.md#use-the-existing-eventhouse)
+previews missing shortcuts and requests creation on apply. If Fabric rejects
+the source or cannot verify a shortcut, **stop** and report the failure.
+A direct external Delta table with `;impersonate` is
 **not equivalent**: Kusto rejects query acceleration with impersonation
 except on shortcuts.
 
 1. [List KQL table shortcuts](https://learn.microsoft.com/en-us/rest/api/fabric/kqldatabase/table-shortcuts/list-shortcuts)
    in the confirmed database. Check the exact name, OneLake workspace, catalog
-   item ID and relative path, including the schema segment.
+   item ID and relative path, including the schema segment. After confirmation,
+   for each free name use `POST /v1/workspaces/{workspaceId}/kqlDatabases/{databaseItemId}/shortcuts`
+   with `name`, `enableQueryAcceleration: true` and `target.oneLake` containing
+   the source `workspaceId`, catalog `itemId` and verified item-relative `path`.
+   Wait for `201` or a successful `202` operation. [Read the shortcut back by name](https://learn.microsoft.com/en-us/rest/api/fabric/kqldatabase/table-shortcuts/get-shortcut)
+   and verify the target and acceleration before continuing.
 2. Match the Delta table in `.show external tables`. Compare the shortcut's
    `enableQueryAcceleration` with the policy in `.show external tables details`.
    Stop on missing tables, conflicting sources or inconsistent policy state.
@@ -121,8 +128,11 @@ renamed, and you can't shortcut a table with `*` in a column name.
 Query acceleration is a [policy on external delta tables](https://learn.microsoft.com/en-us/kusto/management/query-acceleration-policy?view=microsoft-fabric)
 and MUST **always be enabled** (`Acceleration Enabled = true`). Only issue
 `.alter external table <name> policy query_acceleration` on a **verified KQL
-shortcut** after confirmation. A plain table left by a failed run requires
-administrator review, not another policy attempt.
+shortcut** after confirmation. For an unaccelerated plain table left by a
+failed run, setup warns and skips that name only if the exact Delta source
+matches. It continues with other tables but does not count the skipped table
+as verified. The occupied name requires administrator review, not another
+policy attempt.
 
 When registering ANY external delta table:
 

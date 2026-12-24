@@ -485,7 +485,8 @@ connection ID. A single match is selected automatically.
   reads all pages. With live combined inputs, compare each table name with
   the latest Eventhouse inventory. A name match alone does not prove that
   the table is accelerated, readable or contains recent rows. If a running
-  table is missing, check its [KQL table shortcut](deployment.md#use-the-existing-eventhouse).
+  table is missing, have the deployment operator rerun
+  [catalog-only sync](deployment.md#use-the-existing-eventhouse) to create missing KQL shortcuts.
 - [Refresh catalog metadata](https://learn.microsoft.com/en-us/rest/api/fabric/mirroredcatalog/refresh/refresh-catalog-metadata)
   requires confirmation. The app polls accepted requests for up to a minute.
   If completion is unconfirmed, check status before retrying. A successful

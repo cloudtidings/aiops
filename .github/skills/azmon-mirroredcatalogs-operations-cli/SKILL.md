@@ -916,12 +916,12 @@ surface the blocker rather than registering without the policy. Full policy in
 
 ## Stage 11 - External Delta table registration
 
-Only after explicit confirmation, use a supported KQL table shortcut in the
-target database (report which one). Verify its exact OneLake target before
-changing acceleration. Do not assume the KQL shortcut creation API accepts a
-Mirrored Catalog source. If the shortcut is missing and no supported creation
-path is available, STOP and report the prerequisite. Never replace a plain
-table automatically. Verify `.show external tables`, acceleration and
+Only after explicit confirmation, create missing accelerated KQL table
+shortcuts in the chosen database (report which one) and reuse exact matches.
+Verify the OneLake target before changing acceleration. Do not assume the
+service accepts a Mirrored Catalog source: if creation or verification
+fails, STOP and report the affected table. Never replace a plain table
+automatically or count a skipped table as verified. Verify `.show external tables`, acceleration and
 `external_table('<Table>') | take 1`. If a table is not queryable, STOP and
 return to planning / registration. See
 [references/eventhouse-shortcuts-reference.md](references/eventhouse-shortcuts-reference.md)

@@ -43,7 +43,7 @@ export function SourcePanel({ title, icon, rows, totals, missing, unregistered, 
           {!inventory.registered.length ? (
             <p className="table-meta">
               No mirror tables registered in this Eventhouse. <a href={href(paths.settings())}>Check mirroring in Settings</a> and verify that Log Analytics is receiving new records.
-              Have the deployment operator check the accelerated OneLake shortcuts in this database. Metadata refresh alone does not register tables.
+              Have the deployment operator rerun catalog sync to create missing shortcuts. Metadata refresh alone does not register tables.
             </p>
           ) : !!unregistered?.length && <p className="table-meta">Not registered: {unregistered.join(', ')}.</p>}
           {!!inventory.failed.length && <p className="table-meta" role="status">Could not read: {inventory.failed.join(', ')}. Check OneLake access and table schemas.</p>}
