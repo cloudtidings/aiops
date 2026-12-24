@@ -487,12 +487,13 @@ class CatalogTests(unittest.TestCase):
             client.execute_schema_commands.assert_not_called()
 
     def test_plain_impersonated_table_warns_without_blocking_other_shortcuts_or_counting_as_verified(self):
-        args = arguments(apply=True)
+        args, source = self.aiops()
+        args.all_tables = True
         args.eventhouse_target = Mock()
         args.eventhouse_target.read_text.return_value = json.dumps(TARGET)
         client = Mock()
         ready = shortcut("Heartbeat", True)
-        client.request.side_effect = [(200, {}, {"capacityId": CAPACITY}), (200, {}, connection()), (200, {}, ready)]
+        client.request.side_effect = [(200, {}, source.workspace), (200, {}, source.connection), (200, {}, ready)]
         client.list_all.side_effect = [[], [ready]]
         paths = {name: f"{ITEM}/Tables/dbo/{name}" for name in ("AKSAudit", "Heartbeat")}
         plain = {"TableName": "AKSAudit", "TableType": "Delta", "ConnectionStrings": [
@@ -573,6 +574,35 @@ class CatalogTests(unittest.TestCase):
                 catalog.sync_eventhouse(client, TARGET, paths, apply=True)
             client.mutate.assert_called_once()
             client.execute_schema_commands.assert_not_called()
+
+    def test_concurrent_name_reservation_requires_an_exact_accelerated_shortcut(self):
+        path = f"{ITEM}/Tables/dbo/Heartbeat"
+        ready = shortcut("Heartbeat", True)
+        client = catalog.bootstrap.FabricClient(sleep=Mock())
+        conflict = {"status": "Failed", "error": {"errorCode": "FailureToReserveTableShortcutName"}}
+        client.request = Mock(side_effect=[
+            (202, {"x-ms-operation-id": SOURCE}, {}), (200, {}, conflict), (200, {}, ready),
+            (202, {"x-ms-operation-id": SOURCE}, {}), (200, {}, conflict), (200, {}, shortcut("Heartbeat")),
+            (200, {}, ready),
+        ])
+        with contextlib.redirect_stdout(io.StringIO()):
+            catalog.create_shortcut(client, TARGET, "Heartbeat", path)
+            with self.assertRaisesRegex(catalog.bootstrap.FabricError, "Heartbeat"):
+                catalog.create_shortcut(client, TARGET, "Heartbeat", path)
+            with self.assertRaisesRegex(catalog.bootstrap.FabricError, "Unexpected Fabric HTTP 200"):
+                catalog.create_shortcut(client, TARGET, "Heartbeat", path)
+
+    def test_new_shortcut_must_also_be_registered_and_accelerated_in_kusto(self):
+        client = Mock()
+        ready = shortcut("Heartbeat", True)
+        client.request.return_value = 200, {}, ready
+        for tables in ([], [{"TableName": "Heartbeat", "TableType": "Delta"}]):
+            client.list_all.side_effect = [[], [ready]]
+            with self.subTest(tables=tables), contextlib.redirect_stdout(io.StringIO()), \
+                    patch.object(catalog.bootstrap, "kusto_rows", side_effect=[[], [], [], [], tables, []]), \
+                    self.assertRaisesRegex(catalog.bootstrap.FabricError, "Heartbeat"):
+                catalog.sync_eventhouse(client, TARGET, {"Heartbeat": f"{ITEM}/Tables/dbo/Heartbeat"}, apply=True)
+        client.execute_schema_commands.assert_not_called()
 
     def test_failed_shortcut_operation_stops_batch_and_retry_only_creates_remaining_table(self):
         paths = {name: f"{ITEM}/Tables/dbo/{name}" for name in ("Heartbeat", "Syslog")}
