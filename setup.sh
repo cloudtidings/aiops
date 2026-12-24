@@ -313,7 +313,7 @@ show_plan() {
     if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
       printf 'SRE ledger: fill missing SRE_TENANT_ID, SRE_LEDGER_CLIENT_ID, AIOPS_KQL_QUERY_URI and AIOPS_KQL_DATABASE in the deployed RTI AIOps app. If SRE_LEDGER_CLIENT_SECRET is missing, add a 365-day credential to Entra app %s and store it in Rayfin. Keep existing values.\n' \
         "${SRE_LEDGER_CLIENT_ID:-<SRE_LEDGER_CLIENT_ID>}"
-      printf 'Manual SRE steps: configure the trigger caller, trigger URL and operators. Only a person can verify Review mode for that host and trigger.\n'
+      printf 'Manual SRE steps: reuse the approved HTTP trigger in Automation > HTTP triggers. Configure the caller, trigger URL and operators. A person must confirm Review mode for that host and trigger.\n'
     fi
   fi
   if [[ "$azmon_enabled" == true || -n "${LOG_ANALYTICS_WORKSPACE:-}" ]]; then
@@ -1067,6 +1067,8 @@ if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
   if [[ "$ENABLE_APPS" == true ]]; then
     "$PYTHON" scripts/setup-sre-ledger.py --apply --with-eventhouse --workspace-id "$FABRIC_WORKSPACE_ID" \
       --item-name "${rayfin_items[rti-aiops]}" --ledger-client-id "$SRE_LEDGER_CLIENT_ID" </dev/null
+    printf 'After testing the Eventhouse connector and tools, open %s > Automation > HTTP triggers. Reuse the selected trigger; compare Trigger details with:\n  %q scripts/setup-sre-agent.py --stage trigger-prompt\n' \
+      "$SRE_AGENT_NAME" "$PYTHON"
     printf 'Check the trigger caller, URL and operators in RTI AIOps. Set SRE_TRIGGER_REVIEW_VERIFIED only after verifying the exact trigger in Review mode in the portal.\n'
     printf 'Print the remaining Rayfin instructions (no writes):\n  %q scripts/setup-sre-agent.py --stage secrets --app %q\n' \
       "$PYTHON" "${rayfin_items[rti-aiops]}"

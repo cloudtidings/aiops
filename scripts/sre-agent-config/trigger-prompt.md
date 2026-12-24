@@ -1,7 +1,7 @@
 <!-- prompt-version: v1 -->
-Paste this prompt into the HTTP trigger named `rti-aiops-page` in the Azure SRE Agent portal.
-Set the trigger autonomy to **Review** and assign the default agent. Everything below the
-line is the prompt.
+Reuse the selected HTTP trigger (default `aiops-http-trigger`) in **Automation > HTTP triggers**.
+After testing the Kusto tools, set autonomy to **Review** and use the default agent with a
+new thread for each run. Only the text below the line goes into **Trigger details**.
 
 ---
 

@@ -169,7 +169,7 @@ def check_azure(checks, arm, providers, caller, principal):
             checks.unknown("SRE Agent portal: check user permissions after provisioning.")
         else:
             scope = arm.group(os.environ["RESOURCE_GROUP"]) + sre.AGENT_PATH + name
-            sre.report_portal_access(arm, scope, checks.unknown, check_exists=True)
+            sre.report_portal_access(arm, scope, checks.unknown)
     return groups["RESOURCE_GROUP"], "Microsoft.KeyVault/register/action" not in subscription
 
 

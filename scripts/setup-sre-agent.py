@@ -4,7 +4,7 @@
 Every stage is a dry run unless --apply is given, and a dry run is offline: it reads only
 repository files and calls nothing. Stages are idempotent, review only, and never create
 credentials, send notifications, deploy Azure resources or accept secret values. Stages that
-need a portal or Azure role administrator (azure, secrets, tools) only print reviewed commands.
+need a portal or Azure role administrator (azure, secrets, tools, trigger-prompt) only print instructions.
 See docs/sre-agent.md for the order, permission boundaries and rollback.
 """
 
@@ -33,8 +33,8 @@ PROMPT_VERSION = 'v1'
 OWNER = 'Managed by RTI AIOps SRE Agent setup: '
 LEDGER = 'SreAgentInvestigations'
 OPS_PART = 'Configurations.json'
-STAGES = ('plan', 'kql', 'grants', 'azure', 'secrets', 'tools', 'data-agent', 'ops-agent', 'smoke', 'rollback')
-PRINT_ONLY = ('plan', 'azure', 'secrets', 'tools')
+STAGES = ('plan', 'kql', 'grants', 'azure', 'tools', 'trigger-prompt', 'secrets', 'data-agent', 'ops-agent', 'smoke', 'rollback')
+PRINT_ONLY = ('plan', 'azure', 'tools', 'trigger-prompt', 'secrets')
 REQUEST_COLUMNS = {'Timestamp': 'datetime', 'Source': 'string', 'Service': 'string', 'DurationMs': 'real', 'Failed': 'bool',
                    'TraceID': 'string', 'SpanID': 'string', 'Finite': 'bool'}
 # Columns the SRE functions read, by name and type. Column order is not part of the contract: the monitoring
@@ -106,6 +106,13 @@ def read_prompt(name):
 
 def instructions(name):
     return read_prompt(name) + f'\nPrompt version: {PROMPT_VERSION}\n'
+
+
+def trigger_prompt():
+    body = read_prompt('trigger-prompt.md').partition('\n---\n')[2].strip()
+    if not body:
+        raise Error('trigger-prompt.md must contain the trigger details below the --- separator.')
+    return body
 
 
 def agent_config():
@@ -609,8 +616,9 @@ def print_plan(args):
     print('  1. azure        print reviewed az commands and the portal gates (no writes)')
     print('  2. kql          install fabric/sre-agent.kql after the monitoring contract')
     print('  3. grants       Eventhouse ledger writer and read-only agent identity')
-    print('  4. secrets      print the Rayfin secret names and commands (no values)')
-    print('  5. tools        print the Kusto tool definitions for the SRE Agent portal (no writes)')
+    print('  4. tools        print the Kusto tool definitions for the SRE Agent portal (no writes)')
+    print('  5. trigger-prompt  print only the Trigger details for the existing Review-mode HTTP trigger')
+    print('     secrets      print the Rayfin secret names and commands (no values)')
     print('  6. data-agent   create or update the Data Agent definition (draft; --publish is explicit)')
     print('  7. ops-agent    create or update the Operations Agent definition, stopped, no actions')
     print('  8. smoke        offline consistency checks; add --live for read-only live checks')
@@ -665,7 +673,8 @@ def print_secrets(args):
     print('# Prefer the masked prompt; `--stdin` or `--env-file` also work. Never put a value in a command line.')
     print('# With apps and SRE grants enabled, setup fills missing tenant, ledger and Eventhouse settings.')
     print('# Use a separate trigger caller app for SRE_CALLER_CLIENT_ID and SRE_CALLER_CLIENT_SECRET, not the ledger app.')
-    print('# Copy SRE_TRIGGER_URL from the portal. Set SRE_OPERATORS to approved emails or @domain suffixes.')
+    print('# In Automation > HTTP triggers, reuse the selected trigger. Compare its details with --stage trigger-prompt.')
+    print('# Copy its Trigger URL to SRE_TRIGGER_URL. Set SRE_OPERATORS to approved emails or @domain suffixes.')
     print(f'# SRE_TRIGGER_REVIEW_VERIFIED is {REVIEW_ATTESTATION_FORMAT}: the lowercase host and the last path')
     print('# segment of SRE_TRIGGER_URL. There is no id-only form. Set it only after verifying in the portal that this')
     print('# trigger is in Review mode. It cannot detect a change made in place in the portal, so verify and set it again')
@@ -796,6 +805,9 @@ def main(argv=None, client=None):
         parser.error('--live applies only to --stage smoke')
     if args.stage == 'plan':
         return 0 if print_plan(args) else 1
+    if args.stage == 'trigger-prompt':
+        print(trigger_prompt())
+        return 0
     if args.stage in ('azure', 'secrets', 'tools'):
         {'azure': print_azure, 'secrets': print_secrets, 'tools': print_tools}[args.stage](args)
         return 0

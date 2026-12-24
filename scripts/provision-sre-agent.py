@@ -12,6 +12,7 @@ region approval. An ambiguous deployment outcome is never retried.
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -19,6 +20,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import azure_deployment as azure
@@ -39,6 +42,7 @@ ROLES = (
 )
 AGENT_PATH = '/providers/Microsoft.App/agents/'
 AGENT_NAME = re.compile(r'^[A-Za-z]([-A-Za-z0-9]{0,30}[A-Za-z0-9])$')
+AGENT_ENDPOINT = re.compile(r'https://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:azuresre\.ai|sre\.azure\.com)/?', re.I | re.ASCII)
 IDENTITY_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$')
 GROUP_NAME = re.compile(r'^(?=.{1,90}$)[\w.()-]*[\w()-]$')
 LOCATION = re.compile(r'^[a-z][a-z0-9]{2,30}$')
@@ -278,13 +282,20 @@ def require_live(settings, args):
         raise Error('--subscription-id (or SRE_SUBSCRIPTION_ID) is required for live stages.')
 
 
+def trigger_name():
+    name = os.environ.get('SRE_TRIGGER_NAME', 'aiops-http-trigger')
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}', name):
+        raise Error('SRE_TRIGGER_NAME must be a simple HTTP trigger name, not a URL.')
+    return name
+
+
 # ---------------------------------------------------------------- stages
 
 GATES = (
     'SRE Agent Administrator allows management and action approval. No user role is granted on updates, adoption '
     'or service principal deployments.',
-    'Manual after provisioning (docs/sre-agent.md): HTTP trigger and its Review run mode, the Azure Data Explorer connector for the '
-    'AIops database (mandatory, hidden from the meta agent), Kusto tools, the trigger caller role, Entra apps and every secret.',
+    'Manual after provisioning (docs/sre-agent.md): test the Azure Data Explorer connector for the selected database '
+    '(mandatory, hidden from the meta agent) and Kusto tools before configuring the trigger, caller role and secrets.',
     'No connector is created here because its tool-access and meta-agent visibility settings have no documented ARM property, so '
     'a connector made without them could expose raw tables to the agent.',
 )
@@ -298,6 +309,8 @@ def stage_plan(settings, args):
     print(f'  3. Microsoft.App/agents {settings.agent} ({API_AGENT}): actionConfiguration.mode {MODE}, accessLevel {ACCESS_LEVEL}, upgrade channel {settings.channel}'
           + (f', model {settings.model[0]}/{settings.model[1]}' if settings.model else ', service default model'))
     print(f'  4. New agent only: grant SRE Agent Administrator to the verified signed-in human creator on {settings.agent_id} only.')
+    print(f'  Verify (user login): check existing HTTP trigger {trigger_name()} under Automation > HTTP triggers. '
+          'Never create, edit or invoke it. A person must confirm Review mode.')
     if args.setup_values:
         print(f'SRE_REVIEWED_SHA256={digest(settings)}')
         print(f'SRE_APPROVED_REGION={settings.location}')
@@ -372,14 +385,73 @@ def identity_state(runner, settings):
     return az_json(runner, ['identity', 'show', '--resource-group', settings.group, '--name', settings.identity, '--subscription', settings.subscription])
 
 
-def report_portal_access(arm, agent_id, unverified, *, check_exists=False):
+def report_http_trigger(arm, agent_id, agent, unverified):
+    name = trigger_name()
+    label = f'SRE HTTP trigger {name}'
+    properties = agent.get('properties')
+    endpoint = properties.get('agentEndpoint') if isinstance(properties, dict) else None
+    if (str(agent.get('id')).lower() != agent_id.lower()
+            or not isinstance(endpoint, str) or not AGENT_ENDPOINT.fullmatch(endpoint)):
+        unverified(f'{label}: cannot verify the agent endpoint. Check Automation > HTTP triggers in the portal.')
+        return
+    origin = endpoint.removesuffix('/')
+    try:
+        token = azure.bootstrap.azure_cli_token('https://azuresre.dev', subscription=arm.subscription, profile=arm.profile)
+        request = urllib.request.Request(origin + '/api/v1/httptriggers', headers={'Authorization': 'Bearer ' + token})
+        with arm.opener.open(request, timeout=30) as response:
+            items = json.load(response)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        unverified(f'{label}: listing triggers failed (HTTP {exc.code}). Check the signed-in user and portal access.')
+        return
+    except (Error, OSError, http.client.HTTPException, ValueError):
+        unverified(f'{label}: cannot read the trigger list. Check Azure CLI sign-in and the SRE Agent data endpoint.')
+        return
+    if not isinstance(items, list) or not all(isinstance(t, dict) and isinstance(t.get('name'), str) for t in items):
+        unverified(f'{label}: invalid response from the trigger list. Check Automation > HTTP triggers.')
+        return
+    matches = [t for t in items if t['name'] == name]
+    if len(matches) != 1:
+        reason = 'not found' if not matches else 'multiple matches'
+        unverified(f'{label}: {reason}. Check Automation > HTTP triggers and SRE_TRIGGER_NAME before creating anything.')
+        return
+    trigger = matches[0]
+    trigger_id = trigger.get('id')
+    if (not isinstance(trigger_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', trigger_id)
+            or trigger.get('triggerUrl') != f'{origin}/api/v1/httptriggers/trigger/{trigger_id}'):
+        unverified(f'{label}: cannot confirm the trigger URL belongs to this agent and trigger ID.')
+        return
+    enabled, mode, prompt = (trigger.get(key) for key in ('triggerEnabled', 'agentMode', 'agentPrompt'))
+    if not isinstance(enabled, bool) or not isinstance(mode, str) or not isinstance(prompt, str):
+        unverified(f'{label}: missing status, autonomy or prompt. Inspect the existing trigger in Automation.')
+        return
+    setup = azure.load_script('setup-sre-agent')
+    try:
+        same_prompt = prompt.replace('\r\n', '\n').strip() == setup.trigger_prompt()
+    except (setup.Error, OSError, UnicodeError):
+        unverified(f'{label}: cannot read the local RTI prompt. Check scripts/sre-agent-config/trigger-prompt.md.')
+        return
+    review = mode.lower() == 'review'
+    summary = (f'{label}: {"On" if enabled else "Off"}; {"Review" if review else "not Review"}; '
+               f'RTI prompt {"matches" if same_prompt else "differs"}.')
+    if enabled and review and same_prompt:
+        print('PASS: ' + summary + ' Metadata only; a person must still confirm Review in the portal.')
+    else:
+        unverified(summary + ' After testing the connector and tools, review the existing trigger in Automation > HTTP triggers. '
+                   'Print the expected prompt with python scripts/setup-sre-agent.py --stage trigger-prompt.')
+
+
+def report_portal_access(arm, agent_id, unverified, *, agent=None):
     label = f'SRE Agent portal RBAC for the signed-in Azure CLI user at {agent_id}'
     read = 'Microsoft.App/agents/threads/read'
     write = 'Microsoft.App/agents/threads/write'
     try:
-        if check_exists and arm.get(agent_id, API_AGENT, optional=True) is None:
+        if agent is None:
+            agent = arm.get(agent_id, API_AGENT, optional=True)
+        if agent is None:
             unverified(f'{label}: agent not found. Check again after provisioning.')
             return
+        report_http_trigger(arm, agent_id, agent, unverified)
         access = arm.action_statuses(agent_id, (read, write), data_plane=True)
     except azure.Error as exc:
         unverified(f'{label}: {exc}')
@@ -427,8 +499,8 @@ def stage_verify(runner, settings, args):
     print(f'SRE_AGENT_IDENTITY_CLIENT_ID={client_id}' if args.setup_values else f'Agent identity client id: {client_id}')
     if user_login:
         report_portal_access(azure.ArmReader(subscription=settings.subscription), settings.agent_id,
-                             lambda message: print('UNVERIFIED: ' + message))
-    print('Portal gates still apply: HTTP trigger, connector, Kusto tools, caller role and secrets.')
+                             lambda message: print('UNVERIFIED: ' + message), agent=agent)
+    print('Portal gates still apply: connector, Kusto tools, human confirmation of trigger Review mode, caller role and secrets.')
     return 0
 
 
