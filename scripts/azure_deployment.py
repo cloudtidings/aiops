@@ -1,5 +1,6 @@
 """Read deployment metadata with the selected Azure CLI login, without changing profiles."""
 
+from fnmatch import fnmatchcase
 import http.client
 import importlib.util
 import json
@@ -77,8 +78,10 @@ def resource_name(name):
 
 
 class ArmReader:
-    def __init__(self, profile=None):
-        self.subscription = str(uuid.UUID(os.environ["AZURE_SUBSCRIPTION_ID"]))
+    def __init__(self, profile=None, *, subscription=None):
+        if subscription is None:
+            subscription = os.environ["AZURE_SUBSCRIPTION_ID"]
+        self.subscription = str(uuid.UUID(subscription))
         self.root = "/subscriptions/" + self.subscription
         self.profile = profile
         self.opener = urllib.request.build_opener(bootstrap.NoRedirect)
@@ -95,6 +98,23 @@ class ArmReader:
     def deployment_principal(self):
         return bootstrap.deployment_principal(self.cli, str(uuid.UUID(os.environ["AZURE_DEPLOYMENT_APP_ID"])),
                                               str(uuid.UUID(os.environ["FABRIC_ADMIN_PRINCIPAL_ID"])))
+
+    def action_statuses(self, scope, actions, *, data_plane=False):
+        def matches(action, patterns):
+            return any(fnmatchcase(action.lower(), pattern.lower()) for pattern in patterns)
+
+        statuses = dict.fromkeys(actions, "not granted")
+        for entry in self.list(scope + "/providers/Microsoft.Authorization/permissions", "2022-04-01"):
+            grants = entry.get("dataActions", []) if data_plane else entry.get("actions")
+            exclusions = entry.get("notDataActions" if data_plane else "notActions", [])
+            if (not isinstance(grants, list) or not isinstance(exclusions, list)
+                    or not all(isinstance(a, str) and a for a in grants + exclusions)):
+                raise Error(f"Invalid Azure permissions response for {scope}.")
+            # Exclusions apply only to this grant. An unconditional grant wins across roles.
+            for action, status in statuses.items():
+                if status != "granted" and matches(action, grants) and not matches(action, exclusions):
+                    statuses[action] = "conditional" if entry.get("condition") else "granted"
+        return statuses
 
     def _read(self, url, path, optional=False):
         parsed = urllib.parse.urlsplit(url)

@@ -20,6 +20,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import azure_deployment as azure
+
 API_AGENT = '2026-07-01'
 API_IDENTITY = '2023-01-31'
 API_ROLE = '2022-04-01'
@@ -32,6 +34,7 @@ ROLES = (
     ('Monitoring Reader', '43d0d8ad-25c7-4714-9337-8ba259a9fe05'),
     ('Log Analytics Reader', '73c42c96-874c-492b-b04d-ab87d138a893'),
 )
+AGENT_PATH = '/providers/Microsoft.App/agents/'
 AGENT_NAME = re.compile(r'^[A-Za-z]([-A-Za-z0-9]{0,30}[A-Za-z0-9])$')
 IDENTITY_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$')
 GROUP_NAME = re.compile(r'^(?=.{1,90}$)[\w.()-]*[\w()-]$')
@@ -86,7 +89,7 @@ class Settings:
 
     @property
     def agent_id(self):
-        return f'{self.scope}/providers/Microsoft.App/agents/{self.agent}'
+        return self.scope + AGENT_PATH + self.agent
 
     @property
     def deployment(self):
@@ -229,7 +232,8 @@ def preflight(runner, settings, args, *, adoption=True):
                 if item.get('name', '').lower() == settings.agent.lower()]
     if adoption and existing and (existing[0].get('tags') or {}).get('managedBy') != MANAGED_TAG['managedBy'] and not args.adopt:
         raise Error(f'An agent named {settings.agent} already exists and was not created by this script. Pass --adopt to update it.')
-    return existing[0] if existing else None
+    caller = account.get('user')
+    return bool(existing), isinstance(caller, dict) and caller.get('type') == 'user'
 
 
 def require_live(settings, args):
@@ -278,7 +282,7 @@ def stage_plan(settings, args):
 
 def stage_what_if(runner, settings, args):
     require_live(settings, args)
-    existing = preflight(runner, settings, args)
+    existing, _ = preflight(runner, settings, args)
     print(f'what-if: agent {settings.agent} {"exists (managed)" if existing else "does not exist yet"}. Running ARM what-if (read-only).')
     with tempfile.TemporaryDirectory() as folder:
         template, parameters = write_files(settings, folder)
@@ -321,9 +325,29 @@ def identity_state(runner, settings):
     return az_json(runner, ['identity', 'show', '--resource-group', settings.group, '--name', settings.identity, '--subscription', settings.subscription])
 
 
+def report_portal_access(arm, agent_id, unverified, *, check_exists=False):
+    label = f'SRE Agent portal RBAC for the signed-in Azure CLI user at {agent_id}'
+    read = 'Microsoft.App/agents/threads/read'
+    write = 'Microsoft.App/agents/threads/write'
+    try:
+        if check_exists and arm.get(agent_id, API_AGENT, optional=True) is None:
+            unverified(f'{label}: agent not found. Check again after provisioning.')
+            return
+        access = arm.action_statuses(agent_id, (read, write), data_plane=True)
+    except azure.Error as exc:
+        unverified(f'{label}: {exc}')
+        return
+    message = f'{label}: view threads={access[read]}; chat={access[write]}.'
+    if access[read] == access[write] == 'granted':
+        print('PASS: ' + message)
+    else:
+        unverified(message + ' SRE Agent Reader allows viewing. SRE Agent Standard User adds chat and other '
+                   'permissions. Setup does not assign user roles.')
+
+
 def stage_verify(runner, settings, args):
     require_live(settings, args)
-    preflight(runner, settings, args, adoption=False)
+    _, user_login = preflight(runner, settings, args, adoption=False)
     agent = az_json(runner, ['resource', 'show', '--ids', settings.agent_id, '--api-version', API_AGENT])
     properties = agent.get('properties') or {}
     action = properties.get('actionConfiguration') or {}
@@ -353,6 +377,9 @@ def stage_verify(runner, settings, args):
         raise Error('verify failed: ' + '; '.join(problems) + '.')
     print(f'verify: {settings.agent} is {MODE} mode, access {ACCESS_LEVEL}, using {settings.identity} with only {", ".join(sorted(wanted))}.')
     print(f'SRE_AGENT_IDENTITY_CLIENT_ID={client_id}' if args.setup_values else f'Agent identity client id: {client_id}')
+    if user_login:
+        report_portal_access(azure.ArmReader(subscription=settings.subscription), settings.agent_id,
+                             lambda message: print('UNVERIFIED: ' + message))
     print('Portal gates still apply: HTTP trigger, connector, Kusto tools, caller role and secrets.')
     return 0
 

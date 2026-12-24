@@ -265,6 +265,8 @@ elif kind in ("python", "python3.15", "python3"):
     if args and args[0].endswith("check-deployment-permissions.py"):
         if os.environ.get("ENABLE_AKS") == "true":
             assert os.environ["AKS_CLUSTER"]
+        if os.environ.get("ENABLE_SRE_AGENT") == "true":
+            assert os.environ["SRE_AGENT_NAME"]
         if os.environ.get("FAIL_PERMISSIONS"):
             print("Permission check: 1 blocker(s), 5 unverified. No resources changed.")
             print("BLOCKED: missing roleAssignments/write")

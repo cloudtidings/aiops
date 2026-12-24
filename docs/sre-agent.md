@@ -152,6 +152,9 @@ flowchart LR
 | Collector identity (existing) | Database ingestor, unchanged | Do not reuse it for any agent |
 | Operations Agent creator | A signed-in user (delegated). Service principals and managed identities cannot create it | Shared or break-glass accounts |
 
+[Portal access for a person](#sre-agent-portal-access) is separate from the
+agent's managed identity, the trigger caller and the app's `SRE_OPERATORS` list.
+
 Boundaries enforced in code:
 
 - The browser never holds a trigger token. The Rayfin function authorizes the
@@ -295,7 +298,8 @@ python scripts\provision-sre-agent.py --subscription-id $sub --stage verify --li
   `verify`. The script does not create the resource group, register providers or
   change the region.
 - `verify` reads the agent back and fails on a run mode other than Review, an access
-  level other than Low, a different identity, a missing role or an unexpected role.
+  level other than Low, a different identity, or a missing or unexpected role on
+  the managed identity. The portal user check is advisory.
 - It prints the agent identity client id. That is not a secret, and it is the value
   for `--agent-identity-client-id` in step 2.
 - Names and region are inputs: `--resource-group`, `--location`, `--sre-agent`,
@@ -341,6 +345,25 @@ and never creates a credential. In order:
    writer](#register-the-sre-ledger-writer). Create the caller secret yourself.
    Assign the caller the custom role and `SRE Agent Reader` on the agent. Verify
    that role name exists in your tenant first. Do not assign `SRE Agent User`.
+
+#### SRE Agent portal access
+
+`bash setup.sh --check-permissions` (with `ENABLE_SRE_AGENT=true`) and
+`--stage verify --live` read the signed-in Azure CLI user's data actions on
+the agent. They skip this check for service principals, never send a message
+and never grant user access. Use the same account in the portal and Azure CLI.
+
+`view threads=granted; chat=not granted` means the user has
+`Microsoft.App/agents/threads/read` but not `Microsoft.App/agents/threads/write`.
+**SRE Agent Reader** permits viewing, not sending messages. Azure Owner or
+Contributor alone does not grant either data action.
+
+If chat is approved, open the **agent resource** in the Azure portal, not the
+resource group. Under **Access control (IAM) > Add role assignment**, select
+**SRE Agent Standard User**, choose the person's account and review the
+assignment. This [built-in role](https://learn.microsoft.com/azure/sre-agent/user-roles)
+also permits knowledge uploads and scheduled task management, but not action
+approval. After the assignment propagates, sign back in and repeat the check.
 
 #### Register the SRE ledger writer
 

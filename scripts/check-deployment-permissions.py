@@ -2,7 +2,6 @@
 """Read-only checks for the stages selected by setup.sh."""
 
 import argparse
-from fnmatch import fnmatchcase
 import os
 import sys
 
@@ -22,15 +21,6 @@ def enabled(name):
     return os.environ[name] == "true"
 
 
-def allowed(permissions, action):
-    def matches(patterns):
-        return any(fnmatchcase(action.lower(), pattern.lower()) for pattern in patterns)
-
-    # NotActions subtracts from this grant, not from other role assignments.
-    return any(matches(entry["actions"]) and not matches(entry.get("notActions", []))
-               for entry in permissions)
-
-
 class Checks:
     def __init__(self):
         self.blockers = []
@@ -48,18 +38,12 @@ class Checks:
             return
         label = ("FABRIC_SP_PROFILE: " if arm.profile else "") + scope
         try:
-            permissions = arm.list(scope + "/providers/Microsoft.Authorization/permissions", "2022-04-01")
+            statuses = arm.action_statuses(scope, actions)
         except Error as exc:
             self.unknown(f"{label}: {exc} Required: {', '.join(sorted(actions))}.")
             return
-        if any(not isinstance(p.get("actions"), list) or not isinstance(p.get("notActions", []), list)
-               or not all(isinstance(a, str) and a for a in p["actions"] + p.get("notActions", []))
-               for p in permissions):
-            self.unknown(f"Invalid Azure permissions response for {label}.")
-            return
-        unconditional = [p for p in permissions if not p.get("condition")]
-        missing = {action for action in actions if not allowed(permissions, action)}
-        conditional = {a for a in actions - missing if not allowed(unconditional, a)}
+        missing = {a for a, status in statuses.items() if status == "not granted"}
+        conditional = {a for a, status in statuses.items() if status == "conditional"}
         if conditional:
             self.unknown(f"Conditional grant at {label}: {', '.join(sorted(conditional))}.")
         candidates = missing.intersection(resource_scoped)
@@ -79,7 +63,7 @@ class Checks:
                 missing = missing - narrower
         if missing:
             self.block(f"Missing at {label}: {', '.join(sorted(missing))}.")
-        elif not conditional and all(allowed(unconditional, a) for a in actions):
+        elif all(status == "granted" for status in statuses.values()):
             print(f"PASS: Azure actions at {label}.")
 
 
@@ -177,6 +161,16 @@ def check_azure(checks, arm, providers, caller, principal):
         else:
             checks.actions(arm, group, actions, resource_scoped=resource_scoped)
     checks.actions(arm, arm.root, subscription)
+    if enabled("ENABLE_SRE_AGENT") and caller.get("type") == "user":
+        sre = load_script("provision-sre-agent")
+        name = os.environ.get("SRE_AGENT_NAME", "")
+        if not sre.AGENT_NAME.fullmatch(name):
+            checks.unknown("SRE Agent portal: check SRE_AGENT_NAME before retrying.")
+        elif not groups["RESOURCE_GROUP"] or "Microsoft.App/register/action" in subscription:
+            checks.unknown("SRE Agent portal: check user permissions after provisioning.")
+        else:
+            scope = arm.group(os.environ["RESOURCE_GROUP"]) + sre.AGENT_PATH + name
+            sre.report_portal_access(arm, scope, checks.unknown, check_exists=True)
     return groups["RESOURCE_GROUP"], "Microsoft.KeyVault/register/action" not in subscription
 
 

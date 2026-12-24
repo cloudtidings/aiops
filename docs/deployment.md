@@ -654,6 +654,13 @@ with the same deployment settings. After review, export the displayed
 stop setup before cloud calls. Regenerate and review the plan after changes.
 `--check-permissions` does not require approval.
 
+With `ENABLE_SRE_AGENT=true` and a user signed in to Azure CLI, preflight
+reports [portal access](sre-agent.md#sre-agent-portal-access) for that user
+on the selected agent. It checks viewing threads and sending messages
+separately. If the agent doesn't exist yet, setup defers the check until
+verification after provisioning. Missing, conditional or unreadable access
+is `UNVERIFIED`, not a deployment blocker. Setup never assigns portal roles.
+
 After provisioning, setup verifies the agent's attached managed identity and
 prints its **client ID** as `SRE_AGENT_IDENTITY_CLIENT_ID`. Leave it unset
 for automatic discovery. With `ENABLE_SRE_GRANTS=true`, setup uses this ID for
