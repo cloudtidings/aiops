@@ -31,6 +31,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 class FabricError(RuntimeError):
     """An actionable API or configuration failure without credential output."""
 
+    def __init__(self, message, *, error_code=None):
+        super().__init__(message)
+        self.error_code = error_code
+
 
 class FabricForbidden(FabricError):
     """Fabric denied the request with HTTP 403."""
@@ -352,7 +356,8 @@ class FabricClient:
                 finally:
                     exc.close()
                 error = FabricForbidden if exc.code == 403 else FabricError
-                raise error(f"Fabric HTTP {exc.code} ({error_code}) for {operation}; check tenant permissions, capacity state and API prerequisites.") from exc
+                raise error(f"Fabric HTTP {exc.code} ({error_code}) for {operation}; check tenant permissions, "
+                            "capacity state and API prerequisites.", error_code=error_code) from exc
             except (OSError, http.client.HTTPException) as exc:
                 detail, transient = network_error_details(exc, endpoint.netloc)
                 if method == "GET" and transient and attempt < 2:
@@ -384,9 +389,12 @@ class FabricClient:
                 path = initial_path + separator + urllib.parse.urlencode({"continuationToken": page["continuationToken"]})
         return items
 
-    def mutate(self, method, path, body, result=False):
+    def mutate(self, method, path, body, result=False, *, expected_status=None):
         status, headers, payload = self.request(method, path, body)
         if status != 202:
+            if expected_status is not None and status != expected_status:
+                raise FabricError(f"Unexpected Fabric HTTP {status}; expected {expected_status} or 202. "
+                                  "Check existing resources before retrying.")
             return payload
         operation_url = headers.get("Location")
         if not operation_url:
@@ -407,7 +415,8 @@ class FabricClient:
                 return {}
             if state in ("Failed", "Cancelled", "Canceled"):
                 error_code = fabric_error_code(operation.get("error"))
-                raise FabricError(f"Fabric operation {state} ({error_code}). Inspect the Fabric portal and retry after resolving the cause.")
+                raise FabricError(f"Fabric operation {state} ({error_code}). Inspect the Fabric portal and retry "
+                                  "after resolving the cause.", error_code=error_code)
         raise FabricError("Fabric operation did not finish within 15 minutes. Inspect the workspace before retrying.")
 
 
