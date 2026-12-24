@@ -659,7 +659,13 @@ reports [portal access](sre-agent.md#sre-agent-portal-access) for that user
 on the selected agent. It checks viewing threads and sending messages
 separately. If the agent doesn't exist yet, setup defers the check until
 verification after provisioning. Missing, conditional or unreadable access
-is `UNVERIFIED`, not a deployment blocker. Setup never assigns portal roles.
+is `UNVERIFIED`, not a deployment blocker. Preflight never assigns roles.
+
+For a **new agent only**, the approved deployment verifies the signed-in
+human creator against Azure and ensures **SRE Agent Administrator** on that
+agent only. This grant is included in the plan digest but happens after ARM
+deployment. Updates, adoption and service-principal deployments skip it.
+It does not authorize the [RTI AIOps trigger caller](sre-agent.md#register-the-trigger-caller).
 
 After provisioning, setup verifies the agent's attached managed identity and
 prints its **client ID** as `SRE_AGENT_IDENTITY_CLIENT_ID`. Leave it unset
@@ -675,9 +681,10 @@ and applying the database grants. It checks that the active item matches the
 [selected name](#rayfin-app-names), workspace and tenant. Use the client ID of
 a dedicated single-tenant app, not the deployment app. Do not supply a secret value.
 
-Setup lists secret names and fills
-missing `SRE_TENANT_ID` from `AZURE_TENANT_ID` and `SRE_LEDGER_CLIENT_ID` from
-the installer input. Only if `SRE_LEDGER_CLIENT_SECRET` is absent does it append
+Setup lists secret names and fills missing `SRE_TENANT_ID` from `AZURE_TENANT_ID`,
+`SRE_LEDGER_CLIENT_ID` from the installer input, and `AIOPS_KQL_QUERY_URI` and
+`AIOPS_KQL_DATABASE` from the verified Eventhouse in the same Fabric workspace.
+Only if `SRE_LEDGER_CLIENT_SECRET` is absent does it append
 a **365-day** Entra secret named `SRE_LEDGER_RAYFIN` and send its value directly
 to Rayfin over standard input. It never resets existing Entra passwords.
 
@@ -689,8 +696,9 @@ writes are not tested by `--check-permissions`.
 Reruns keep existing values. Rayfin exposes names, not values, so setup cannot
 check existing credentials or rotate them at expiry. Rotate before the reported
 date. If upload fails, setup attempts to revoke only the new password. Check
-Entra and Rayfin for partial changes before retrying. The [remaining SRE secrets
-and Review-mode verification](sre-agent.md#4-rayfin-app-and-secrets) stay manual.
+Entra and Rayfin for partial changes before retrying. The [caller credentials,
+trigger URL, operators and Review-mode verification](sre-agent.md#4-rayfin-app-and-secrets)
+stay manual.
 
 #### AKS provisioning
 

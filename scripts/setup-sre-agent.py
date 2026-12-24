@@ -340,7 +340,7 @@ def role_definition(kind, subscription='<SUBSCRIPTION_ID>', resource_group='rg-a
     permissions = {'Actions': [], 'DataActions': [], 'NotActions': [], 'NotDataActions': []}
     permissions['Actions' if kind == 'action' else 'DataActions'] = ['Microsoft.App/agents/threads/write']
     return {'Name': ROLE_NAME, 'IsCustom': True,
-            'Description': 'Starts Review-mode investigation threads on one SRE Agent. No other access.',
+            'Description': 'Write threads on the assigned SRE Agent. Review mode is configured on the trigger.',
             **permissions, 'AssignableScopes': [f'/subscriptions/{subscription}/resourceGroups/{resource_group}']}
 
 
@@ -621,6 +621,8 @@ def print_plan(args):
 
 def print_azure(args):
     group = args.resource_group
+    group_scope = f'/subscriptions/<SUBSCRIPTION_ID>/resourceGroups/{group}'
+    agent_scope = f'{group_scope}/providers/Microsoft.App/agents/{args.sre_agent}'
     print(f'# Reviewed commands for Azure resource group {group} and SRE Agent {args.sre_agent}. The script runs none of them.')
     print('# 1. The agent, its user-assigned identity and the three read roles are created by a separate, dry-run-by-default script (ARM, Review mode):')
     print(f'#      python scripts/provision-sre-agent.py --resource-group {group} --sre-agent {args.sre_agent}')
@@ -628,14 +630,18 @@ def print_azure(args):
     print('#    Follow its plan / what-if / apply / verify order. Do not create the HTTP trigger or the connector from a script;')
     print('#    both are portal gates in docs/sre-agent.md. If you created the agent in the portal instead, give its identity these roles yourself:')
     for role in ('Reader', 'Monitoring Reader', 'Log Analytics Reader'):
-        print(f'az role assignment create --assignee-object-id <AGENT_IDENTITY_PRINCIPAL_ID> --assignee-principal-type ServicePrincipal --role "{role}" --scope /subscriptions/<SUBSCRIPTION_ID>/resourceGroups/{group}')
-    print('# 2. Discover whether threads/write is a control-plane action or a data action, then create the narrow caller role.')
+        print(f'az role assignment create --assignee-object-id <AGENT_IDENTITY_PRINCIPAL_ID> --assignee-principal-type ServicePrincipal --role "{role}" --scope {group_scope}')
+    print('# 2. Register separate single-tenant caller and ledger apps. Store their secrets only in Rayfin.')
+    print('#    Use the caller client ID in Rayfin. For Azure RBAC, use the service principal object ID returned here:')
+    print('az ad sp show --id <SRE_CALLER_CLIENT_ID> --query id --output tsv')
+    print('# 3. Choose one caller access option on the agent only. Never grant the caller SRE Agent Administrator.')
+    print('#    If approved, SRE Agent Standard User covers both thread operations but also allows knowledge and scheduled task changes.')
+    print('#    Skip the remaining commands if using Standard User. For narrower access, use the custom role plus SRE Agent Reader.')
     print('az provider operation show --namespace Microsoft.App --output json   # find Microsoft.App/agents/threads/write and its isDataAction')
     print(json.dumps(role_definition(args.threads_write_kind, resource_group=group), indent=2))
     print('az role definition create --role-definition @sre-trigger-caller-role.json')
-    print('# 3. Register the caller and ledger apps yourself (portal or az ad app create). Store their secrets only in Rayfin.')
-    print(f'az role assignment create --assignee-object-id <CALLER_SP_OBJECT_ID> --assignee-principal-type ServicePrincipal --role "{ROLE_NAME}" --scope <SRE_AGENT_RESOURCE_ID>')
-    print('az role assignment create --assignee-object-id <CALLER_SP_OBJECT_ID> --assignee-principal-type ServicePrincipal --role "SRE Agent Reader" --scope <SRE_AGENT_RESOURCE_ID>   # status reads; never SRE Agent User, which can approve')
+    for role in (ROLE_NAME, 'SRE Agent Reader'):
+        print(f'az role assignment create --assignee-object-id <CALLER_SP_OBJECT_ID> --assignee-principal-type ServicePrincipal --role "{role}" --scope {agent_scope}')
     return True
 
 
@@ -775,7 +781,7 @@ def build_parser():
     parser.add_argument('--adopt', action='store_true', help='allow updating a same-name item this script did not create')
     parser.add_argument('--schema-style', choices=('url', 'version'), default='url')
     parser.add_argument('--ops-part', default=OPS_PART)
-    parser.add_argument('--threads-write-kind', choices=('action', 'dataAction'), default='action')
+    parser.add_argument('--threads-write-kind', choices=('action', 'dataAction'), default='dataAction')
     parser.add_argument('--drop-functions', action='store_true')
     parser.add_argument('--delete-agents', action='store_true')
     return parser

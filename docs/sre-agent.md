@@ -139,14 +139,15 @@ flowchart LR
 - An Azure subscription and, for provisioning, Owner (or Contributor plus User
   Access Administrator) on `rg-aiops`, with the `Microsoft.App` provider already
   registered (the script never registers providers); permission to create role
-  definitions; and an Entra administrator who can register two applications.
+  definitions if using a custom caller role; and an Entra administrator who can
+  register two applications.
 
 ## Permission and cost boundaries
 
 | Identity | Grants | Never grant |
 | --- | --- | --- |
 | Agent user-assigned identity (new) | `Reader`, `Monitoring Reader`, `Log Analytics Reader` on `rg-aiops`; database **Viewer** on the `AIops` KQL database | Ingestor, admin, Contributor |
-| Trigger caller application (new, secret only in Rayfin) | Custom role `RTI AIOps SRE trigger caller` (`Microsoft.App/agents/threads/write`) and `SRE Agent Reader` on the agent resource | `SRE Agent User` or `SRE Agent Administrator` (they can approve), Contributor, Owner |
+| Trigger caller application (new, secret only in Rayfin) | [Thread write and read](#register-the-trigger-caller) on the agent resource only: custom role plus `SRE Agent Reader`, or `SRE Agent Standard User` if approved | `SRE Agent Administrator`, Contributor, Owner |
 | Ledger application (new, secret only in Rayfin) | **Table ingestor** on `SreAgentInvestigations` plus database **Viewer** | Database admin. Viewer can read the whole database, so keep its secret in Rayfin only |
 | Operators | Existing live connection (database Viewer) so the browser can read the ledger; listed in `SRE_OPERATORS` | Admin or ingestor on telemetry tables |
 | Collector identity (existing) | Database ingestor, unchanged | Do not reuse it for any agent |
@@ -285,8 +286,8 @@ python scripts\provision-sre-agent.py --subscription-id $sub --stage apply --app
 python scripts\provision-sre-agent.py --subscription-id $sub --stage verify --live
 ```
 
-- `plan` prints the resources, the SHA-256 of the exact template, parameters and
-  scope, and the approval gates. Run it with `--subscription-id` to get the final
+- `plan` prints the resources, the SHA-256 of the exact template, parameters,
+  scope and conditional creator grant, and the approval gates. Run it with `--subscription-id` to get the final
   digest. `--out` writes the two JSON files, which hold no secrets, for review.
 - `what-if` checks that the Azure CLI is signed in to the intended subscription (and
   `--tenant-id` if given), that `rg-aiops` exists in the target region, that
@@ -299,7 +300,8 @@ python scripts\provision-sre-agent.py --subscription-id $sub --stage verify --li
   change the region.
 - `verify` reads the agent back and fails on a run mode other than Review, an access
   level other than Low, a different identity, or a missing or unexpected role on
-  the managed identity. The portal user check is advisory.
+  the managed identity in the resource group. Inherited access is not checked.
+  The portal user check is advisory.
 - It prints the agent identity client id. That is not a secret, and it is the value
   for `--agent-identity-client-id` in step 2.
 - Names and region are inputs: `--resource-group`, `--location`, `--sre-agent`,
@@ -337,21 +339,60 @@ and never creates a credential. In order:
 1. Create the agent, identity and roles with the script above. (Creating the agent
    in <https://sre.azure.com> with the same settings is equivalent, but then give
    its identity the three roles on `rg-aiops` yourself.)
-2. Discover whether `Microsoft.App/agents/threads/write` is an action or a data
-   action (`az provider operation show --namespace Microsoft.App`), then create
-   the custom role. Pass `--threads-write-kind dataAction` if it is a data
-   action.
-3. Register two Entra applications: the **trigger caller** and the [ledger
-   writer](#register-the-sre-ledger-writer). Create the caller secret yourself.
-   Assign the caller the custom role and `SRE Agent Reader` on the agent. Verify
-   that role name exists in your tenant first. Do not assign `SRE Agent User`.
+2. Register the [trigger caller](#register-the-trigger-caller) and the [ledger
+   writer](#register-the-sre-ledger-writer) separately. Review the caller's
+   access before assigning any role.
+
+#### Register the trigger caller
+
+Use a dedicated **single-tenant** app registration with no redirect URI, for
+example `sre-aiops-trigger-caller`. Do not reuse the deployment app, ledger
+writer or agent's managed identity. Check for an existing caller first.
+
+In the agent's tenant, look up the enterprise application using its
+**Application (client) ID**:
+
+```powershell
+$callerClientId = '<trigger caller application client ID>'
+az ad sp show --id $callerClientId --query "{name:displayName,clientId:appId,objectId:id,enabled:accountEnabled}" -o table
+```
+
+If a new registration has no service principal, create it once with
+`az ad sp create --id $callerClientId` after approval, then repeat the lookup.
+Use **`objectId`** for the Azure role assignment (`--assignee-object-id` with
+`--assignee-principal-type ServicePrincipal`), not the app registration's
+object ID. Use **`clientId`** for `SRE_CALLER_CLIENT_ID` in Rayfin. Create the
+caller credential separately and enter its value only at the
+[masked Rayfin prompt](#4-rayfin-app-and-secrets).
+
+The [HTTP trigger](https://learn.microsoft.com/azure/sre-agent/http-triggers)
+needs `Microsoft.App/agents/threads/write`; status refresh needs `threads/read`.
+Choose **one** option on the **agent resource**, not the resource group:
+
+- **Narrower access:** assign the printed `RTI AIOps SRE trigger caller` custom
+  role plus `SRE Agent Reader`. The template puts `threads/write` under
+  `DataActions`. Check `isDataAction` with the printed provider command before
+  creating the definition. The resource group is the role's *assignable* scope,
+  not the scope to grant.
+- **Built-in alternative:** `SRE Agent Standard User` covers both operations
+  without a custom role. It also allows knowledge and scheduled task changes,
+  so obtain approval for that extra access. Do not add Reader or the custom role.
+
+Neither option sets the trigger's run mode. Verify **Review** in the portal.
 
 #### SRE Agent portal access
 
+On **new agent creation only**, `apply` checks the deployed resource ID and
+Azure's `systemData.createdBy` against the signed-in Azure CLI user. It verifies
+or grants **SRE Agent Administrator** to that creator on that agent only. This
+post-deployment grant is in the plan digest, not the ARM what-if. A creator
+mismatch stops the grant. Updates, adoption and service-principal deployments
+do not grant a user role.
+
 `bash setup.sh --check-permissions` (with `ENABLE_SRE_AGENT=true`) and
 `--stage verify --live` read the signed-in Azure CLI user's data actions on
-the agent. They skip this check for service principals, never send a message
-and never grant user access. Use the same account in the portal and Azure CLI.
+the agent. These checks skip service principals, never send a message and
+never grant access. Use the same account in the portal and Azure CLI.
 
 `view threads=granted; chat=not granted` means the user has
 `Microsoft.App/agents/threads/read` but not `Microsoft.App/agents/threads/write`.
@@ -390,9 +431,9 @@ uses the ledger app's credentials at runtime.
    only. Do not grant Azure Contributor, SRE Agent roles or Microsoft Graph
    application permissions to the ledger app.
 5. With `ENABLE_APPS=true` and `ENABLE_SRE_GRANTS=true`, [setup.sh](deployment.md#sre-ledger-credentials)
-   fills in the three missing Rayfin settings after deployment. It creates a
-   365-day Entra secret only if `SRE_LEDGER_CLIENT_SECRET` is missing. Existing
-   values are kept, not rotated. No manual copying is needed.
+   fills missing tenant, ledger and Eventhouse settings after deployment. It
+   creates a 365-day Entra secret only if `SRE_LEDGER_CLIENT_SECRET` is missing.
+   Existing values are kept, not rotated. No manual copying is needed.
 
    **Manual alternative:** After deploying RTI AIOps, select **Certificates
    & secrets > Client secrets > New client secret** on the ledger registration.
@@ -425,6 +466,13 @@ that allows them to use Fabric APIs and Kusto before the grants can work.
 
 Files are under [`scripts/sre-agent-config`](../scripts/sre-agent-config) and
 each starts with a `prompt-version` comment that the script checks.
+
+Caller access lets the app start and read threads. It does **not** connect data
+sources. For separate Azure diagnostics, check the agent managed identity's
+inherited access and the intended Log Analytics workspace before adding roles.
+AKS resource discovery is not Kubernetes data access, and GitHub repository
+access requires separate authorization. None replaces the Eventhouse connector
+and six bounded tools below.
 
 1. **Connector (mandatory).** The Eventhouse is the only telemetry source for this
    agent, so there is no alternative path. In **Build + setup > Extensions >
@@ -477,7 +525,8 @@ each starts with a `prompt-version` comment that the script checks.
 Build, test and deploy as for the rest of the app
 (see [Fabric apps](mock-apps.md)), then set the remaining secrets with the
 printed commands. If the [installer configured the ledger](deployment.md#sre-ledger-credentials),
-skip `SRE_TENANT_ID`, `SRE_LEDGER_CLIENT_ID` and `SRE_LEDGER_CLIENT_SECRET`.
+skip the tenant, ledger and Eventhouse settings it filled. The caller ID and
+secret, trigger URL, operators and human Review attestation remain manual.
 The first manual deployment creates the item **`rti-aiops-app`** with
 `up -n --workspace-id <id> --item-name rti-aiops-app` and then the same without
 `-n`, from `apps/rti-aiops` only; stop if the dry run names `rti-oncall`.
@@ -499,13 +548,13 @@ python scripts\setup-sre-agent.py --stage secrets     # prints the commands, nev
 | Secret | Required | Value |
 | --- | :---: | --- |
 | `SRE_TENANT_ID` | Yes | Tenant that issues the caller and ledger tokens |
-| `SRE_CALLER_CLIENT_ID`, `SRE_CALLER_CLIENT_SECRET` | Yes | Trigger caller application |
+| `SRE_CALLER_CLIENT_ID`, `SRE_CALLER_CLIENT_SECRET` | Yes | [Trigger caller](#register-the-trigger-caller) application client ID (not its service principal object ID) and secret value |
 | `SRE_TRIGGER_URL` | Yes | Review-mode trigger URL. The host must be `*.azuresre.ai` or `*.sre.azure.com`, the path `/api/v1/httptriggers/trigger/<id>`, with no query, user info or port |
 | `SRE_TRIGGER_REVIEW_VERIFIED` | Yes | `review-verified:<agent host>:<trigger id>`: the lowercase host and the last path segment of `SRE_TRIGGER_URL`, with no id-only form. Set it only after confirming in the portal that this trigger is in Review mode. Without it, or after the host or trigger id changes, no request is sent. It cannot detect an in-place portal change, so verify and set it again after any change to the trigger |
 | `SRE_OPERATORS` | Yes | Comma separated emails or `@domain` suffixes allowed to investigate |
 | `SRE_LEDGER_CLIENT_ID`, `SRE_LEDGER_CLIENT_SECRET` | Yes | Ledger writer application |
 | `AIOPS_KQL_QUERY_URI` | Yes | Eventhouse query URI (`*.kusto.fabric.microsoft.com`) |
-| `AIOPS_KQL_DATABASE` | Yes | KQL database name, `AIops` |
+| `AIOPS_KQL_DATABASE` | Yes | Selected KQL database name (`AIops` in this example) |
 | `SRE_TRIGGER_TOKEN_SCOPE` | No | `https://management.azure.com/.default` (default) or the SRE Agent application scope |
 | `SRE_THREAD_LINK_TEMPLATE` | No | Portal link containing `{threadId}` once, on an SRE Agent host. Without it the page shows the thread id and no link |
 | `SRE_MAX_INVESTIGATIONS_PER_HOUR` | No | 1 to 200, default 20 |
@@ -613,6 +662,9 @@ missing or mismatched). Other page types have no command. **SRE Agent** in the
 navigation lists investigations read as the signed-in viewer, with loading,
 empty, unconfigured and error states, and opens an investigation with the deep
 link `#/sre-agent/<id>`. **Refresh from agent** reads the thread state.
+**Not checked** means the function skipped a check, for example because required
+settings are missing. Successful token checks confirm authentication, not that
+the caller can invoke the trigger or read a thread.
 
 | State | Meaning |
 | --- | --- |
@@ -695,8 +747,10 @@ Reverse in this order; each step is independent.
    mode and set the attestation again; an old value never carries over.
 2. **Stop the Operations Agent** in Fabric.
 3. **Revoke access.** `python scripts\setup-sre-agent.py --stage rollback --apply --tenant-id <tenant-id> --ledger-client-id <id> --agent-identity-client-id <id>`
-   runs the matching `.drop` grants. Remove the Azure role assignments and the
-   custom role by hand, and delete the two application secrets.
+   runs the matching `.drop` grants. Review and remove the caller assignments
+   and any creator Administrator grant made for this deployment. Remove the
+   custom role only if created for this deployment and unused. Revoke the
+   caller and ledger credentials.
 4. **Remove agents and functions.** Add `--delete-agents` to delete the Data Agent
    and Operations Agent only if this script created them, and `--drop-functions`
    to drop the `SreAgent*` and `OpsAgent*` functions.
@@ -725,8 +779,8 @@ without live access and are gates for the first approved deployment.
    makes no change. The function checks only that the value names the configured
    host and trigger id. It cannot see the run mode or an in-place portal edit, so
    any change to the trigger, its agent or its host requires verifying it again.
-3. **Role names and operation type.** Confirm `SRE Agent Reader` exists in your
-   tenant and whether `threads/write` is an action or a data action.
+3. **Caller access.** Confirm the approved [caller](#register-the-trigger-caller)
+   service principal has both thread data actions on the intended agent.
 4. **Thread schema and token.** The thread response schema is not published. The
    parser is defensive and reports `Unrecognized` with the field names rather than
    guessing. The data-plane audience is `https://azuresre.dev`.

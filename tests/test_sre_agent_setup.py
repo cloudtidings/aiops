@@ -107,14 +107,19 @@ class OfflineTests(unittest.TestCase):
             s.main(['--stage', 'kql', '--live'])
 
     def test_printed_azure_and_secret_guidance_holds_names_but_no_values(self):
-        _, azure = run_main('--stage', 'azure')
+        _, azure = run_main('--stage', 'azure', '--resource-group', 'rg-monitor', '--sre-agent', 'sre-test')
         role = json.loads(azure[azure.index('{\n'):azure.index('\n}\n') + 2])
-        self.assertEqual(role['Actions'], ['Microsoft.App/agents/threads/write'])
-        self.assertEqual(role['DataActions'], [])
-        self.assertEqual(role['AssignableScopes'], ['/subscriptions/<SUBSCRIPTION_ID>/resourceGroups/rg-aiops'])
-        self.assertIn('never SRE Agent User', azure)
-        _, data = run_main('--stage', 'azure', '--threads-write-kind', 'dataAction')
-        self.assertEqual(json.loads(data[data.index('{\n'):data.index('\n}\n') + 2])['DataActions'], ['Microsoft.App/agents/threads/write'])
+        self.assertEqual(role['Actions'], [])
+        self.assertEqual(role['DataActions'], ['Microsoft.App/agents/threads/write'])
+        group = '/subscriptions/<SUBSCRIPTION_ID>/resourceGroups/rg-monitor'
+        self.assertEqual(role['AssignableScopes'], [group])
+        self.assertIn('az ad sp show --id <SRE_CALLER_CLIENT_ID> --query id', azure)
+        assignments = [line for line in azure.splitlines() if '--assignee-object-id <CALLER_SP_OBJECT_ID>' in line]
+        self.assertEqual(len(assignments), 2)
+        for line in assignments:
+            self.assertTrue(line.endswith(f'--scope {group}/providers/Microsoft.App/agents/sre-test'))
+        _, control = run_main('--stage', 'azure', '--threads-write-kind', 'action')
+        self.assertEqual(json.loads(control[control.index('{\n'):control.index('\n}\n') + 2])['Actions'], ['Microsoft.App/agents/threads/write'])
         _, secrets = run_main('--stage', 'secrets')
         self.assertIn('npx @microsoft/rayfin-cli@2.1.0 secret set SRE_CALLER_CLIENT_SECRET', secrets)
         self.assertNotIn('=', ''.join(line for line in secrets.splitlines() if not line.startswith('#')))
