@@ -40,6 +40,10 @@ class FabricForbidden(FabricError):
     """Fabric denied the request with HTTP 403."""
 
 
+class FabricOperationNotFound(FabricError):
+    """Fabric returned HTTP 404 (NotFound) for an operation status GET."""
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, fp, code, message, headers, new_url):
         # Do not forward bearer tokens through redirects.
@@ -355,7 +359,13 @@ class FabricClient:
                     error_code = "UnknownError"
                 finally:
                     exc.close()
-                error = FabricForbidden if exc.code == 403 else FabricError
+                if exc.code == 403:
+                    error = FabricForbidden
+                elif (exc.code == 404 and error_code == "NotFound" and method == "GET"
+                      and re.fullmatch(r"/v1/operations/[^/]+/?", endpoint.path)):
+                    error = FabricOperationNotFound
+                else:
+                    error = FabricError
                 raise error(f"Fabric HTTP {exc.code} ({error_code}) for {operation}; check tenant permissions, "
                             "capacity state and API prerequisites.", error_code=error_code) from exc
             except (OSError, http.client.HTTPException) as exc:

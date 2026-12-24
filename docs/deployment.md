@@ -622,6 +622,24 @@ passes both verified IDs to the catalog in the same run. They are saved in
 `$OUTPUT_DIR/azmon-connection.local.json`. A later run discovers the connection
 again unless you pin its `connectionId` with `AZMON_CONNECTION_ID`.
 
+#### Data Agent pending
+
+If Fabric accepts the Data Agent create (`202`) but the operation status GET
+returns `404 NotFound`, setup checks the workspace again instead of repeating
+the create. A matching agent must pass the usual ownership and
+[draft verification checks](sre-agent.md#5-data-agent). If the lookup succeeds
+but finds no matching agent, the standalone stage exits with code `3` without
+publishing. Setup reports **Data Agent pending** and continues with the enabled
+Operations Agent, demo job and final catalog sync. This does not confirm that
+the Data Agent was created. Permission errors, failed operations, naming
+conflicts and invalid definitions still stop setup.
+
+Check the target workspace for `aiops-dataagent` before retrying. From the
+repository root in Bash with the same deployment login, run the printed
+`--stage data-agent --apply` command. It preserves the selected workspace ID,
+Eventhouse and database and checks for an existing agent before creating one.
+There is no need to rerun the full deployment.
+
 #### SRE Agent approval and identity
 
 With `ENABLE_SRE_AGENT=true`, `bash setup.sh --interactive` shows the offline

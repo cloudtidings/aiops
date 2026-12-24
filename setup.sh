@@ -367,6 +367,9 @@ show_plan() {
   if [[ "$install_monitoring_kql" == true ]]; then
     printf 'Shared monitoring KQL combines OpenTelemetry with any registered AppRequests, AppTraces and ContainerLogV2 tables, even when catalog sync is disabled.\n'
   fi
+  if [[ "$ENABLE_DATA_AGENT" == true ]]; then
+    printf 'Data Agent: verify the draft. If an accepted create loses its operation and no agent is visible, report it as pending and continue independent stages.\n'
+  fi
   if [[ "$ENABLE_OPS_AGENT" == true ]]; then
     printf 'Operations Agent: deploy stopped using %s. Requires Node.js 24+ and a signed-in Fabric user.\n' \
       "${OPS_AGENT_PROFILE:-the current Azure CLI login}"
@@ -1065,8 +1068,22 @@ if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
       --item-name "${rayfin_items[rti-aiops]}" --ledger-client-id "$SRE_LEDGER_CLIENT_ID" </dev/null
   fi
 fi
+data_agent_status=0
 if [[ "$ENABLE_DATA_AGENT" == true ]]; then
-  "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage data-agent --apply
+  data_agent_command=("$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage data-agent)
+  "${data_agent_command[@]}" --apply || data_agent_status=$?
+  case "$data_agent_status" in
+    0) ;;
+    3)
+      {
+        printf 'Warning: Data Agent pending. Continuing with independent stages.\n'
+        printf 'After checking Fabric, retry only the Data Agent from the repository root in Bash with the same sign-in:\n  '
+        printf '%q ' "${data_agent_command[@]}"
+        printf '%s\n' '--apply'
+      } >&2
+      ;;
+    *) fail "Data Agent setup failed (exit $data_agent_status). Review the error and deployed resources before retrying." ;;
+  esac
 fi
 if [[ "$ENABLE_OPS_AGENT" == true ]]; then
   (
@@ -1113,7 +1130,12 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
   fi
   printf 'For tables that start streaming later, see docs/deployment.md#use-the-existing-eventhouse to sync without redeploying.\n'
 fi
-printf 'Deployment stages completed. Fabric configuration: %s/fabric.local.json\n' "$OUTPUT_DIR"
+if (( data_agent_status == 0 )); then
+  printf 'Deployment stages completed. '
+else
+  printf 'Setup finished with Data Agent pending. '
+fi
+printf 'Fabric configuration: %s/fabric.local.json\n' "$OUTPUT_DIR"
 printf 'Azure provisioning is not telemetry acceptance: verify fabric/queries.kql and any enabled integration portal gates.\n'
 exit 0
 }

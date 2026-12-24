@@ -434,11 +434,15 @@ def read_definition(client, path):
 
 def stage_data_agent(client, target, args):
     base = f'/workspaces/{target["workspaceId"]}/dataAgents'
-    item = find_item(client, target['workspaceId'], 'DataAgent', args.data_agent)
-    path = None
-    if item:
+
+    def existing_path():
+        item = find_item(client, target['workspaceId'], 'DataAgent', args.data_agent)
+        if not item:
+            return None
         managed(item, args.data_agent, args.adopt)
-        path = f'{base}/{item["id"]}'
+        return f'{base}/{item["id"]}'
+
+    path = existing_path()
     # The draft is written and its stored selection checked before anything is published.
     for publish in ((False, True) if args.publish else (False,)):
         parts = data_agent_parts(target, args.database, style=args.schema_style, publish=publish)
@@ -451,15 +455,25 @@ def stage_data_agent(client, target, args):
                 continue
             client.mutate('POST', path + '/updateDefinition', {'definition': {'parts': parts}})
         else:
-            created = client.mutate('POST', base, {'displayName': args.data_agent, 'description': OWNER + args.data_agent,
-                                                   'definition': {'parts': parts}}, result=True)
-            path = f'{base}/{created["id"]}'
+            body = {'displayName': args.data_agent, 'description': OWNER + args.data_agent, 'definition': {'parts': parts}}
+            try:
+                created = client.mutate('POST', base, body, result=True)
+                path = f'{base}/{created["id"]}'
+            except bootstrap.FabricOperationNotFound as exc:
+                print(f'data-agent: {exc}', file=sys.stderr)
+                # Fabric accepted the create. Look for its effect without replaying the POST.
+                path = existing_path()
+                if not path:
+                    print(f'data-agent: {args.data_agent} pending. Fabric accepted creation but no matching item is visible. '
+                          'Check the workspace before retrying.', file=sys.stderr)
+                    return False
         persisted = data_agent_state(read_definition(client, path))
         require_safe_selection(persisted)
         problems = compare_data_agent(persisted, desired)
         if problems:
             raise Error('The persisted Data Agent differs in ' + ', '.join(problems) + '. Inspect it in Fabric; try --schema-style version if Fabric rejected the definition.')
         print(f'data-agent: {args.data_agent} {"published" if publish else "draft"} verified, published={persisted["published"]}.')
+    return True
 
 
 def token_claims(token):
@@ -788,7 +802,7 @@ def main(argv=None, client=None):
             client.execute_schema_commands(uri, args.database, [command])
             print('grants: ran ' + command.split(' (')[0])
     elif args.stage == 'data-agent':
-        stage_data_agent(client, target, args)
+        return 0 if stage_data_agent(client, target, args) else 3
     elif args.stage == 'ops-agent':
         stage_ops_agent(client, target, args)
     elif args.stage == 'smoke':
