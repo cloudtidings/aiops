@@ -248,6 +248,26 @@ bash setup.sh --check-permissions
 Do not enable plaintext token storage. Set `ENABLE_APPS=false` to skip app
 publishing and ledger credential seeding if secure storage is unavailable.
 
+#### Rayfin app names
+
+Setup first publishes `rti-oncall` and `rti-aiops-app`. If Fabric returns
+HTTP 409 saying an **AppBackend with that exact name already exists** during
+initial publication, setup retries that app once, appending the first eight
+lowercase characters of the workspace ID (for example, `rti-oncall-1234abcd`).
+It does not delete the conflicting item or automatically approve an overwrite.
+Other errors and a failed retry stop setup.
+
+Setup checks the active item before registering the live callbacks and uses
+the same name for the second publish. Reruns reuse the alternate recorded in
+the app's local `rayfin/.deployments.json` for that workspace and tenant.
+If the registry is ambiguous or the target differs, check the deployment
+record and Rayfin sign-in before retrying. Do not edit the registry by hand.
+
+A new item has its own hosting URL and does not inherit Rayfin secrets.
+Use the [new hosting URL](mock-apps.md#deploy-to-fabric-with-rayfin) and
+configure the required secrets on that item. The [ledger step](#sre-ledger-credentials)
+only fills its three settings when enabled.
+
 #### Permission checks
 
 `bash setup.sh --plan` is offline and installs nothing. `--check-permissions`,
@@ -625,11 +645,12 @@ is disabled, supply the existing agent identity's client ID yourself.
 #### SRE ledger credentials
 
 With **both** `ENABLE_APPS=true` and `ENABLE_SRE_GRANTS=true`, setup runs
-[the ledger helper](../scripts/setup-sre-ledger.py) after deploying `rti-aiops-app`
-and applying the database grants. Use the client ID of a dedicated single-tenant
-app, not the deployment app. Do not supply a secret value.
+[the ledger helper](../scripts/setup-sre-ledger.py) after deploying RTI AIOps
+and applying the database grants. It checks that the active item matches the
+[selected name](#rayfin-app-names), workspace and tenant. Use the client ID of
+a dedicated single-tenant app, not the deployment app. Do not supply a secret value.
 
-Setup checks the active Rayfin deployment and lists secret names. It fills
+Setup lists secret names and fills
 missing `SRE_TENANT_ID` from `AZURE_TENANT_ID` and `SRE_LEDGER_CLIENT_ID` from
 the installer input. Only if `SRE_LEDGER_CLIENT_SECRET` is absent does it append
 a **365-day** Entra secret named `SRE_LEDGER_RAYFIN` and send its value directly

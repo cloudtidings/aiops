@@ -92,6 +92,11 @@ assets retain their existing access controls. The separate
 Use the [pinned CLI and encrypted token storage](deployment.md#rayfin-token-storage)
 in the same user session as setup.
 
+The examples use the default item names. If setup used a
+[workspace-suffixed name after a 409](deployment.md#rayfin-app-names), use that
+app's recorded `itemName` for `--item-name` in both dry runs and deployments.
+Check the new hosting URL and configure any required secrets on the new item.
+
 Both apps pin `@microsoft/fabric-user-data-functions` to 2.1.0 to match Rayfin
 CLI 2.1.0. The CLI writes runtime metadata schema 3.0, which the 1.36.2 worker
 cannot read. Keep each app's `packages/functions/host.json` in source control:
@@ -246,13 +251,13 @@ the [SRE Agent runbook](sre-agent.md); the Eventhouse and alerting prerequisites
 are in [AIOps infrastructure](aiops-infrastructure.md) and
 [AIOps monitoring](aiops-monitoring.md).
 
-**Deploy identity.** RTI AIOps deploys as the Fabric item **`rti-aiops-app`**
+**Deploy identity.** RTI AIOps defaults to the Fabric item **`rti-aiops-app`**
 (the `id` in [`apps/rti-aiops/rayfin/rayfin.yml`](../apps/rti-aiops/rayfin/rayfin.yml)),
 separate from RTI On-Call's `rti-oncall`. Its committed redirect URIs are
 localhost only; `rayfin up` adds this item's own hosting origin and nothing is
 inherited from another app. Run every AIOps Rayfin command from `apps/rti-aiops`
-and pass `--item-name rti-aiops-app` to `up` so a changed `id` can never retarget
-another item. Do not run these commands from `apps/rti-oncall`, and do not copy
+and pass the selected AIOps item name explicitly to `up` so a changed `id` cannot
+retarget another item. Do not run these commands from `apps/rti-oncall`, and do not copy
 a hosting URL between the apps' configurations.
 
 1. As a database administrator, run [`fabric/oncall.kql`](../fabric/oncall.kql)
@@ -296,8 +301,8 @@ a hosting URL between the apps' configurations.
    npx @microsoft/rayfin-cli@2.1.0 up --workspace-id <workspace-id> --item-name rti-aiops-app
    ```
 
-   Check the dry run: the item must be `rti-aiops-app`. Stop if it names
-   `rti-oncall`. Then deploy
+   Check the dry run: the item must be `rti-aiops-app` or its recorded
+   workspace-suffixed name, never an RTI On-Call item. Then deploy
    static content from `apps/rti-aiops` with
    `npx @microsoft/rayfin-cli@2.1.0 up staticapp deploy --skip-build`. Use the existing
    deployment record. If Functions are new or have changed (including the
@@ -496,7 +501,7 @@ connection ID. A single match is selected automatically.
 with your own authorized account. Before a catalog is selected, the panel
 provides a lookup command. Each list command returns one page.
 
-Deploy both Functions and the frontend to the existing `rti-aiops-app` item.
+Deploy both Functions and the frontend to the same active RTI AIOps item.
 The authenticated `catalogMirroring` function uses the app owner's Fabric
 permissions. Only share Execute access with users trusted to see catalog and
 table names and status in that workspace. Listing needs workspace Viewer;

@@ -976,26 +976,36 @@ if [[ "$ENABLE_APPS" == true ]]; then
   rayfin_up() {
     (cd "apps/$1" && npx --no-install "$rayfin_cli" up "${rayfin_target[@]}" --item-name "${rayfin_items[$1]}")
   }
+  rayfin_registry() {
+    local registry="apps/$1/rayfin/.deployments.json"
+    if [[ "$2" == lookup && ! -e "$registry" ]]; then return 0; fi
+    "$PYTHON" -c 'import json,sys,uuid
+path,workspace,tenant,mode,*names = sys.argv[1:]
+try:
+    with open(path, encoding="utf-8") as stream:
+        registry = json.load(stream)
+    matches = [(key, entry) for key, entry in registry["deployments"].items()
+               if entry.get("fabricWorkspaceId", "").lower() == workspace.lower()]
+    if mode == "lookup" and not matches:
+        sys.exit(0)
+    if len(matches) != 1:
+        sys.exit("Expected one Rayfin deployment in the selected workspace.")
+    key, entry = matches[0]
+    uuid.UUID(entry["fabricItemId"])
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(f"Missing or invalid Rayfin deployment metadata in {path}.")
+if str(entry.get("fabricTenantId")).lower() != tenant.lower() or entry.get("itemName") not in names:
+    sys.exit("The recorded Rayfin tenant or app name does not match the deployment target.")
+if mode == "lookup":
+    print(entry["itemName"])
+elif registry.get("active") != key:
+    sys.exit("The selected Rayfin deployment is not active.")' "$registry" "$FABRIC_WORKSPACE_ID" "$AZURE_TENANT_ID" "${@:2}"
+  }
   publish_initial_app() {
     local app=$1 item="${rayfin_items[$1]}" suffix="${FABRIC_WORKSPACE_ID:0:8}"
-    local alternate="$item-${suffix,,}" recorded='' diagnostic status
-    local registry="apps/$app/rayfin/.deployments.json"
-    if [[ -f "$registry" ]]; then
-      recorded="$("$PYTHON" -c 'import json,sys,uuid
-path,workspace,tenant,default,alternate = sys.argv[1:]
-with open(path, encoding="utf-8") as stream:
-    entries = [e for e in json.load(stream)["deployments"].values()
-               if e.get("fabricWorkspaceId", "").lower() == workspace.lower()]
-if len(entries) > 1:
-    sys.exit("Multiple Rayfin deployments match the selected workspace.")
-if entries:
-    entry = entries[0]
-    if entry.get("fabricTenantId", "").lower() != tenant.lower() or entry.get("itemName") not in (default, alternate):
-        sys.exit("The recorded Rayfin tenant or app name does not match the deployment target.")
-    uuid.UUID(entry["fabricItemId"])
-    print(entry["itemName"])' "$registry" "$FABRIC_WORKSPACE_ID" "$AZURE_TENANT_ID" "$item" "$alternate")" \
-        || fail "Cannot verify the Rayfin deployment in $registry."
-    fi
+    local alternate="$item-${suffix,,}" recorded diagnostic status
+    recorded="$(rayfin_registry "$app" lookup "$item" "$alternate")" \
+      || fail "Cannot verify the Rayfin deployment for $app. Check apps/$app/rayfin/.deployments.json."
     if [[ "${recorded%$'\r'}" != "$alternate" ]]; then
       # Keep stdout attached for Rayfin prompts; only its error stream identifies a name collision.
       local conflict='Fabric API error: 409( Conflict)?[[:space:]]+Details: '
@@ -1007,13 +1017,17 @@ if entries:
         return "$status"
       fi
       printf 'Rayfin: Fabric rejected the AppBackend name %s (409). Retrying once as %s without deleting the existing item.\n' "$item" "$alternate" >&2
-      printf 'A new item has its own hosting URL and does not inherit the previous item’s secrets.\n' >&2
+      printf 'A new item has its own hosting URL and does not inherit Rayfin secrets.\n' >&2
     fi
     rayfin_items[$app]="$alternate"
     rayfin_up "$app"
   } 3>&1
-  # Rayfin must create real hosting URLs before the SPA registration can be configured.
-  for app in "${apps[@]}"; do publish_initial_app "$app"; done
+  for app in "${apps[@]}"; do
+    publish_initial_app "$app"
+    # Declining Rayfin reuse can exit zero. Never register the stale app's hosting URL.
+    rayfin_registry "$app" active "${rayfin_items[$app]}" \
+      || fail "Rayfin did not confirm ${rayfin_items[$app]} as active. Stopping before live configuration."
+  done
   "$PYTHON" scripts/configure-mock-live.py --apps "${apps[@]}" --aiops-sources combined
   for app in "${apps[@]}"; do rayfin_up "$app"; done
 fi

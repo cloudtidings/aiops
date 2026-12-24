@@ -245,9 +245,8 @@ write needs its own approval; no step approves the next.
 5. **Eventhouse schema and grants**: step 2.
 6. **Portal**: the connector, its connection test (stop if it fails), the Kusto
    tools, and the Review-mode HTTP trigger: step 3.
-7. **Rayfin app and secrets**: step 4. The first deployment must use
-   `--item-name rti-aiops-app`, as [mock apps](mock-apps.md) describes, and never the
-   name of another app.
+7. **Rayfin app and secrets**: step 4. Use the [selected RTI AIOps item
+   name](deployment.md#rayfin-app-names), never the name of another app.
 8. **Data Agent and Operations Agent**: steps 5 and 6.
 9. **Smoke checks**: step 7.
 
@@ -372,7 +371,7 @@ uses the ledger app's credentials at runtime.
    365-day Entra secret only if `SRE_LEDGER_CLIENT_SECRET` is missing. Existing
    values are kept, not rotated. No manual copying is needed.
 
-   **Manual alternative:** After deploying `rti-aiops-app`, select **Certificates
+   **Manual alternative:** After deploying RTI AIOps, select **Certificates
    & secrets > Client secrets > New client secret** on the ledger registration.
    Choose an expiry and select **Add**. Enter the **Value**, not the secret ID,
    at the [Rayfin masked prompt](#4-rayfin-app-and-secrets) for `SRE_LEDGER_CLIENT_SECRET`.
@@ -456,9 +455,11 @@ Build, test and deploy as for the rest of the app
 (see [Fabric apps](mock-apps.md)), then set the remaining secrets with the
 printed commands. If the [installer configured the ledger](deployment.md#sre-ledger-credentials),
 skip `SRE_TENANT_ID`, `SRE_LEDGER_CLIENT_ID` and `SRE_LEDGER_CLIENT_SECRET`.
-The first deployment creates the item **`rti-aiops-app`** with
+The first manual deployment creates the item **`rti-aiops-app`** with
 `up -n --workspace-id <id> --item-name rti-aiops-app` and then the same without
 `-n`, from `apps/rti-aiops` only; stop if the dry run names `rti-oncall`.
+If setup used a [workspace-suffixed name](deployment.md#rayfin-app-names),
+use that name instead and confirm that item is active before setting secrets.
 Secrets can be set only for an item that is already deployed. The CLI prompts with
 a masked input; `--stdin` and `--env-file` also work. Never pass a value on the
 command line.
