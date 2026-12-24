@@ -131,6 +131,15 @@ if kind == "npx":
         if error:
             print(error, file=sys.stderr)
             sys.exit(19)
+        if item == os.environ.get("DECLINE_RAYFIN_REUSE"):
+            print("Deployment cancelled - existing item was not reused.")
+            sys.exit(0)
+        entry = {"itemName": item, "fabricItemId": "00000000-0000-0000-0000-00000000000d",
+                 "fabricWorkspaceId": args[args.index("--workspace-id") + 1],
+                 "fabricTenantId": args[args.index("--tenant") + 1]}
+        path = Path("rayfin/.deployments.json")
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"active": "demo", "deployments": {"demo": entry}}))
 elif kind == "kubelogin" and args == ["convert-kubeconfig", "--help"]:
     print(os.environ.get("KUBELOGIN_HELP", "--login string: devicecode, azurecli, spn"))
 elif kind == "kubelogin":
@@ -1029,6 +1038,19 @@ class SetupTests(unittest.TestCase):
         self.assertIn(RAYFIN_CONFLICT.format(names[1]), result.stderr)
         self.assertEqual(result.stderr.count("Setup failed at line"), 1, result.stderr)
         self.assertEqual([cmd[cmd.index("--item-name") + 1] for cmd in commands if cmd[0] == "npx" and "up" in cmd], names)
+        self.assertFalse(any("scripts/configure-mock-live.py" in cmd for cmd in commands))
+
+    def test_rayfin_declined_retry_does_not_configure_the_stale_deployment(self):
+        stale = {"fabricWorkspaceId": "00000000-0000-0000-0000-000000000005", "fabricTenantId": TENANT,
+                 "fabricItemId": CLIENT, "itemName": "rti-oncall"}
+        result, commands = self.run_setup(
+            ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ALREADY_REGISTERED="true",
+            rayfin_registries={"rti-oncall": {"active": "demo", "deployments": {"demo": stale}}},
+            FAKE_RAYFIN_ERRORS=json.dumps({"rti-oncall": RAYFIN_CONFLICT.format("rti-oncall")}),
+            DECLINE_RAYFIN_REUSE="rti-oncall-00000000",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Deployment cancelled", result.stdout)
         self.assertFalse(any("scripts/configure-mock-live.py" in cmd for cmd in commands))
 
     def test_failed_rayfin_publication_reports_once_and_stops_before_configuration(self):
