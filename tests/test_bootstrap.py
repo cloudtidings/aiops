@@ -197,6 +197,26 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(client.mutate("POST", "/workspaces/w/eventhouses", {}, result=True), {"id": "eventhouse"})
         self.assertTrue(opener.requests[-1].full_url.endswith("/operations/op/result"))
 
+    def test_only_a_missing_operation_status_is_recoverable_after_acceptance(self):
+        path = "/workspaces/w/dataAgents"
+        operation = bootstrap.API_ROOT + "/operations/op"
+        accepted = Response(202, {}, {"Location": operation})
+        for replies, status, code, missing in (
+            ([accepted], 404, "NotFound", True),
+            ([], 404, "NotFound", False),
+            ([accepted], 403, "NotFound", False),
+            ([accepted], 404, "ItemNotFound", False),
+            ([accepted, Response(200, {"status": "Succeeded"})], 404, "NotFound", False),
+        ):
+            with self.subTest(request=len(replies), status=status, code=code):
+                body = io.BytesIO(json.dumps({"errorCode": code}).encode())
+                url = [bootstrap.API_ROOT + path, operation, operation + "/result"][len(replies)]
+                client, opener = self.client([*replies, urllib.error.HTTPError(url, status, "error", {}, body)])
+                with self.assertRaises(bootstrap.FabricError) as caught:
+                    client.mutate("POST", path, {}, result=True)
+                self.assertEqual(isinstance(caught.exception, bootstrap.FabricOperationNotFound), missing)
+                self.assertEqual([request.method for request in opener.requests], ["POST"] + ["GET"] * len(replies))
+
     def test_regional_lro_location_is_rebased_to_the_trusted_api(self):
         operation_id = "e198ad6f-ef92-4d16-8740-44c8114f3494"
         client, opener = self.client([

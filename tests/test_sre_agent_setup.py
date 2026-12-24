@@ -249,6 +249,49 @@ class DataAgentStageTests(unittest.TestCase):
         self.assertEqual(client.writes, ['create', 'update'])
         self.assertTrue(s.data_agent_state(next(iter(client.items.values()))['definition']['parts'])['published'])
 
+    def test_missing_create_operation_without_an_item_is_pending_and_never_publishes(self):
+        client = FakeFabric()
+        missing = s.bootstrap.FabricOperationNotFound('GET /v1/operations/op')
+        with patch.object(client, 'mutate', side_effect=missing) as mutate, \
+                contextlib.redirect_stderr(io.StringIO()) as warnings:
+            code, output = run_main('--stage', 'data-agent', '--apply', '--publish', client=client)
+        self.assertEqual(code, 3)
+        self.assertIn('aiops-dataagent', warnings.getvalue())
+        self.assertIn('pending', warnings.getvalue())
+        self.assertNotIn('verified', output)
+        mutate.assert_called_once()
+
+    def test_missing_create_operation_still_requires_ownership_and_verified_readback(self):
+        client = FakeFabric()
+        name = 'aiops-dataagent'
+        item = {'type': 'DataAgent', 'displayName': name, 'description': s.OWNER + name, 'id': 'agent'}
+        definition = {'parts': s.data_agent_parts(TARGET, 'AIops')}
+
+        def recover():
+            missing = s.bootstrap.FabricOperationNotFound('GET /v1/operations/op')
+            with patch.object(client, 'list_all', side_effect=[[], [item]]), \
+                    patch.object(client, 'mutate', side_effect=[missing, {'definition': definition}]) as mutate, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                output = self.apply(client)
+            self.assertEqual(mutate.call_args.args[1], f'/workspaces/{WS}/dataAgents/agent/getDefinition')
+            return output
+
+        self.assertIn('draft verified', recover())
+        definition['parts'] = s.data_agent_parts(dict(TARGET, databaseItemId=str(uuid.uuid4())), 'AIops')
+        with self.assertRaisesRegex(s.Error, 'source'):
+            recover()
+        item['description'] = 'portal'
+        with self.assertRaisesRegex(s.Error, 'not created by this script'):
+            recover()
+
+    def test_failed_create_and_missing_definition_operation_are_not_pending(self):
+        client = FakeFabric()
+        for replies in ([s.bootstrap.FabricError('operation Failed', error_code='NotFound')],
+                        [{'id': 'agent'}, s.bootstrap.FabricOperationNotFound('getDefinition')]):
+            with self.subTest(error=str(replies[-1])), patch.object(client, 'mutate', side_effect=replies), \
+                    self.assertRaises(s.bootstrap.FabricError):
+                run_main('--stage', 'data-agent', '--apply', client=client)
+
     def test_unmanaged_same_name_item_is_never_overwritten_without_adopt(self):
         client = FakeFabric()
         client.items['a'] = {'id': 'a', 'type': 'DataAgent', 'displayName': 'aiops-dataagent', 'description': 'portal', 'definition': {'parts': []}}

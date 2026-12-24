@@ -337,6 +337,8 @@ elif kind in ("python", "python3.15", "python3"):
     elif args and args[0].endswith("create-azmon-mirrored-catalog.py"):
         attempt = args[args.index("--setup-attempt") + 1] if "--setup-attempt" in args else "initial"
         sys.exit(int(os.environ.get("FAKE_CATALOG_" + attempt.upper(), "0")))
+    elif args and args[0].endswith("setup-sre-agent.py") and args[args.index("--stage") + 1] == "data-agent":
+        sys.exit(int(os.environ.get("FAKE_DATA_AGENT_STATUS", "0")))
     elif args and args[0].endswith("deploy-aiops-monitoring.py") and "--preflight" in args:
         if os.environ.get("FAIL_PREFLIGHT"):
             sys.exit("Cannot read AppRequests")
@@ -1450,6 +1452,30 @@ class SetupTests(unittest.TestCase):
         self.assertLess(registration, preflight)
         self.assertIn("monitoring", commands[preflight])
         self.assertFalse(any("--install-kql" in cmd for cmd in commands))
+
+    def test_pending_data_agent_continues_independent_stages_and_prints_targeted_retry(self):
+        result, commands = self.run_setup(
+            ENABLE_DATA_AGENT="true", FAKE_DATA_AGENT_STATUS="3", WORKSPACE_NAME="My $Workspace",
+            ENABLE_OPS_AGENT="true", RUN_DEMO="true", ENABLE_AZMON_CATALOG="true",
+            LOG_ANALYTICS_RESOURCE_GROUP="logs", LOG_ANALYTICS_WORKSPACE="source",
+            AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        agent, = [cmd for cmd in commands if "data-agent" in cmd]
+        for token in ("ops-agent", "demo-job", "final"):
+            self.assertTrue(any(token in cmd for cmd in commands[commands.index(agent) + 1:]), token)
+        self.assertIn("Data Agent pending", result.stderr)
+        self.assertNotIn("Deployment stages completed", result.stdout)
+        retry, = [shlex.split(line) for line in result.stderr.splitlines() if "scripts/setup-sre-agent.py" in line]
+        self.assertEqual(retry, ["fake-python", *agent[1:]])
+
+    def test_data_agent_failure_stops_before_independent_stages(self):
+        result, commands = self.run_setup(
+            ENABLE_DATA_AGENT="true", FAKE_DATA_AGENT_STATUS="1", ENABLE_OPS_AGENT="true", RUN_DEMO="true",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("data-agent", commands[-1])
+        self.assertNotIn("Data Agent pending", result.stderr)
 
     def test_empty_catalog_retries_after_agents_and_checks_new_inputs_without_redeploying(self):
         result, commands = self.run_setup(
