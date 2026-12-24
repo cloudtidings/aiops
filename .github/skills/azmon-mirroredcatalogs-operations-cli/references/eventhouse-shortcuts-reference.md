@@ -47,21 +47,25 @@ below). Notes:
   `Tables/<TableName>`. The external-table Delta URI must include the `dbo`
   segment. Confirm by listing `Tables/` first (typically a single `dbo` folder).
 
-## Programmatic external-table registration (KQL database - no UI)
+## KQL table shortcut prerequisites
 
-To make the mirrored LA tables queryable in the **chosen/new** Eventhouse (Stage 9)
-**without the UI**, register each as an external Delta table pointing
-directly at the mirrored item's OneLake path. This is the fully-programmatic
-equivalent of the KQL "New → OneLake shortcut" experience, and it makes the Core
-Shortcuts API step unnecessary for queryability.
+The [Mirror Azure Monitor tutorial](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial#add-the-mirrored-data-to-an-existing-eventhouse)
+documents accelerated OneLake shortcuts in an existing KQL database. The
+[KQL shortcut creation API](https://learn.microsoft.com/en-us/rest/api/fabric/kqldatabase/table-shortcuts/create-shortcut#onelake)
+lists Lakehouse, KQLDatabase and Warehouse as OneLake source items, not
+MirroredCatalog. Do not submit an unsupported item type. If a shortcut is
+missing and no supported creation path is available, **stop** and report
+the prerequisite. A direct external Delta table with `;impersonate` is
+**not equivalent**: Kusto rejects query acceleration with impersonation
+except on shortcuts.
 
-1. **Read the table's real schema from its Delta log.** List
-   `.../Tables/dbo/<Table>/_delta_log`, read the latest commit JSON, and parse
-   `metaData.schemaString` for column names + Delta types. (Alternative:
-   `evaluate infer_storage_schema(dynamic({'StorageContainers':['<abfss path>;impersonate'],'FileFormat':'delta','Mode':'any'}))`.
-   This can fail depending on identity and permissions; prefer the
-   `_delta_log` read when it does.)
-2. **Map Delta → Eventhouse scalar types:**
+1. [List KQL table shortcuts](https://learn.microsoft.com/en-us/rest/api/fabric/kqldatabase/table-shortcuts/list-shortcuts)
+   in the confirmed database. Check the exact name, OneLake workspace, catalog
+   item ID and relative path, including the schema segment.
+2. Match the Delta table in `.show external tables`. Compare the shortcut's
+   `enableQueryAcceleration` with the policy in `.show external tables details`.
+   Stop on missing tables, conflicting sources or inconsistent policy state.
+3. Check the table's inferred schema against the Delta types:
 
    | Delta type | Eventhouse type |
    |---|---|
@@ -74,27 +78,12 @@ Shortcuts API step unnecessary for queryability.
    | `date`, `timestamp`, `timestamp_ntz` | `datetime` |
    | `struct`, `array`, `map` | `dynamic` |
 
-3. **Register the external Delta table** in the KQL database via
-   `POST {clusterUri}/v1/rest/mgmt`:
+4. **Verify queryability** as each intended reader, including any agent.
+   Access as the setup caller alone does not prove all consumers have access.
 
-   ```kusto
-   .create external table ['<Table>'] (<mapped columns>) kind=delta
-   ( h@'abfss://<workspace>@onelake.dfs.fabric.microsoft.com/<mirroredItemId>/Tables/dbo/<Table>;impersonate' )
-   ```
-
-   `;impersonate` reads under the **caller's** identity - fine for the run
-   identity, but any other consumer (e.g. the Operations Agent) needs its own read
-   access to that OneLake path.
-4. **Verify queryability** with `.show external tables` (all expected tables
-   listed) and `external_table('<Table>') | take 1` (single-row probe; avoid
-   `count` on large external Delta tables - it forces a full scan).
-
-**KQL-DB shortcut limitations** (if you instead use the UI OneLake-shortcut flow):
+**KQL-DB shortcut limitations**:
 one shortcut at a time, one subfolder/table per shortcut, shortcuts can't be
 renamed, and you can't shortcut a table with `*` in a column name.
-
-Any OneLake links created earlier via the Core Shortcuts API become **redundant**
-once the external tables exist (harmless; removable).
 
 ## External delta table registration planning and creation (stage rules)
 
@@ -104,8 +93,9 @@ once the external tables exist (harmless; removable).
 - **Handle "already exists" idempotently.** If external-table registration or a
   OneLake link already exists, do **not** treat it as a failure and do **not**
   overwrite. Verify the existing external table points to the intended OneLake
-  source and is queryable (`.show external tables` + `external_table('<Table>') | take 1`),
-  then proceed. Only recreate if it targets a different source.
+  source, is accelerated and is queryable (`.show external tables` +
+  `external_table('<Table>') | take 1`). Stop on conflicts. Never automatically
+  drop or replace existing tables or links.
 - After registration, **verify queryability** with a lightweight query before
   building any correlation logic. Stage 11 validates **queryability, NOT table
   size**, so use a single-row probe rather than a full scan:
@@ -123,21 +113,16 @@ once the external tables exist (harmless; removable).
   registration planning / creation. Do not build correlation logic on screenshots
   or assumed schema.
 - A brand-new AzMon item won't surface tables until its mirror has materialized
-  them (typically ~5 minutes for a first-time mirror); wait/refresh before
+  them (allow about 15 minutes for a first-time mirror); wait/refresh before
   expecting queryable tables.
 
 ## External delta table query acceleration policy (MUST always be `true`)
 
 Query acceleration is a [policy on external delta tables](https://learn.microsoft.com/en-us/kusto/management/query-acceleration-policy?view=microsoft-fabric)
-applied via `.alter external table <name> policy query_acceleration …`. It is **not** a
-property of a OneLake shortcut object. Because queryability here comes from
-registering each mirrored table as an **external delta table** (above), the query
-acceleration policy MUST **always be enabled** (`Acceleration Enabled = true`) on
-every registered external delta table. Testing showed significant performance
-improvements once acceleration was enabled - schema verification, queryability
-validation, telemetry sampling, correlation analysis, and Operations Agent
-preparation all became substantially faster. Acceleration = true is the required
-configuration; it is not optional.
+and MUST **always be enabled** (`Acceleration Enabled = true`). Only issue
+`.alter external table <name> policy query_acceleration` on a **verified KQL
+shortcut** after confirmation. A plain table left by a failed run requires
+administrator review, not another policy attempt.
 
 When registering ANY external delta table:
 
@@ -174,6 +159,5 @@ Stage 11 validates queryability, NOT table size. Prefer the single-row probe
 `external_table('<Table>') | take 1` (or `| limit 1`). Avoid `count`, which
 forces a full scan of large external Delta tables and slows validation.
 
-If a table is missing from `.show external tables`, it was linked but not
-registered - register it as an external Delta table (see **Programmatic
-external-table registration** above), keeping the exact source name.
+If a table is missing from `.show external tables`, stop and check the
+[KQL table shortcut prerequisites](#kql-table-shortcut-prerequisites).

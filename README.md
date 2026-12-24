@@ -122,10 +122,11 @@ sign in as a user in the same tenant, without an SP profile or client secret.
 `n` to all three `ENABLE_AZMON_*` prompts.
 
 RTI AIOps and the Fabric agents use OpenTelemetry together with available
-Azure Monitor tables. With catalog sync enabled, setup registers every ready
+Azure Monitor tables. With catalog sync enabled, setup checks every ready
 table and rescans the entire Log Analytics workspace after the selected stages
-finish. Empty discovery or tables still syncing do not block app publishing
-or agent setup. If either persists, setup prints
+finish. Provision [accelerated OneLake shortcuts in the target KQL database](docs/deployment.md#use-the-existing-eventhouse)
+separately. Missing shortcuts block sync once tables are ready. Empty discovery
+or tables still syncing do not block app publishing or agent setup. If either persists, setup prints
 [sync instructions](docs/deployment.md#create-the-mirrored-catalog).
 
 Review the summary and type `yes` to deploy. Pressing Enter at the final

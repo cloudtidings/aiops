@@ -51,10 +51,10 @@ The collectors only need ingestion rights, not mirror access.
 
 **Main setup:** with `ENABLE_AZMON_CATALOG=true`, the
 [existing Eventhouse stage](deployment.md#use-the-existing-eventhouse) mirrors
-**all current and future tables**. Setup registers every ready table and
-rescans the whole source at the end. For tables that appear later, rerun
-only the linked catalog stage. Do not create a second catalog or repeat the
-creation commands below.
+**all current and future tables**. Setup verifies each ready table and
+rescans the whole source at the end. For tables that appear later, provision
+their KQL shortcuts and rerun only the linked catalog stage. Do not create a
+second catalog or repeat the creation commands below.
 Verify acceleration, schema and data as described in steps 3 and 4 for the
 three inputs used by monitoring. These checks do not limit mirror scope.
 
@@ -92,23 +92,12 @@ the approved scope is exactly three tables.
    set for equality. Stop on missing, ambiguous or extra tables or a binding
    mismatch; do not widen the mirror. The automatic endpoint is not the
    existing **AIops** database.
-3. For each table, map the catalog's OneLake `Tables/dbo/<table>` to a
-   queryable **external Delta table** with exactly the name above. A link
-   alone is insufficient. Check `.show external tables` first; do not replace
-   an unrelated shortcut. Read the actual Delta schema and map its types.
-   Template for the database administrator, substituting reviewed values
-   privately, once per table:
-
-   ```kusto
-   .create external table ['<table>'] (<mapped columns>) kind=delta
-   (h@'abfss://<workspace>@onelake.dfs.fabric.microsoft.com/<catalog-item>/Tables/dbo/<table>;impersonate')
-   ```
-
-   ```kusto
-   .alter external table ['<table>'] policy query_acceleration '{"IsEnabled":true,"Hot":"1.00:00:00","MaxAge":"00:05:00","HotDateTimeColumn":"TimeGenerated"}'
-   ```
-
-   Verify `.show external table ['<table>'] policy query_acceleration` and
+3. For each approved table, verify `Tables/dbo/<table>` and provision an
+   [accelerated KQL table shortcut](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial#add-the-mirrored-data-to-an-existing-eventhouse)
+   from the mirrored Azure Monitor item with the exact table name. Check
+   `.show external tables` first. Never replace a conflicting object or
+   substitute a plain `;impersonate` table: Kusto rejects acceleration on it.
+   Review the cache period, `.show external table ['<table>'] policy query_acceleration` and
    index refresh. Stop if [acceleration](https://learn.microsoft.com/en-us/kusto/management/alter-query-acceleration-policy-command)
    is unsupported or not enabled. Check `external_table('<table>') | getschema`
    and `external_table('<table>') | summarize Rows=count(), Latest=max(TimeGenerated)`

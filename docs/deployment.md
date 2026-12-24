@@ -35,7 +35,8 @@ to skip a stage. Disabling AKS also skips provisioning, Container Insights
 and RUM. To create the demo job without starting it, answer `n` for `RUN_DEMO`.
 
 With `ENABLE_AZMON_CATALOG=true`, setup mirrors **all current and future tables**
-from the selected Log Analytics workspace and registers them in the target Eventhouse.
+from the selected Log Analytics workspace. Each ready table needs a separately
+provisioned [OneLake shortcut in the target Eventhouse](#use-the-existing-eventhouse).
 Use a source with [recent streaming data](#create-the-mirrored-catalog).
 Review the data exposure and capacity cost before confirming. To skip
 mirroring, disable all three `ENABLE_AZMON_*` stages. Operations Agent can
@@ -587,7 +588,7 @@ access is verified:
 | `AZMON_AUTH_MODE` | `WorkspaceIdentity` (default) or `ServicePrincipal`. Controls every enabled Azure Monitor stage, not the two independent Fabric bootstrap grants. |
 | `ENABLE_AZMON_IDENTITY` | Grants and verifies the connection-creation role and **Reader** for table discovery on the selected Log Analytics workspace for the deployment SP or the Fabric workspace identity. Provisions the latter if missing. Does not create credentials. |
 | `ENABLE_AZMON_CONNECTION` | Automatically find and reuse a matching connection. Set `AZMON_CONNECTION_ID` to pin one or `AZMON_CONNECTION_NAME` to allow creation if missing. Both modes [ensure connection Owner](#create-the-azure-monitor-connection) for the deployment app and Fabric admin. SP mode also grants the Key Vault reader Owner and needs vault and secret names for creation. |
-| `ENABLE_AZMON_CATALOG` | Mirrors **all current and future tables** at the root scope and registers materialized tables in the [existing Eventhouse](#use-the-existing-eventhouse) on each run. Set `AZMON_CATALOG_NAME` and, for SP mode only, `FABRIC_SP_PROFILE`. Without the connection stage, also supply `AZMON_CONNECTION_ID` and `LOG_ANALYTICS_WORKSPACE_ID` (customer GUID). |
+| `ENABLE_AZMON_CATALOG` | Mirrors **all current and future tables** at the root scope and checks acceleration and reads for materialized tables in the [existing Eventhouse](#use-the-existing-eventhouse). Set `AZMON_CATALOG_NAME` and, for SP mode only, `FABRIC_SP_PROFILE`. Without the connection stage, also supply `AZMON_CONNECTION_ID` and `LOG_ANALYTICS_WORKSPACE_ID` (customer GUID). |
 | `ENABLE_MONITORING` | Installs monitoring KQL and reconciles **stopped** rules. Requires Node.js 24+ and approved `AIOPS_EMAIL` and `AIOPS_TEAMS` recipients. Delivery canary and enabling notifications remain separate approvals. |
 | `ENABLE_SRE_AGENT` | Provisions and verifies the Azure SRE Agent in the monitoring group. Interactive setup retrieves the plan digest and region for [your approval](#sre-agent-approval-and-identity). The SRE portal gates remain separate. |
 | `ENABLE_DATA_AGENT`, `ENABLE_OPS_AGENT` | Install prerequisite monitoring/SRE KQL and deploy the requested Fabric agents. Require Node.js 24+ and the OpenTelemetry schema, not a populated mirror. Operations Agent defaults to `true` and stays [stopped pending portal review](sre-agent.md#6-operations-agent). |
@@ -1118,11 +1119,11 @@ With `ENABLE_AZMON_CATALOG=true`, `setup.sh` scans the **entire source** twice:
 1. Before app publishing and agent setup, it retries a pending first sync,
    empty discovery or incomplete mirroring once after 30 seconds. A catalog
    or table can report `Stopped` before its first sync. Setup waits only if
-   there is no error, prior sync or successful update. It registers tables
+   there is no error, prior sync or successful update. It checks registrations
    only when the catalog and table are both `Running` and the OneLake path
    exists. The other stages can use OpenTelemetry and any registered tables.
 2. After the selected stages finish, it scans again, even if the first scan
-   was complete or monitoring is disabled. It registers newly available tables
+   was complete or monitoring is disabled. It checks newly available tables
    and reports how many it verified. If the first sync is still pending,
    discovery is empty or tables are still materializing, **setup exits
    successfully with a warning** and prints sync instructions. For a partial
@@ -1132,8 +1133,8 @@ The monitoring preflight checks `AppRequests`, `AppTraces` and `ContainerLogV2`
 as optional inputs, not as a catalog inventory. An input absent from source
 discovery does not make a completed sync incomplete. Disabling catalog sync
 still allows combined queries. Permission failures, failed or unknown mirror
-states, a stop after a previous sync, conflicting registrations and query
-errors still stop setup.
+states, a stop after a previous sync, missing shortcuts for ready tables,
+conflicting registrations and query errors still stop setup.
 
 **Earlier setup stopped right after catalog creation:** The exact message
 `Catalog mirroring is not running. Check its status and connection.` predates
@@ -1202,28 +1203,41 @@ not create or enable an Operations Agent or grant connection access.
 #### Use the existing Eventhouse
 
 The mirror's automatic endpoint is **not** the database that receives OTLP
-telemetry. With `ENABLE_AZMON_CATALOG=true`, [setup.sh](../setup.sh) also
-passes `--eventhouse-target` pointing at the bootstrap output. The helper
-checks the writable KQL database, parent Eventhouse and query endpoint, then
-registers the mirror's OneLake paths as [external Delta tables](https://learn.microsoft.com/en-us/kusto/management/external-tables-delta-lake?view=microsoft-fabric)
-beside the managed `OTEL*` tables. Query them with `external_table('<name>')`.
-This is KQL registration, not creation of the OneLake shortcut objects shown
-in the [existing Eventhouse tutorial](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial#add-the-mirrored-data-to-an-existing-eventhouse).
-No Eventstream or second telemetry ingestion pipeline is required.
+telemetry. A running catalog and visible OneLake folders do not register tables
+beside the managed `OTEL*` tables. For each ready table, provision an
+[accelerated OneLake shortcut in the existing Eventhouse](https://learn.microsoft.com/en-us/fabric/mirroring/catalog-mirroring/azure-monitor-tutorial#add-the-mirrored-data-to-an-existing-eventhouse)
+from the mirrored Azure Monitor item. Use the exact table name and verified
+`Tables/<schema>/<name>` path. Review the [cache period and cost](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/query-acceleration#set-caching-period).
+Query each shortcut with `external_table('<name>')`.
+
+**Why setup stops for missing shortcuts:** The [KQL shortcut creation API](https://learn.microsoft.com/en-us/rest/api/fabric/kqldatabase/table-shortcuts/create-shortcut#onelake)
+lists Lakehouse, KQLDatabase and Warehouse sources, not MirroredCatalog.
+Setup does not try an undocumented source or create a plain external table
+instead. Kusto rejects query acceleration with impersonation on a plain
+external table, even if its OneLake path is correct.
+
+**Recover from an earlier HTTP 400 on `policy query_acceleration`:** The
+earlier run may have created a plain table such as `AKSAudit` before the
+policy failed. Keep the catalog and connection. Preview below to identify
+occupied names and missing shortcuts. Ask the database administrator to
+review the existing definitions and dependencies before approving any
+replacement. Setup never drops or replaces a table. Resolve the name
+conflicts, provision the shortcuts and rerun the preview. Refreshing catalog
+metadata or retrying the same policy on the plain table cannot fix this.
 
 The catalog caller (user or SP) needs connection **User** or higher, workspace
 item creation and read access, OneLake read access to the mirror and
 [Database Admin for query acceleration](https://learn.microsoft.com/en-us/kusto/management/alter-query-acceleration-policy-command?view=microsoft-fabric).
 The helper checks the database role before applying changes. It does not
-grant it. The deployment user installing monitoring KQL needs schema rights
-and read access. Because the external tables use `;impersonate`, also verify
-database and OneLake read access as each app viewer, rule owner and agent.
+grant it. The caller must also be able to [list KQL table shortcuts](https://learn.microsoft.com/en-us/rest/api/fabric/kqldatabase/table-shortcuts/list-shortcuts).
+The deployment user installing monitoring KQL needs schema rights and read
+access. Verify database and OneLake read access as each app viewer, rule owner and agent.
 Do not give readers administrative rights.
 
 In RTI AIOps, [Settings > Troubleshooting](mock-apps.md#troubleshoot-the-azure-monitor-mirror)
 can check catalog and table statuses, refresh metadata and copy the equivalent
 Azure CLI commands. If the catalog is running but the app reports zero registered
-tables, use the catalog-only steps below, not another metadata refresh.
+tables, check the shortcuts in the app's KQL database instead of refreshing metadata again.
 
 **`ItemNotFound` on status or refresh:** After verifying a new or existing
 catalog, the catalog helper prints its [Get Mirroring Status](https://learn.microsoft.com/en-us/rest/api/fabric/mirroredcatalog/monitoring/get-mirroring-status)
@@ -1256,27 +1270,32 @@ if [[ "${AZMON_AUTH_MODE:-}" == ServicePrincipal ]]; then
   catalog_args+=(--app-id "$AZURE_DEPLOYMENT_APP_ID")
 fi
 python3 scripts/create-azmon-mirrored-catalog.py "${catalog_args[@]}"
-# After reviewing the target, scope and acceleration costs:
+# After resolving any blockers and reviewing the target, scope and acceleration costs:
 python3 scripts/create-azmon-mirrored-catalog.py "${catalog_args[@]}" --apply
 ```
 
 Unlike `setup.sh --plan`, this preview reads live metadata. If the catalog
 does not yet exist, only its scope can be previewed. Omit `--eventhouse-target`
-and its argument to create just the catalog first, then preview the registrations
-once it has materialized.
+and its argument to create just the catalog first. Once it has materialized,
+provision the shortcuts and preview again with `--eventhouse-target`.
 
 The standalone command is stricter than `setup.sh`: preview checks once,
 and `--apply` retries empty discovery once after 30 seconds before creating a
 catalog. For an existing or newly created catalog, `--apply` waits up to
 15 minutes for first sync, discovery, running table statuses and OneLake
-directories to agree before registering anything. Empty or incomplete results
+directories to agree before checking the Eventhouse. Empty or incomplete results
 at the deadline are errors.
-The helper infers schemas from Delta logs, refuses conflicting
-names or unverifiable sources, enables acceleration and probes each table for
-at most one row. `no-data` means a successful empty read, not proof of ingestion.
-Changes are not transactional. Fix any failure and rerun rather than dropping
-tables. **Rerun this stage when new tables appear**: the catalog scope is
-automatic, but registrations in this database are reconciled per run.
+
+`--eventhouse-target` points at the bootstrap output. The helper verifies the
+writable database, parent Eventhouse, query endpoint, shortcut targets and
+Delta tables. It stops before any policy changes if a ready table is missing,
+has a conflicting source, or needs acceleration but is not a KQL shortcut.
+It can reuse an already accelerated direct binding only if the exact mirrored
+path is verifiable. With `--apply`, it enables acceleration only on verified
+shortcuts, reads back the policy and probes each table for at most one row.
+`no-data` means a successful empty read, not proof of ingestion. **When new
+tables appear**, provision their shortcuts and repeat this stage. The catalog
+scope is automatic; the target database's shortcuts are not.
 See [verification and business data](aiops-monitoring.md#combine-telemetry-with-business-data).
 
 Remove the role assignments created by setup, custom role definition if unused, Fabric workspace

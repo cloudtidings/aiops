@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create or reuse an Azure Monitor mirror and optionally register it in an existing Eventhouse."""
+"""Create or reuse an Azure Monitor mirror and optionally verify its accelerated Eventhouse shortcuts."""
 
 import argparse
 import base64
@@ -432,29 +432,50 @@ def metadata_object(value, name):
     return value
 
 
-def matches_delta_source(row, workspace, location):
+def matches_delta_source(row, workspace, path):
     name = row["TableName"]
     props = metadata_object(row["Properties"], name) if row.get("Properties") is not None else {}
     # Kusto can return a separate dynamic column. Never ignore conflicting source metadata.
     bindings = [value for value in (row.get("ConnectionStrings"), props.get("StorageConnectionStrings"))
                 if value is not None]
-    https = location.replace(f"abfss://{workspace}@{ONELAKE}/", f"https://{ONELAKE}/{workspace}/", 1)
-    return bool(bindings) and all(parse_metadata(value, name) in ([location], [https]) for value in bindings)
+    abfss = f"abfss://{workspace}@{ONELAKE}/{path};impersonate"
+    https = f"https://{ONELAKE}/{workspace}/{path};impersonate"
+    return bool(bindings) and all(parse_metadata(value, name) in ([abfss], [https]) for value in bindings)
 
 
-def registration_state(client, target, locations):
+def registration_state(client, target, paths):
     def show(command):
         return bootstrap.kusto_rows(client, target["queryServiceUri"], target["databaseName"], command, mgmt=True)
 
-    names = {name.casefold(): name for name in locations}
+    names = {name.casefold(): name for name in paths}
     entities = show(".show databases entities | where DatabaseName == current_database() | project EntityName, EntityType")
     occupied = set()
     for row in entities:
         name = row["EntityName"]
         if name.casefold() in names:
-            if name not in locations or row["EntityType"] != "ExternalTable":
+            if name not in paths or row["EntityType"] != "ExternalTable":
                 raise bootstrap.FabricError(f"Conflicting database entity: {name}. Refusing to replace it.")
             occupied.add(name)
+
+    # A direct impersonated Delta binding is not a KQL shortcut, even for the same OneLake path.
+    workspace = target["workspaceId"]
+    shortcuts = {}
+    for item in client.list_all(f"/workspaces/{workspace}/kqlDatabases/{target['databaseItemId']}/shortcuts"):
+        label = item.get("name")
+        if not isinstance(label, str) or not label:
+            raise bootstrap.FabricError("Invalid KQL table shortcut name.")
+        name = names.get(label.casefold())
+        if name is None:
+            continue
+        destination = item.get("target")
+        source = destination.get("oneLake") if isinstance(destination, dict) and destination.get("type") == "OneLake" else None
+        catalog_id, _, path = paths[name].partition("/")
+        if (label != name or name in shortcuts or not isinstance(source, dict)
+                or str(source.get("workspaceId")).lower() != workspace.lower()
+                or str(source.get("itemId")).lower() != catalog_id or source.get("path") != path
+                or not isinstance(item.get("enableQueryAcceleration"), bool)):
+            raise bootstrap.FabricError(f"Cannot verify the KQL table shortcut for {name}. Refusing to change it.")
+        shortcuts[name] = item["enableQueryAcceleration"]
 
     existing = {}
     for row in show(".show external tables | project TableName, TableType, Properties, "
@@ -462,11 +483,11 @@ def registration_state(client, target, locations):
         name = row["TableName"]
         if name.casefold() not in names:
             continue
-        if (name not in locations or name in existing or str(row.get("TableType")).lower() != "delta"
-                or not matches_delta_source(row, target["workspaceId"], locations[name])):
+        if (name not in paths or name in existing or str(row.get("TableType")).lower() != "delta"
+                or (name not in shortcuts and not matches_delta_source(row, workspace, paths[name]))):
             raise bootstrap.FabricError(f"Cannot verify the exact mirrored Delta source for {name}. Refusing to change it.")
         existing[name] = {}
-    missing = occupied - existing.keys()
+    missing = (occupied | shortcuts.keys()) - existing.keys()
     if missing:
         raise bootstrap.FabricError("Cannot verify existing external tables: " + ", ".join(sorted(missing)))
 
@@ -480,38 +501,56 @@ def registration_state(client, target, locations):
             state = metadata_object(row["QueryAccelerationState"], name)
             if str(state.get("IsHealthy")).lower() == "false":
                 raise bootstrap.FabricError(f"Query acceleration is unhealthy for {name}. Check the index refresh.")
-    return existing
+    for name, enabled in shortcuts.items():
+        if existing[name].get("IsEnabled", False) is not enabled:
+            raise bootstrap.FabricError(f"Shortcut and Kusto acceleration settings disagree for {name}. Check the policy before retrying.")
+    return existing, shortcuts
 
 
 def sync_eventhouse(client, target, paths, apply=False):
     uri, database = target["queryServiceUri"], target["databaseName"]
-    workspace = target["workspaceId"]
-    locations = {name: f"abfss://{workspace}@{ONELAKE}/{path};impersonate" for name, path in paths.items()}
-    existing = registration_state(client, target, locations)
-    print(f"Eventhouse {target['eventhouseId']} / {database}: external Delta tables (schema from Delta log)")
-    print("Table | OneLake path | Action | Acceleration enabled")
-    commands = []
+    existing, shortcuts = registration_state(client, target, paths)
+    print(f"Eventhouse {target['eventhouseId']} / {database}: query acceleration required")
+    print("Table | OneLake path | Action | Acceleration now")
+    commands, missing, plain = [], [], []
     for name in sorted(paths):
         policy = existing.get(name)
-        action = "reuse"
         if policy is None:
-            action = "create"
-            commands.append(f".create external table ['{name}'] kind=delta (h@'{locations[name]}')")
-        if not policy or policy.get("IsEnabled") is not True:
-            if policy is not None:
-                action = "enable acceleration"
+            action = "missing KQL table shortcut"
+            missing.append(name)
+        elif policy.get("IsEnabled") is True:
+            action = "reuse"
+        elif name not in shortcuts:
+            action = "blocked: plain external table"
+            plain.append(name)
+        else:
+            action = "enable shortcut acceleration"
             settings = {"IsEnabled": True}
-            if not policy or not (policy.get("Hot") or policy.get("MinHot")):
+            if not (policy.get("Hot") or policy.get("MinHot")):
                 settings["Hot"] = "1.00:00:00"
             verb = ".alter-merge" if policy else ".alter"
             commands.append(f"{verb} external table ['{name}'] policy query_acceleration '{json.dumps(settings)}'")
-        print(f"{name} | {paths[name]} | {action} | Yes")
+        print(f"{name} | {paths[name]} | {action} | {'Yes' if policy and policy.get('IsEnabled') is True else 'No'}")
+    if missing or plain:
+        problems = []
+        if plain:
+            problems.append("Query acceleration with impersonation requires a KQL shortcut. "
+                            "Review these existing plain external tables with the database admin: " + ", ".join(plain) + ".")
+        if missing:
+            problems.append("Missing KQL table shortcuts: " + ", ".join(missing) + ".")
+        raise bootstrap.FabricError(
+            " ".join(problems) + f" No Eventhouse changes made. Provision accelerated OneLake shortcuts from "
+            f"the mirrored catalog in {database} with the exact table names, then rerun. "
+            "See docs/deployment.md#use-the-existing-eventhouse."
+        )
     if not apply:
         print("Preview complete: no Eventhouse changes. Rerun with --apply after review.")
         return
     if commands:
         client.execute_schema_commands(uri, database, commands)
-        existing = registration_state(client, target, locations)
+        existing, verified = registration_state(client, target, paths)
+        if not shortcuts.keys() <= verified.keys():
+            raise bootstrap.FabricError("KQL table shortcuts changed during verification. Check the database before retrying.")
     for name in sorted(paths):
         if existing.get(name, {}).get("IsEnabled") is not True:
             raise bootstrap.FabricError(f"Missing external table or query acceleration not enabled for {name}.")
@@ -547,7 +586,7 @@ def deploy(args, client):
         target = json.loads(args.eventhouse_target.read_text(encoding="utf-8"))
         verify_eventhouse_target(client, args.workspace_id, target)
         database = target["databaseName"]
-        print(f"Target: Eventhouse {target['eventhouseId']} / {database}. Register all mirrored tables with acceleration.")
+        print(f"Target: Eventhouse {target['eventhouseId']} / {database}. Check all mirrored tables and accelerate verified shortcuts.")
         if args.apply and not bootstrap.has_database_admin(client, target["queryServiceUri"], database):
             raise bootstrap.FabricError("Database Admin is required to enable query acceleration. Check the deployment identity.")
 
@@ -561,7 +600,7 @@ def deploy(args, client):
         if paths:
             sync_eventhouse(client, target, paths, args.apply)
         if args.apply:
-            print(f"Azure Monitor sync: registered and verified {len(paths)} of {len(paths) + len(pending)} "
+            print(f"Azure Monitor sync: verified {len(paths)} of {len(paths) + len(pending)} "
                   f"discovered tables in {target['databaseName']}.", flush=True)
         return pending
     return []
@@ -677,7 +716,8 @@ def main():
     parser.add_argument("--all-tables", action="store_true",
                         help="With --aiops, mirror the root scope: all current and future tables.")
     parser.add_argument("--eventhouse-target", type=Path,
-                        help="With --aiops --all-tables, preview or apply accelerated Delta registrations in this bootstrap JSON target.")
+                        help="With --aiops --all-tables, verify existing KQL shortcuts in this bootstrap JSON target "
+                             "and enable missing acceleration on verified shortcuts with --apply.")
     parser.add_argument("--capacity-id", type=bootstrap.uuid_argument, help="Approved AIOps capacity UUID.")
     parser.add_argument("--workspace-name",
                         help="Expected Fabric workspace display name. Defaults to AIops Workspace with --aiops.")

@@ -359,7 +359,8 @@ show_plan() {
   fi
   if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
     printf 'Source requirement: Fabric lists only Log Analytics tables with recent streaming data. The OTLP demo writes directly to Eventhouse.\n'
-    printf 'Mirror all current and future tables. Register all materialized tables with query acceleration in %s / %s / %s.\n' "$WORKSPACE_NAME" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
+    printf 'Mirror all current and future tables. Verify accelerated OneLake shortcuts in %s / %s / %s.\n' "$WORKSPACE_NAME" "$EVENTHOUSE_NAME" "$KUSTO_DATABASE"
+    printf 'Setup can enable acceleration on verified KQL shortcuts. Missing shortcuts or unaccelerated plain tables block sync; setup does not create or replace them.\n'
     printf 'Retry a pending first sync or incomplete discovery after 30 seconds. Rescan all tables at the end and print sync instructions for any still pending.\n'
   fi
   if [[ "$install_monitoring_kql" == true ]]; then
@@ -1028,7 +1029,7 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
       if [[ "$AZMON_AUTH_MODE" == ServicePrincipal ]]; then
         printf 'Set FABRIC_SP_PROFILE to the same signed-in service principal profile.\n'
       fi
-      printf 'To sync just the catalog and Eventhouse tables, run from the repository root in Bash with the same sign-in (omit --apply to preview first):\n  '
+      printf 'After provisioning the required OneLake shortcuts, verify the catalog and Eventhouse tables from the repository root in Bash with the same sign-in (omit --apply to preview first):\n  '
       printf '%q ' "${catalog_command[@]}"
       printf '%s\n' '--apply'
       if [[ "$install_monitoring_kql" == true ]]; then

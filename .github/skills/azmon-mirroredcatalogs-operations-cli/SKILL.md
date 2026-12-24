@@ -898,35 +898,34 @@ confirmation.
 
 Key rules (see the shortcuts reference for detail):
 
-- Queryability in a KQL database comes from registering each table as an
-  **external Delta table** pointing at the mirrored item's OneLake
-  `Tables/dbo/<Table>` path - **not** from the Core Shortcuts API (which creates a
-  link only). Query via `external_table('<name>')`.
+- Plan **KQL table shortcuts** from the mirrored item's verified OneLake
+  `Tables/dbo/<Table>` paths. A Core shortcut alone is only a storage link.
+  A plain external Delta table with impersonation cannot be accelerated.
+  Query the shortcut via `external_table('<name>')`.
 - Plan, per table: exact name, OneLake `Tables/dbo/<Table>` path, target KQL
   database, and that the schema will be read from the table's Delta log.
 
 ### Query acceleration policy - external delta tables (MUST - always `true`)
 
-Query acceleration is a **policy on external delta tables** (set via
-`.alter external table … policy query_acceleration`), **not** a shortcut-object
-property. Every registered external delta table gets **acceleration enabled
-(`true`)** - not optional. Include an `Acceleration Enabled (always Yes)` plan-table
-column; if the environment can't support it, surface that rather than registering
-without the policy. Full policy in
+Query acceleration is a **policy on external Delta tables**. A KQL table
+shortcut also reports `enableQueryAcceleration`. Every registered table
+requires **acceleration enabled (`true`)**. Include the required and current
+states in the plan. If a supported shortcut cannot be provisioned, stop and
+surface the blocker rather than registering without the policy. Full policy in
 [references/eventhouse-shortcuts-reference.md](references/eventhouse-shortcuts-reference.md#external-delta-table-query-acceleration-policy-must-always-be-true).
 
 ## Stage 11 - External Delta table registration
 
-Only after explicit confirmation, register each table as an **external Delta
-table** in the target KQL database (report which one): read the table's schema
-from its Delta log, map Delta → Eventhouse types, and run `.create external table
-['<Table>'] (<cols>) kind=delta ( h@'<OneLake Tables/dbo/<Table> path>;impersonate' )`
-via `POST {clusterUri}/v1/rest/mgmt`. Then verify with `.show external tables` +
-`external_table('<Table>') | take 1`. The Core Shortcuts API is **not** required
-for queryability (it creates a link only). If a table is not queryable → STOP and
+Only after explicit confirmation, use a supported KQL table shortcut in the
+target database (report which one). Verify its exact OneLake target before
+changing acceleration. Do not assume the KQL shortcut creation API accepts a
+Mirrored Catalog source. If the shortcut is missing and no supported creation
+path is available, STOP and report the prerequisite. Never replace a plain
+table automatically. Verify `.show external tables`, acceleration and
+`external_table('<Table>') | take 1`. If a table is not queryable, STOP and
 return to planning / registration. See
 [references/eventhouse-shortcuts-reference.md](references/eventhouse-shortcuts-reference.md)
-for the schema-read, type mapping, and command template.
+for the source checks, type mapping and supported shortcut requirements.
 
 When registering ANY external delta table, **always enable the query acceleration
 policy (`true`)** per the

@@ -16,7 +16,7 @@ agent guidance - do not paste it verbatim to users.
 | Operations Agent item CRUD + definition | Documented Fabric item APIs | `type: "OperationsAgent"` |
 | **OAuth** Azure Monitor connector creation | **UI-only** | Created once in Fabric → Manage Connections. **No public API.** Detect + reuse only. |
 | **Service Principal** connector create-or-reuse | Automated | Idempotent create-or-reuse; secrets from env/Key Vault only |
-| OneLake shortcut → queryable KQL table | Programmatic (external Delta table) | Core Shortcuts API creates a OneLake **link only** (not queryable). Register an external Delta table (`.create external table … kind=delta … ;impersonate`) at the mirrored OneLake path; query via `external_table()` - see eventhouse-shortcuts-reference.md |
+| OneLake shortcut → queryable KQL table | Verify accelerated KQL table shortcuts | Core Shortcuts creates a storage link only. Plain impersonated external tables cannot be accelerated. Verify KQL shortcut source support before creation; query via `external_table()` - see [Eventhouse shortcuts](eventhouse-shortcuts-reference.md). |
 
 ## Portal fallback boundary
 

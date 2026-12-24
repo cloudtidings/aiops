@@ -484,7 +484,8 @@ connection ID. A single match is selected automatically.
 - [List tables mirroring status](https://learn.microsoft.com/en-us/rest/api/fabric/mirroredcatalog/monitoring/list-tables-mirroring-status)
   reads all pages. With live combined inputs, compare each table name with
   the latest Eventhouse inventory. A name match alone does not prove that
-  the table is readable or contains recent rows.
+  the table is accelerated, readable or contains recent rows. If a running
+  table is missing, check its [KQL table shortcut](deployment.md#use-the-existing-eventhouse).
 - [Refresh catalog metadata](https://learn.microsoft.com/en-us/rest/api/fabric/mirroredcatalog/refresh/refresh-catalog-metadata)
   requires confirmation. The app polls accepted requests for up to a minute.
   If completion is unconfirmed, check status before retrying. A successful
