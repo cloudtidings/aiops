@@ -27,6 +27,7 @@ LEDGER_APP = "00000000-0000-0000-0000-00000000000c"
 TARGET = {"databaseName": "Observability", "queryServiceUri": "https://example.kusto.fabric.microsoft.com"}
 RAYFIN_PROBE = ["npx", "--offline", "--no-install", "--package=@microsoft/rayfin-cli@2.1.0",
                 "--", "node", "scripts/check-rayfin-storage.mjs"]
+AKS_TIMEOUT = "context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
 
 
 class GrantTests(unittest.TestCase):
@@ -132,6 +133,16 @@ elif kind == "kubelogin":
     config.write_text("converted AKS credentials")
 elif kind == "kubectl" and args[:2] == ["auth", "can-i"]:
     assert Path(os.environ["KUBECONFIG"]).read_text() == "converted AKS credentials"
+    if os.environ.get("FAKE_AKS_CAN_I"):
+        checks = json.loads(os.environ["FAKE_AKS_CAN_I"])
+        attempt = sum(cmd[:3] == ["kubectl", "auth", "can-i"]
+                      for cmd in map(json.loads, Path(os.environ["COMMAND_LOG"]).read_text().splitlines()))
+        answer, diagnostic, status = checks[min(attempt, len(checks)) - 1]
+        if diagnostic:
+            print(diagnostic, file=sys.stderr)
+        if answer:
+            print(answer)
+        sys.exit(status)
     print("yes")
 elif (kind == "kubectl" and args[0] == "apply") or (kind == "helm" and args[0] == "upgrade"):
     assert Path(os.environ["KUBECONFIG"]).read_text() == "converted AKS credentials"
@@ -346,7 +357,7 @@ class SetupTests(unittest.TestCase):
             runner.write_text(FAKE_RUNNER)
             for name, kind in (("az", "az"), ("fake-python", "python"),
                                ("python3.15", "python3.15"), ("python3", "python3"),
-                               ("helm", "helm"), ("kubectl", "kubectl"), ("kubelogin", "kubelogin"),
+                               ("helm", "helm"), ("kubectl", "kubectl"), ("kubelogin", "kubelogin"), ("sleep", "sleep"),
                                ("node", "node"), ("npm", "npm"), ("npx", "npx")):
                 path = folder / name
                 path.write_text(f'#!/usr/bin/env bash\nexec "{bash_path(sys.executable)}" "{bash_path(runner)}" {kind} "$@"\n')
@@ -1081,6 +1092,36 @@ class SetupTests(unittest.TestCase):
                 self.assertLess(credentials, authorize)
                 self.assertLess(authorize, namespace)
                 self.assertTrue(any(cmd[:4] == ["helm", "upgrade", "--install", "otel-demo"] for cmd in commands))
+
+    def test_aks_access_retries_discovery_timeout_then_waits_for_cluster_permission(self):
+        checks = [("", AKS_TIMEOUT, 1), ("no - not yet allowed", f"memcache.go: {AKS_TIMEOUT}", 1), ("yes", "", 0)]
+        result, commands = self.run_setup(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT,
+                                          ALREADY_REGISTERED="1", FAKE_AKS_CAN_I=json.dumps(checks))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        probes = [cmd for cmd in commands if cmd[:3] == ["kubectl", "auth", "can-i"]]
+        self.assertEqual(len(probes), 3)
+        for probe in probes:
+            self.assertEqual(probe[3:5], ["create", "namespaces"])
+            self.assertIn("--all-namespaces", probe)
+        self.assertIn("AKS API request timed out", result.stdout)
+        self.assertIn("Waiting for AKS RBAC", result.stdout)
+        self.assertEqual(sum(cmd[:2] == ["kubectl", "apply"] for cmd in commands), 1)
+        self.assertEqual(sum(cmd[:2] == ["helm", "upgrade"] for cmd in commands), 1)
+
+    def test_aks_access_stops_before_workloads_and_distinguishes_timeout_denial_and_login_error(self):
+        for check, attempts, message in (
+            (("", AKS_TIMEOUT, 1), 3, "authorized IP ranges"),
+            (("no", "", 1), 9, "still denies namespace creation"),
+            (("", "error: You must be logged in to the server (Unauthorized)", 1), 1, "Unauthorized"),
+        ):
+            with self.subTest(check=check):
+                result, commands = self.run_setup(
+                    ENABLE_AKS="true", PROVISION_AKS="false", AKS_CLUSTER="existing", ALREADY_REGISTERED="1",
+                    AKS_HELM_VALUES=bash_path(ROOT / "k8s/otel-demo/values.yaml"), FAKE_AKS_CAN_I=json.dumps([check]))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(sum(cmd[:3] == ["kubectl", "auth", "can-i"] for cmd in commands), attempts)
+                self.assertFalse(any(cmd[:2] in (["kubectl", "apply"], ["helm", "upgrade"]) for cmd in commands))
 
     def test_reused_aks_stops_on_unconfirmed_access_and_explains_rum_capacity(self):
         options = dict(ENABLE_AKS="true", PROVISION_AKS="false", AKS_CLUSTER="existing",
