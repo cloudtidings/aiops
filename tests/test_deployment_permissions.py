@@ -31,6 +31,7 @@ CONNECTION_ROLE = "00000000-0000-0000-0000-00000000000a"
 ROOT = f"/subscriptions/{SUB}"
 DEMO = ROOT + "/resourceGroups/demo"
 CLUSTER = DEMO + "/providers/Microsoft.ContainerService/managedClusters/demo-aks-observability"
+SRE_AGENT = ROOT + "/resourceGroups/monitoring/providers/Microsoft.App/agents/sre-custom"
 AKS_ROLES = {"b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b", "4abbcc35-e782-43d8-92c5-2d3f1bd2253f"}
 CONTRIBUTOR = "b24988ac-6180-42a0-ab88-20f7382dd24c"
 DEMO_GRANT = {"principalId": SP, "scope": DEMO,
@@ -66,6 +67,7 @@ class PermissionTests(unittest.TestCase):
         self.demo_grants = [DEMO_GRANT]
         self.cluster = {"id": CLUSTER, "properties": {"aadProfile": {"enableAzureRBAC": True, "tenantID": TENANT}}}
         self.cluster_permissions = None
+        self.sre_permissions = None
         self.aks_grants = []
         self.resources = []
         self.caller_type = "servicePrincipal"
@@ -133,6 +135,13 @@ class PermissionTests(unittest.TestCase):
 
     def arm_get(self, url, path, optional=False):
         self.assertTrue(url.startswith(azure.ARM + "/"))
+        if path == SRE_AGENT:
+            self.assertEqual(self.caller_type, "user")
+            self.assertTrue(optional)
+            return {"id": path} if self.sre_permissions is not None else None
+        if path == SRE_AGENT + "/providers/Microsoft.Authorization/permissions":
+            self.assertEqual(self.caller_type, "user")
+            return {"value": self.sre_permissions}
         if path == CLUSTER:
             return self.cluster
         if path == CLUSTER + "/providers/Microsoft.Authorization/permissions" and self.cluster_permissions is not None:
@@ -667,6 +676,45 @@ class PermissionTests(unittest.TestCase):
         self.assertIn("UNVERIFIED: Rayfin secret", text)
         self.assertIn("addPassword", text)
         self.assertNotIn("addPassword", self.run_check(ENABLE_APPS="true")[1])
+
+    def test_sre_portal_distinguishes_owner_reader_and_chat_without_blocking_setup(self):
+        self.caller_type = "user"
+        self.permissions = [{"actions": ["*"]}]
+        owner = {"actions": ["*"], "dataActions": []}
+        reader = {"dataActions": ["Microsoft.App/agents/*"], "notDataActions": ["*/write"]}
+        chat = {"dataActions": ["microsoft.app/agents/threads/WRITE"]}
+        for permissions, expected in (
+            ([owner], "view threads=not granted; chat=not granted"),
+            ([owner, reader], "view threads=granted; chat=not granted"),
+            ([reader, dict(chat, condition="conditional")], "view threads=granted; chat=conditional"),
+            ([reader, chat], "view threads=granted; chat=granted"),
+        ):
+            with self.subTest(expected=expected):
+                self.sre_permissions = permissions
+                code, text = self.run_check(ENABLE_SRE_AGENT="true", SRE_AGENT_NAME="sre-custom")
+                self.assertEqual(code, 0, text)
+                self.assertIn(SRE_AGENT, text)
+                self.assertIn(expected, text)
+                if expected.endswith("chat=granted"):
+                    self.assertIn("PASS: SRE Agent portal", text)
+                else:
+                    self.assertIn("UNVERIFIED: SRE Agent portal", text)
+                    self.assertIn("SRE Agent Standard User", text)
+
+    def test_sre_portal_skips_service_principals_and_defers_missing_agents(self):
+        options = dict(ENABLE_SRE_AGENT="true", SRE_AGENT_NAME="sre-custom")
+        self.permissions = [{"actions": ["*"]}]
+        self.assertNotIn("SRE Agent portal", self.run_check(**options)[1])
+        self.caller_type = "user"
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 0, text)
+        self.assertIn("after provisioning", text)
+        self.assertNotIn("SRE Agent Standard User", text)
+        self.sre_permissions = [{"actions": ["*"], "dataActions": "invalid"}]
+        code, text = self.run_check(**options)
+        self.assertEqual(code, 0, text)
+        self.assertIn("UNVERIFIED: SRE Agent portal", text)
+        self.assertNotIn("chat=granted", text)
 
     def test_ops_agent_requires_a_user_in_the_selected_tenant_not_an_implicit_reader(self):
         for profile in ("", "sp", "other-tenant"):

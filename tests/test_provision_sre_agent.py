@@ -1,16 +1,18 @@
 import contextlib
-import importlib.util
+import importlib
 import io
 import json
 import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location('provision_sre', ROOT / 'scripts/provision-sre-agent.py')
-p = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(p)
+with patch.object(sys, 'path', [str(ROOT / 'scripts'), *sys.path]):
+    azure = importlib.import_module('azure_deployment')
+    p = azure.load_script('provision-sre-agent')
 
 SUB = '11111111-1111-1111-1111-111111111111'
 TENANT = '22222222-2222-2222-2222-222222222222'
@@ -57,7 +59,8 @@ class FakeAz:
         s = self.state
         head = argv[:2]
         if head == ['account', 'show']:
-            return 0, json.dumps({'id': s['subscription'], 'tenantId': s['tenant'], 'environmentName': s['cloud']}), ''
+            return 0, json.dumps({'id': s['subscription'], 'tenantId': s['tenant'], 'environmentName': s['cloud'],
+                                  'user': {'type': s.get('caller_type', 'servicePrincipal')}}), ''
         if head == ['group', 'show']:
             return 0, json.dumps({'location': s['group_location'], 'properties': {'provisioningState': s['group_state']}}), ''
         if head == ['provider', 'show']:
@@ -290,6 +293,21 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn(f'SRE_AGENT_IDENTITY_CLIENT_ID={CLIENT}', out.splitlines())
         self.assertEqual(fake.writes(), [])
+
+    def test_verify_reports_user_portal_access_separately_from_the_agent_identity(self):
+        scope = f'/subscriptions/{SUB}/resourceGroups/rg-aiops/providers/Microsoft.App/agents/sre-aiops'
+        for permissions, message in (
+            ([{'dataActions': ['Microsoft.App/agents/threads/read']}], 'view threads=granted; chat=not granted'),
+            (azure.Error('ARM HTTP 403'), 'ARM HTTP 403'),
+        ):
+            fake = FakeAz(caller_type='user')
+            with self.subTest(message=message), patch.object(azure.ArmReader, 'list', side_effect=[permissions]) as read:
+                code, out, _ = run(*BASE, '--stage', 'verify', '--live', '--setup-values', runner=fake)
+                self.assertEqual(code, 0, out)
+                read.assert_called_once_with(scope + '/providers/Microsoft.Authorization/permissions', '2022-04-01')
+                self.assertIn(message, out)
+                self.assertIn(f'SRE_AGENT_IDENTITY_CLIENT_ID={CLIENT}', out.splitlines())
+                self.assertEqual(fake.writes(), [])
 
     def test_verification_rejects_missing_client_id_and_same_named_identity_in_another_group(self):
         other_group = FakeAz()
