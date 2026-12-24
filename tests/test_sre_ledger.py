@@ -32,24 +32,28 @@ class LedgerTests(unittest.TestCase):
         self.target = {"fabricWorkspaceId": WORKSPACE, "fabricTenantId": TENANT,
                        "fabricItemId": ITEM, "itemName": "rti-aiops-app"}
         self.registration = {"appId": CLIENT, "id": OBJECT, "signInAudience": "AzureADMyOrg"}
+        self.eventhouse = {"FABRIC_WORKSPACE_ID": WORKSPACE, "KUSTO_CLUSTER_URI": "https://test.kusto.fabric.microsoft.com/",
+                           "KUSTO_DATABASE": "Deployed-Observability"}
         self.names = {"SRE_OPERATORS"}
         self.writes = []
         self.requests = []
         self.fail_on = None
         self.output = io.StringIO()
 
-    def run_seed(self, item_name="rti-aiops-app"):
+    def run_seed(self, item_name="rti-aiops-app", *, with_eventhouse=False):
         (self.app / "rayfin/.deployments.json").write_text(json.dumps({
             "active": "demo", "deployments": {"demo": self.target},
         }))
         env = dict(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=SUB, AZURE_DEPLOYMENT_APP_ID=DEPLOYER)
+        if with_eventhouse:
+            env.update(self.eventhouse)
         with patch.dict(os.environ, env, clear=True), patch.object(ledger, "APP", self.app), \
                 patch.object(ledger, "account"), patch.object(azure.bootstrap, "azure_json", self.azure_cli), \
                 patch.object(azure.bootstrap, "azure_cli_token", return_value="fake-token"), \
                 patch("urllib.request.build_opener") as opener, patch("shutil.which", return_value="npx"), \
                 patch("subprocess.run", self.rayfin), redirect_stdout(self.output), redirect_stderr(self.output):
             opener.return_value.open.side_effect = self.graph
-            ledger.seed(WORKSPACE, CLIENT, item_name)
+            ledger.seed(WORKSPACE, CLIENT, item_name, with_eventhouse=with_eventhouse)
 
     def azure_cli(self, *args):
         self.assertEqual(args[:5], ("ad", "app", "show", "--id", CLIENT))
@@ -114,6 +118,32 @@ class LedgerTests(unittest.TestCase):
         self.names.update(("SRE_LEDGER_CLIENT_SECRET", "SRE_TENANT_ID"))
         self.run_seed()
         self.assertEqual(self.writes, [("SRE_LEDGER_CLIENT_ID", CLIENT.encode())])
+        self.assertEqual(self.requests, [])
+
+    def test_installer_fills_only_missing_eventhouse_settings_without_rotating_or_attesting(self):
+        self.names = {"SRE_TENANT_ID", "SRE_LEDGER_CLIENT_ID", "SRE_LEDGER_CLIENT_SECRET"}
+        self.run_seed(with_eventhouse=True)
+        self.run_seed(with_eventhouse=True)
+        self.assertEqual(self.writes, [
+            ("AIOPS_KQL_QUERY_URI", b"https://test.kusto.fabric.microsoft.com"),
+            ("AIOPS_KQL_DATABASE", b"Deployed-Observability"),
+        ])
+        self.names.remove("AIOPS_KQL_DATABASE")
+        self.writes.clear()
+        self.run_seed(with_eventhouse=True)
+        self.assertEqual(self.writes, [("AIOPS_KQL_DATABASE", b"Deployed-Observability")])
+        self.assertEqual(self.requests, [])
+        self.assertNotIn("Deployed-Observability", self.output.getvalue())
+        self.assertNotIn("test.kusto", self.output.getvalue())
+
+    def test_installer_rejects_invalid_eventhouse_targets_before_writes(self):
+        for change in ({"FABRIC_WORKSPACE_ID": SUB}, {"KUSTO_DATABASE": ""}, {"KUSTO_DATABASE": "bad;name"},
+                       {"KUSTO_CLUSTER_URI": "https://example.test"}, {"KUSTO_CLUSTER_URI": "https://ingest-test.kusto.fabric.microsoft.com"},
+                       {"KUSTO_CLUSTER_URI": "https://test.kusto.fabric.microsoft.com/path?hidden=value"}):
+            with self.subTest(change=change), patch.dict(self.eventhouse, change), self.assertRaises(azure.Error) as error:
+                self.run_seed(with_eventhouse=True)
+            self.assertNotIn("hidden=value", str(error.exception))
+        self.assertEqual(self.writes, [])
         self.assertEqual(self.requests, [])
 
     def test_only_the_expected_workspace_alternate_can_receive_ledger_settings(self):

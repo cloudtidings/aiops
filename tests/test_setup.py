@@ -287,6 +287,11 @@ elif kind in ("python", "python3.15", "python3"):
         if stage == "verify" and "--setup-values" in args:
             assert "--live" in args
             print("SRE_AGENT_IDENTITY_CLIENT_ID=" + os.environ["FAKE_SRE_CLIENT_ID"])
+    elif args and args[0].endswith("setup-sre-ledger.py"):
+        target = json.loads(Path("output/fabric.local.json").read_text())
+        assert os.environ["FABRIC_WORKSPACE_ID"].lower() == target["workspaceId"].lower()
+        assert os.environ["KUSTO_CLUSTER_URI"] == target["queryServiceUri"]
+        assert os.environ["KUSTO_DATABASE"] == target["databaseName"]
     elif args and args[0].endswith("setup-demo-access.py"):
         if "--aks" in args:
             assert os.environ["AKS_CLUSTER"] and "--apply" in args
@@ -516,6 +521,7 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn("SRE_REVIEWED_SHA256 (", result.stderr)
         self.assertNotIn("SRE_APPROVED_REGION (", result.stderr)
         self.assertIn("SRE Agent sre-custom in rg-custom (eastus2)", result.stdout)
+        self.assertIn("SRE Agent Administrator", result.stdout)
         self.assertIn("Cost:", result.stdout)
         self.assertRegex(result.stdout, r"SRE_REVIEWED_SHA256=[0-9a-f]{64}\b")
         digest = result.stdout.split("SRE_REVIEWED_SHA256=")[1].split()[0]
@@ -542,6 +548,8 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(plan.returncode, 0, plan.stderr)
         self.assertIn("365-day", plan.stdout)
         self.assertIn("SRE_LEDGER_CLIENT_SECRET", plan.stdout)
+        self.assertIn("AIOPS_KQL_QUERY_URI", plan.stdout)
+        self.assertIn("AIOPS_KQL_DATABASE", plan.stdout)
         self.assertEqual(commands, [])
 
         result, commands = self.run_setup(
@@ -553,6 +561,10 @@ class SetupTests(unittest.TestCase):
         seed, = [cmd for cmd in commands if "scripts/setup-sre-ledger.py" in cmd]
         self.assertLess(max(publish, grants), commands.index(seed))
         self.assertIn("--apply", seed)
+        self.assertIn("--with-eventhouse", seed)
+        self.assertNotIn("https://example.kusto.fabric.microsoft.com", seed)
+        self.assertIn("setup-sre-agent.py --stage secrets", result.stdout)
+        self.assertIn("SRE_TRIGGER_REVIEW_VERIFIED", result.stdout)
         self.assertEqual(seed[seed.index("--item-name") + 1], "rti-aiops-app")
         self.assertEqual(seed[seed.index("--ledger-client-id") + 1], LEDGER_APP)
         self.assertEqual(seed[seed.index("--workspace-id") + 1], "00000000-0000-0000-0000-000000000005")

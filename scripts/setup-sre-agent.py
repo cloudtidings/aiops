@@ -624,6 +624,7 @@ def print_azure(args):
     print(f'# Reviewed commands for Azure resource group {group} and SRE Agent {args.sre_agent}. The script runs none of them.')
     print('# 1. The agent, its user-assigned identity and the three read roles are created by a separate, dry-run-by-default script (ARM, Review mode):')
     print(f'#      python scripts/provision-sre-agent.py --resource-group {group} --sre-agent {args.sre_agent}')
+    print('#    Only a new agent gets SRE Agent Administrator for its verified human creator, scoped to that agent.')
     print('#    Follow its plan / what-if / apply / verify order. Do not create the HTTP trigger or the connector from a script;')
     print('#    both are portal gates in docs/sre-agent.md. If you created the agent in the portal instead, give its identity these roles yourself:')
     for role in ('Reader', 'Monitoring Reader', 'Log Analytics Reader'):
@@ -653,13 +654,17 @@ REVIEW_ATTESTATION_FORMAT = 'review-verified:<agent host>:<trigger id>'
 
 def print_secrets(args):
     required, optional = declared_secrets()
-    print(f'# Set after the first deployment of {args.app}. The script never reads or prints values.')
+    print(f'# From apps/rti-aiops, confirm {args.app} is the active deployment in the intended workspace and tenant.')
+    print('# Run only the commands for missing or invalid settings. The script never reads or prints values.')
     print('# Prefer the masked prompt; `--stdin` or `--env-file` also work. Never put a value in a command line.')
+    print('# With apps and SRE grants enabled, setup fills missing tenant, ledger and Eventhouse settings.')
+    print('# Use a separate trigger caller app for SRE_CALLER_CLIENT_ID and SRE_CALLER_CLIENT_SECRET, not the ledger app.')
+    print('# Copy SRE_TRIGGER_URL from the portal. Set SRE_OPERATORS to approved emails or @domain suffixes.')
     print(f'# SRE_TRIGGER_REVIEW_VERIFIED is {REVIEW_ATTESTATION_FORMAT}: the lowercase host and the last path')
     print('# segment of SRE_TRIGGER_URL. There is no id-only form. Set it only after verifying in the portal that this')
     print('# trigger is in Review mode. It cannot detect a change made in place in the portal, so verify and set it again')
     print('# after any change to the trigger, its agent or its host.')
-    for name in required:
+    for name in sorted(required, key=lambda name: name == 'SRE_TRIGGER_REVIEW_VERIFIED'):
         print(f'npx @microsoft/rayfin-cli@2.1.0 secret set {name}')
     print('# Optional:')
     for name in optional:

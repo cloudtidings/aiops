@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed missing ledger settings on the deployed RTI AIOps Rayfin item."""
+"""Seed missing ledger and optional Eventhouse settings on the deployed RTI AIOps Rayfin item."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -7,13 +7,14 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import urllib.error
 import urllib.request
 import uuid
 
-from azure_deployment import Error, account, bootstrap
+from azure_deployment import Error, account, bootstrap, required_env
 
 
 APP = Path(__file__).resolve().parents[1] / "apps" / "rti-aiops"
@@ -104,22 +105,42 @@ def password_request(object_id, action, body):
     raise Error(f"Unexpected Graph {action} status. Inspect SRE_LEDGER_RAYFIN in Entra before retrying.")
 
 
-def seed(workspace_id, client_id, item_name=DEFAULT_ITEM):
+def eventhouse_settings(workspace_id):
+    if required_env("FABRIC_WORKSPACE_ID").lower() != workspace_id:
+        raise Error("The bootstrapped Eventhouse and the selected Rayfin app must share a workspace.")
+    uri = required_env("KUSTO_CLUSTER_URI")
+    database = required_env("KUSTO_DATABASE")
+    if not re.fullmatch(r"https://(?!ingest-)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.kusto\.fabric\.microsoft\.com(?::443)?/?",
+                        uri, re.IGNORECASE | re.ASCII):
+        raise Error("Expected a Fabric Eventhouse HTTPS query endpoint in KUSTO_CLUSTER_URI.")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}", database):
+        raise Error("Invalid Eventhouse database name in KUSTO_DATABASE.")
+    return {"AIOPS_KQL_QUERY_URI": uri.rstrip("/"), "AIOPS_KQL_DATABASE": database}
+
+
+def seed(workspace_id, client_id, item_name=DEFAULT_ITEM, *, with_eventhouse=False):
     account()
     tenant_id = os.environ["AZURE_TENANT_ID"].lower()
     if client_id in (os.environ["AZURE_DEPLOYMENT_APP_ID"].lower(), os.environ.get("SRE_CALLER_CLIENT_ID", "").lower()):
         raise Error("Use a dedicated ledger registration, not the deployment or trigger caller app.")
+    settings = {"SRE_TENANT_ID": tenant_id, "SRE_LEDGER_CLIENT_ID": client_id}
+    if with_eventhouse:
+        settings.update(eventhouse_settings(workspace_id))
     item_id = active_item(workspace_id, tenant_id, item_name)
     names = secret_names()
-    settings = {"SRE_TENANT_ID": tenant_id, "SRE_LEDGER_CLIENT_ID": client_id}
     if SECRET in names and settings.keys() <= names:
-        print("Rayfin ledger settings already present. Kept all three without reading values or rotating credentials.")
+        print(f"All requested Rayfin settings already present on {item_name}. No values read or credentials rotated.")
         return
+
+    def store(name, value):
+        if active_item(workspace_id, tenant_id, item_name) != item_id:
+            raise Error("The active Rayfin item changed during ledger setup.")
+        set_secret(name, value)
 
     object_id = ledger_object_id(client_id) if SECRET not in names else None
     for name, value in settings.items():
         if name not in names:
-            set_secret(name, value)
+            store(name, value)
 
     if object_id:
         start = datetime.now(timezone.utc).replace(microsecond=0)
@@ -136,9 +157,7 @@ def seed(workspace_id, client_id, item_name=DEFAULT_ITEM):
             value = credential.get("secretText")
             if not isinstance(value, str) or not 8 <= len(value.strip()) <= 1024 or any(c in value for c in "\r\n\0"):
                 raise Error("Graph returned no usable ledger secret.")
-            if active_item(workspace_id, tenant_id, item_name) != item_id:
-                raise Error("The active Rayfin item changed during ledger setup.")
-            set_secret(SECRET, value)
+            store(SECRET, value)
             confirmed = secret_names()
             if SECRET not in confirmed:
                 raise Error("Rayfin did not list the new ledger secret after upload.")
@@ -153,8 +172,8 @@ def seed(workspace_id, client_id, item_name=DEFAULT_ITEM):
         confirmed = secret_names()
 
     if not (settings.keys() | {SECRET}) <= confirmed:
-        raise Error("Rayfin did not confirm all three ledger settings. Check the item and Entra before retrying.")
-    print(f"Verified the three Rayfin ledger setting names on {item_name}. Existing values were retained.")
+        raise Error("Rayfin did not confirm all requested settings. Check the item and Entra before retrying.")
+    print(f"Verified the requested Rayfin setting names on {item_name}. Existing values were retained.")
 
 
 def main():
@@ -163,9 +182,11 @@ def main():
     parser.add_argument("--workspace-id", type=bootstrap.uuid_argument, required=True)
     parser.add_argument("--item-name", default=DEFAULT_ITEM, help="Expected RTI AIOps item selected by setup.")
     parser.add_argument("--ledger-client-id", type=bootstrap.uuid_argument, required=True)
+    parser.add_argument("--with-eventhouse", action="store_true",
+                        help="Fill missing KQL settings from the workspace and Eventhouse exported by setup.sh.")
     args = parser.parse_args()
     try:
-        seed(args.workspace_id, args.ledger_client_id, args.item_name)
+        seed(args.workspace_id, args.ledger_client_id, args.item_name, with_eventhouse=args.with_eventhouse)
     except Error as exc:
         parser.exit(1, f"SRE ledger setup stopped: {exc}\n")
     except (KeyError, ValueError, TypeError) as exc:

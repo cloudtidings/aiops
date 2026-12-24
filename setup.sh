@@ -311,8 +311,9 @@ show_plan() {
       "$ONCALL_PRINCIPAL_TYPE" "${ONCALL_PRINCIPAL_ID:-<ONCALL_PRINCIPAL_ID>}" "$KUSTO_DATABASE"
     printf 'Rayfin: publish rti-oncall and rti-aiops-app. On a duplicate AppBackend name, try the workspace-suffixed name once and retain it on reruns.\n'
     if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
-      printf 'SRE ledger: fill missing SRE_TENANT_ID and SRE_LEDGER_CLIENT_ID in the deployed RTI AIOps app. If SRE_LEDGER_CLIENT_SECRET is missing, add a 365-day credential to Entra app %s and store it in Rayfin. Keep existing values.\n' \
+      printf 'SRE ledger: fill missing SRE_TENANT_ID, SRE_LEDGER_CLIENT_ID, AIOPS_KQL_QUERY_URI and AIOPS_KQL_DATABASE in the deployed RTI AIOps app. If SRE_LEDGER_CLIENT_SECRET is missing, add a 365-day credential to Entra app %s and store it in Rayfin. Keep existing values.\n' \
         "${SRE_LEDGER_CLIENT_ID:-<SRE_LEDGER_CLIENT_ID>}"
+      printf 'Manual SRE steps: configure the trigger caller, trigger URL and operators. Only a person can verify Review mode for that host and trigger.\n'
     fi
   fi
   if [[ "$azmon_enabled" == true || -n "${LOG_ANALYTICS_WORKSPACE:-}" ]]; then
@@ -565,7 +566,7 @@ if [[ "$mode" == --interactive ]]; then
   printf 'Workspace Contributor app: %s; Admin (%s): %s\n' "$AZURE_DEPLOYMENT_APP_ID" "$FABRIC_ADMIN_PRINCIPAL_TYPE" "$FABRIC_ADMIN_PRINCIPAL_ID"
   show_plan
   if [[ "$ENABLE_SRE_AGENT" == true ]]; then
-    confirm "Approve this SRE Agent plan for $sre_region, including data residency, model processing and separate charges?"
+    confirm "Approve this SRE Agent plan for $sre_region, including the new agent creator role, data residency, model processing and separate charges?"
     SRE_REVIEWED_SHA256="$sre_digest"
     SRE_APPROVED_REGION="$sre_region"
   fi
@@ -1064,8 +1065,11 @@ if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
   "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage grants --apply \
     --ledger-client-id "$SRE_LEDGER_CLIENT_ID" --agent-identity-client-id "$SRE_AGENT_IDENTITY_CLIENT_ID"
   if [[ "$ENABLE_APPS" == true ]]; then
-    "$PYTHON" scripts/setup-sre-ledger.py --apply --workspace-id "$FABRIC_WORKSPACE_ID" \
+    "$PYTHON" scripts/setup-sre-ledger.py --apply --with-eventhouse --workspace-id "$FABRIC_WORKSPACE_ID" \
       --item-name "${rayfin_items[rti-aiops]}" --ledger-client-id "$SRE_LEDGER_CLIENT_ID" </dev/null
+    printf 'Check the trigger caller, URL and operators in RTI AIOps. Set SRE_TRIGGER_REVIEW_VERIFIED only after verifying the exact trigger in Review mode in the portal.\n'
+    printf 'Print the remaining Rayfin instructions (no writes):\n  %q scripts/setup-sre-agent.py --stage secrets --app %q\n' \
+      "$PYTHON" "${rayfin_items[rti-aiops]}"
   fi
 fi
 data_agent_status=0
