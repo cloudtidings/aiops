@@ -18,6 +18,10 @@ SUB = '11111111-1111-1111-1111-111111111111'
 TENANT = '22222222-2222-2222-2222-222222222222'
 PRINCIPAL = '33333333-3333-3333-3333-333333333333'
 CLIENT = '44444444-4444-4444-4444-444444444444'
+USER = '55555555-5555-5555-5555-555555555555'
+ADMIN_ROLE = 'e79298df-d852-4c6d-84f9-5d13249d1e55'
+AGENT = f'/subscriptions/{SUB}/resourceGroups/rg-aiops/providers/Microsoft.App/agents/sre-aiops'
+ADMIN_GRANT = {'scope': AGENT, 'principalId': USER, 'roleDefinitionId': f'/subscriptions/{SUB}/providers/Microsoft.Authorization/roleDefinitions/{ADMIN_ROLE}'}
 BASE = ['--subscription-id', SUB]
 # Property names of Microsoft.App/agents@2026-07-01 AgentProperties, from the Learn template reference.
 SCHEMA_PROPERTIES = {'actionConfiguration', 'agentIdentity', 'defaultModel', 'incidentManagementConfiguration',
@@ -44,14 +48,16 @@ class FakeAz:
         self.state = {
             'subscription': SUB, 'tenant': TENANT, 'cloud': 'AzureCloud', 'group_location': 'australiaeast',
             'group_state': 'Succeeded', 'provider': 'Registered', 'agents': [], 'create_code': 0,
-            'agent': {'tags': dict(p.MANAGED_TAG), 'properties': {'provisioningState': 'Succeeded', 'actionConfiguration': {'mode': 'Review', 'accessLevel': 'Low'}},
+            'user': {'id': USER, 'userPrincipalName': 'creator@example.test'}, 'admin_grants': [],
+            'agent': {'id': AGENT, 'systemData': {'createdByType': 'User', 'createdBy': 'Creator@example.test'},
+                      'tags': dict(p.MANAGED_TAG), 'properties': {'provisioningState': 'Succeeded', 'actionConfiguration': {'mode': 'Review', 'accessLevel': 'Low'}},
                       'identity': {'userAssignedIdentities': {f'/subscriptions/{SUB}/resourceGroups/rg-aiops/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sre-aiops-reader': {}}}},
             'roles': [role for role, _ in p.ROLES], 'identity_tags': dict(p.MANAGED_TAG),
         }
         self.state.update(overrides)
 
     def writes(self):
-        return [call for call in self.calls if call[:3] in (['deployment', 'group', 'create'], ['role', 'assignment', 'delete'])
+        return [call for call in self.calls if call[:3] in (['deployment', 'group', 'create'], ['role', 'assignment', 'create'], ['role', 'assignment', 'delete'])
                 or call[:2] in (['resource', 'delete'], ['identity', 'delete'])]
 
     def __call__(self, argv):
@@ -72,7 +78,15 @@ class FakeAz:
         if head == ['identity', 'show']:
             return 0, json.dumps({'principalId': PRINCIPAL, 'clientId': s.get('identity_client_id', CLIENT),
                                   'tags': s['identity_tags']}), ''
+        if argv[:3] == ['ad', 'signed-in-user', 'show']:
+            return 0, json.dumps(s['user']), ''
+        if argv[:3] == ['role', 'assignment', 'create']:
+            if not s.get('missing_readback'):
+                s['admin_grants'].append(ADMIN_GRANT)
+            return 0, json.dumps(ADMIN_GRANT), ''
         if head == ['role', 'assignment'] and argv[2] == 'list':
+            if '--assignee-object-id' in argv:
+                return 0, json.dumps(s['admin_grants']), ''
             return 0, json.dumps(s['roles'] if '[].roleDefinitionName' in argv else [f'/ra/{i}' for i, _ in enumerate(s['roles'])]), ''
         if argv[:3] == ['deployment', 'group', 'what-if']:
             return 0, 'Resource and property changes are indicated with these symbols', ''
@@ -266,6 +280,45 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(creates[0][creates[0].index('--name') + 1], 'provision-sre-aiops')
         self.assertIn(CLIENT, out)
         self.assertIn('verify --live', out)
+        self.assertEqual(fake.writes(), creates, 'A deployment service principal must not be given a portal role.')
+
+    def test_new_agent_grants_only_the_verified_human_creator_agent_scoped_administrator(self):
+        fake = FakeAz(caller_type='user')
+        code, out, _ = self.apply(fake)
+        self.assertEqual(code, 0, out)
+        deployment, grant = fake.writes()
+        self.assertEqual(deployment[:3], ['deployment', 'group', 'create'])
+        self.assertEqual(grant[:3], ['role', 'assignment', 'create'])
+        for key, value in (('--assignee-object-id', USER), ('--assignee-principal-type', 'User'),
+                           ('--scope', AGENT), ('--role', ADMIN_ROLE), ('--subscription', SUB)):
+            self.assertEqual(grant[grant.index(key) + 1], value)
+        self.assertIn('SRE Agent Administrator', out)
+        self.assertIn('SRE Agent Administrator', run(*BASE, '--stage', 'plan')[1])
+
+    def test_creator_grant_is_not_duplicated_or_given_to_a_later_deployer(self):
+        for overrides in ({'admin_grants': [ADMIN_GRANT]},
+                          {'agents': [{'name': 'sre-aiops', 'tags': dict(p.MANAGED_TAG)}]}):
+            fake = FakeAz(caller_type='user', **overrides)
+            code, out, _ = self.apply(fake)
+            self.assertEqual(code, 0, out)
+            self.assertEqual([call[:3] for call in fake.writes()], [['deployment', 'group', 'create']])
+
+    def test_creator_grant_fails_closed_on_conflicting_or_unverifiable_metadata(self):
+        for change in ({'systemData': {}}, {'id': AGENT + '-other'},
+                       {'systemData': {'createdByType': 'User', 'createdBy': 'someone-else@example.test'}},
+                       {'systemData': {'createdByType': 'Application', 'createdBy': USER}}):
+            fake = FakeAz(caller_type='user')
+            fake.state['agent'].update(change)
+            with self.subTest(change=change):
+                self.assertIn('creator', str(self.apply(fake)[0]))
+                self.assertFalse(any(cmd[0] == 'role' for cmd in fake.writes()))
+        conditional = FakeAz(caller_type='user', admin_grants=[dict(ADMIN_GRANT, condition='restricted')])
+        self.assertIn('conditional', str(self.apply(conditional)[0]))
+        self.assertFalse(any(cmd[0] == 'role' for cmd in conditional.writes()))
+        unconfirmed = FakeAz(caller_type='user', missing_readback=True)
+        with patch('time.sleep'):
+            self.assertIn('not confirmed', str(self.apply(unconfirmed)[0]))
+        self.assertEqual(len([cmd for cmd in unconfirmed.writes() if cmd[0] == 'role']), 1)
 
     def test_ambiguous_failure_is_reported_and_never_retried(self):
         fake = FakeAz(create_code=124)
@@ -295,7 +348,6 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(fake.writes(), [])
 
     def test_verify_reports_user_portal_access_separately_from_the_agent_identity(self):
-        scope = f'/subscriptions/{SUB}/resourceGroups/rg-aiops/providers/Microsoft.App/agents/sre-aiops'
         for permissions, message in (
             ([{'dataActions': ['Microsoft.App/agents/threads/read']}], 'view threads=granted; chat=not granted'),
             (azure.Error('ARM HTTP 403'), 'ARM HTTP 403'),
@@ -304,7 +356,7 @@ class VerifyTests(unittest.TestCase):
             with self.subTest(message=message), patch.object(azure.ArmReader, 'list', side_effect=[permissions]) as read:
                 code, out, _ = run(*BASE, '--stage', 'verify', '--live', '--setup-values', runner=fake)
                 self.assertEqual(code, 0, out)
-                read.assert_called_once_with(scope + '/providers/Microsoft.Authorization/permissions', '2022-04-01')
+                read.assert_called_once_with(AGENT + '/providers/Microsoft.Authorization/permissions', '2022-04-01')
                 self.assertIn(message, out)
                 self.assertIn(f'SRE_AGENT_IDENTITY_CLIENT_ID={CLIENT}', out.splitlines())
                 self.assertEqual(fake.writes(), [])
@@ -370,7 +422,8 @@ class DocumentationTests(unittest.TestCase):
 
     def test_script_text_has_no_tenant_subscription_or_endpoint_values(self):
         text = (ROOT / 'scripts/provision-sre-agent.py').read_text(encoding='utf-8')
-        self.assertIsNone(re.search(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b', text.replace('acdd72a7-3385-48ef-bd42-f606fba81ae7', '').replace('43d0d8ad-25c7-4714-9337-8ba259a9fe05', '').replace('73c42c96-874c-492b-b04d-ab87d138a893', '')))
+        ids = set(re.findall(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b', text))
+        self.assertFalse(ids - {ADMIN_ROLE, 'acdd72a7-3385-48ef-bd42-f606fba81ae7', '43d0d8ad-25c7-4714-9337-8ba259a9fe05', '73c42c96-874c-492b-b04d-ab87d138a893'})
 
 
 if __name__ == '__main__':
