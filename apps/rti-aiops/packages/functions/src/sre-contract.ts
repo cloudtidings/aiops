@@ -116,7 +116,7 @@ export interface SreStatus {
   agentHost: string | null;
   database: string | null;
   ledger: LedgerState;
-  /** Thread state can be read back with the separate data-plane token. */
+  /** The caller obtained the separate data-plane token; no thread was read by this check. */
   canRefresh: boolean;
   /** The caller credential can obtain the trigger token. */
   callerCredential: boolean;

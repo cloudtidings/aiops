@@ -87,7 +87,10 @@ export function GateNotice({ gate, onRetry }: { gate: Gate; onRetry?: () => void
         <strong>{GATE_TITLE[gate.kind]}</strong>
         <p className="small">{detail}</p>
         {gate.kind === 'unconfigured' && gate.missing && gate.missing.length > 0 && (
-          <p className="small">Secrets to set or fix: <code>{gate.missing.join(', ')}</code>. Values are never shown here; see docs/sre-agent.md.</p>
+          <>
+            <p className="small">Secrets to set or fix: <code>{gate.missing.join(', ')}</code>. Values are never shown here.</p>
+            <p className="small">From the repository root, run <code>python scripts/setup-sre-agent.py --stage secrets</code> to list masked-input commands. Follow docs/sre-agent.md for the active RTI AIOps item, then check again.</p>
+          </>
         )}
         {gate.kind === 'signin' && <Button variant="primary" disabled={liveAlerts.loading || !liveAlerts.configured} onClick={() => void liveAlerts.connect()}>Sign in to Fabric</Button>}
         {(gate.kind === 'error' || gate.kind === 'ledger' || gate.kind === 'unconfigured') && onRetry && (

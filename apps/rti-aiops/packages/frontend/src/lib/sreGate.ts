@@ -4,6 +4,29 @@ export type Gate =
   | { kind: 'unavailable' | 'signin' | 'loading' | 'ready' }
   | { kind: 'error' | 'unconfigured' | 'forbidden' | 'ledger'; message: string; missing?: string[] };
 
+export interface ReadinessCheck {
+  label: string;
+  ok: boolean | null;
+  detail?: string;
+}
+
+export function readinessChecks(status: SreStatus): ReadinessCheck[] {
+  // The function returns false placeholders when it stops at configuration or operator access.
+  const checked = status.configured && status.operatorAllowed;
+  const check = (label: string, ok: boolean | null, detail: string, ran = checked): ReadinessCheck =>
+    ran ? { label, ok, detail } : { label, ok: null, detail: 'Not checked.' };
+  return [
+    { label: 'Rayfin secrets', ok: status.configured, detail: status.configured ? 'Required settings validated.' : 'See missing or invalid settings above.' },
+    check('Operator access', status.operatorAllowed, status.operatorAllowed ? 'Your account is on the operator list.' : 'Your account is not on the operator list.', status.configured),
+    check('Caller credential', status.callerCredential, status.callerCredential ? 'Trigger token obtained.' : 'Could not obtain the trigger token.'),
+    check('Thread API token', status.canRefresh, status.canRefresh ? 'Thread API token obtained.' : 'Could not obtain the thread API token.'),
+    check('Investigation ledger', status.ledger === 'ready', status.ledger === 'ready' ? `Ready in ${status.database}.` : status.ledger.replace('_', ' ')),
+    check('Agent host', status.agentHost !== null, status.agentHost ?? 'Unavailable.'),
+    check('Thread deep links', status.threadLinkTemplate ? true : null, status.threadLinkTemplate ? 'Configured.' : 'Optional. Set SRE_THREAD_LINK_TEMPLATE to link threads.'),
+    check('Hourly budget', true, `${status.maxPerHour} investigations`),
+  ];
+}
+
 /** What stands between this operator and a new investigation, in the order a person can fix it. */
 export function gateOf({ configured, connected, status, error }: { configured: boolean; connected: boolean; status: SreStatus | null; error: string | null }): Gate {
   if (!configured) return { kind: 'unavailable' };

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildInvestigationContext } from '../src/lib/sreContext.ts';
-import { gateOf } from '../src/lib/sreGate.ts';
+import { gateOf, readinessChecks } from '../src/lib/sreGate.ts';
 import { ledgerQuery, parseLedgerRows } from '../src/lib/sreLedger.ts';
 import { describeResponse, detailText, newest, STATUS_LABEL } from '../src/lib/sreNotice.ts';
 import { effectiveRecords, safeThreadLink, validateContext } from '../../functions/src/sre-contract.ts';
@@ -136,6 +136,38 @@ const status = (overrides = {}) => ({
   contract: 'v1', configured: true, missing: [], operatorAllowed: true, agentHost: 'h.azuresre.ai', database: 'AIops', ledger: 'ready', canRefresh: true,
   callerCredential: true, threadLinkTemplate: null, maxPerHour: 20, dataAgent: { name: 'd', state: 'found', url: null }, operationsAgent: { name: 'o', state: 'missing', url: null },
   ...overrides,
+});
+
+test('incomplete settings and denied operators do not report checks the function skipped', () => {
+  const skipped = { operatorAllowed: false, callerCredential: false, canRefresh: false, ledger: 'unconfigured', agentHost: null, database: null, maxPerHour: 0 };
+  const incomplete = readinessChecks(status({ ...skipped, configured: false, missing: ['SRE_TRIGGER_URL'] }));
+  const denied = readinessChecks(status(skipped));
+  const check = (checks, label) => checks.find((item) => item.label === label);
+  assert.equal(check(incomplete, 'Rayfin secrets').ok, false);
+  assert.equal(check(incomplete, 'Operator access').ok, null);
+  assert.equal(check(denied, 'Operator access').ok, false);
+  assert.match(check(denied, 'Operator access').detail, /not on the operator list/i);
+  for (const checks of [incomplete, denied]) {
+    for (const label of ['Caller credential', 'Thread API token', 'Investigation ledger', 'Agent host', 'Hourly budget']) {
+      assert.equal(check(checks, label).ok, null);
+      assert.match(check(checks, label).detail, /not checked/i);
+    }
+    assert.doesNotMatch(JSON.stringify(checks), /is on the operator list|can obtain|can read thread|0 investigations/i);
+  }
+});
+
+test('token checks distinguish failed acquisition from success without claiming a thread read', () => {
+  const checks = readinessChecks(status({ callerCredential: false }));
+  const caller = checks.find((item) => item.label === 'Caller credential');
+  const thread = checks.find((item) => item.label === 'Thread API token');
+  assert.equal(caller.ok, false);
+  assert.match(caller.detail, /could not obtain/i);
+  assert.equal(thread.ok, true);
+  assert.match(thread.detail, /token obtained/i);
+  assert.doesNotMatch(thread.detail, /read thread/i);
+  const failed = readinessChecks(status({ canRefresh: false })).find((item) => item.label === 'Thread API token');
+  assert.equal(failed.ok, false);
+  assert.match(failed.detail, /could not obtain/i);
 });
 
 test('the gate reports the first thing an operator can fix, with no unauthenticated fallback', () => {

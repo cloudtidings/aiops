@@ -1,23 +1,26 @@
 import { Bot, CircleAlert, CircleCheck, Database, ExternalLink, Minus, RefreshCw, Workflow } from 'lucide-react';
-import type { ReactNode } from 'react';
 import { Button, Card, CodeBlock, Disclosure, EmptyState, Kpi, TimeAgo, ViewHeader } from '../components/ui';
 import { Badge, GateNotice, NoticeBox, RecordBadge, RecordDetails, ThreadRef } from '../components/sre';
 import { useData, useOnCall } from '../lib/oncall';
 import { rayfinConfigured } from '../lib/rayfin';
 import { href, paths } from '../lib/router';
 import { useSreActions, useSreLedger, useSreStatus } from '../lib/sreAgent';
-import { gateOf } from '../lib/sreGate';
+import { gateOf, readinessChecks, type ReadinessCheck } from '../lib/sreGate';
 import { ledgerQuery } from '../lib/sreLedger';
 import { newest, STATUS_LABEL } from '../lib/sreNotice';
 import { utcText } from '../lib/sreContext';
 import type { AgentLink, SreStatus } from '../../../functions/src/sre-contract.ts';
 
-function Check({ ok, label, detail }: { ok: boolean | null; label: string; detail?: ReactNode }) {
+function Check({ ok, label, detail }: ReadinessCheck) {
   const Icon = ok === null ? Minus : ok ? CircleCheck : CircleAlert;
   return (
     <li>
       <Icon size={16} aria-hidden />
-      <span><strong>{label}</strong> <span className="sr-only">{ok === null ? 'not applicable' : ok ? 'ready' : 'needs attention'}</span>{detail && <span className="muted small"> {detail}</span>}</span>
+      <span>
+        <strong>{label}</strong>
+        {ok !== null && <span className="sr-only"> {ok ? 'ready' : 'needs attention'}.</span>}
+        {detail && <span className="muted small"> {detail}</span>}
+      </span>
     </li>
   );
 }
@@ -44,14 +47,7 @@ function Readiness({ status, connected }: { status: SreStatus | null; connected:
     <Card title="Setup checks" icon={Database} subtitle="From the function. Secret values are never shown.">
       <ul className="sre-checks">
         <Check ok={connected} label="Fabric session" />
-        <Check ok={status.configured} label="Rayfin secrets" detail={status.missing.length ? `Missing or invalid: ${status.missing.join(', ')}` : undefined} />
-        <Check ok={status.operatorAllowed} label="Operator access" detail="Your account is on the operator list." />
-        <Check ok={status.callerCredential} label="Caller credential" detail="Can obtain the trigger token." />
-        <Check ok={status.canRefresh} label="Thread API token" detail="Can read thread state from the agent." />
-        <Check ok={status.ledger === 'ready'} label="Investigation ledger" detail={status.ledger === 'ready' ? `${status.database ?? ''} database` : status.ledger.replace('_', ' ')} />
-        <Check ok={status.agentHost !== null} label="Agent host" detail={status.agentHost ?? undefined} />
-        <Check ok={status.threadLinkTemplate !== null ? true : null} label="Thread deep links" detail={status.threadLinkTemplate ? undefined : 'Optional. Set SRE_THREAD_LINK_TEMPLATE to link threads.'} />
-        <Check ok={status.configured ? true : null} label="Hourly budget" detail={`${status.maxPerHour} investigations`} />
+        {readinessChecks(status).map((check) => <Check key={check.label} {...check} />)}
       </ul>
     </Card>
   );
