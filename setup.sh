@@ -309,8 +309,9 @@ show_plan() {
     printf 'Apps: check cached %s and encrypted token storage before cloud access, without signing in.\n' "$rayfin_cli"
     printf 'Apps: prepare on-call tables; grant %s %s Database Viewer on %s and Table Ingestor on OnCallRoster only.\n' \
       "$ONCALL_PRINCIPAL_TYPE" "${ONCALL_PRINCIPAL_ID:-<ONCALL_PRINCIPAL_ID>}" "$KUSTO_DATABASE"
+    printf 'Rayfin: publish rti-oncall and rti-aiops-app. On a duplicate AppBackend name, try the workspace-suffixed name once and retain it on reruns.\n'
     if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
-      printf 'SRE ledger: fill missing SRE_TENANT_ID and SRE_LEDGER_CLIENT_ID in rti-aiops-app. If SRE_LEDGER_CLIENT_SECRET is missing, add a 365-day credential to Entra app %s and store it in Rayfin. Keep existing values.\n' \
+      printf 'SRE ledger: fill missing SRE_TENANT_ID and SRE_LEDGER_CLIENT_ID in the deployed RTI AIOps app. If SRE_LEDGER_CLIENT_SECRET is missing, add a 365-day credential to Entra app %s and store it in Rayfin. Keep existing values.\n' \
         "${SRE_LEDGER_CLIENT_ID:-<SRE_LEDGER_CLIENT_ID>}"
     fi
   fi
@@ -970,19 +971,44 @@ if [[ "$ENABLE_APPS" == true ]]; then
     npm ci --ignore-scripts
     for app in "${apps[@]}"; do npm ci --ignore-scripts --prefix "$app/packages/functions"; done
   )
-  rayfin_target=(--workspace-id "$FABRIC_WORKSPACE_ID")
-  if [[ "$ENABLE_SRE_GRANTS" == true ]]; then rayfin_target+=(--tenant "$AZURE_TENANT_ID"); fi
-  publish_apps() {
-    local app item
-    for app in "${apps[@]}"; do
-      item="$app"; [[ "$app" != rti-aiops ]] || item=rti-aiops-app
-      (cd "apps/$app"; npx --no-install "$rayfin_cli" up "${rayfin_target[@]}" --item-name "$item")
-    done
+  rayfin_target=(--workspace-id "$FABRIC_WORKSPACE_ID" --tenant "$AZURE_TENANT_ID")
+  declare -A rayfin_items=([rti-oncall]=rti-oncall [rti-aiops]=rti-aiops-app)
+  rayfin_up() {
+    (cd "apps/$1" && npx --no-install "$rayfin_cli" up "${rayfin_target[@]}" --item-name "${rayfin_items[$1]}")
   }
+  publish_initial_app() {
+    local app=$1 item="${rayfin_items[$1]}" suffix="${FABRIC_WORKSPACE_ID:0:8}"
+    local alternate="$item-${suffix,,}" recorded='' diagnostic status
+    local registry="apps/$app/rayfin/.deployments.json"
+    if [[ -f "$registry" ]]; then
+      recorded="$("$PYTHON" -c 'import json,sys
+path,workspace,tenant = sys.argv[1:]
+with open(path, encoding="utf-8") as stream:
+    entries = [e for e in json.load(stream)["deployments"].values()
+               if e.get("fabricWorkspaceId", "").lower() == workspace.lower()]
+if len(entries) > 1 or (entries and entries[0].get("fabricTenantId", tenant).lower() != tenant.lower()):
+    sys.exit("Ambiguous Rayfin workspace or tenant mismatch.")
+if entries:
+    print(entries[0].get("itemName", ""))' "$registry" "$FABRIC_WORKSPACE_ID" "$AZURE_TENANT_ID")" \
+        || fail "Cannot verify the Rayfin deployment in $registry."
+    fi
+    if [[ "${recorded%$'\r'}" != "$alternate" ]]; then
+      # Keep stdout attached for Rayfin prompts; only its error stream identifies a name collision.
+      status=0
+      diagnostic="$(rayfin_up "$app" 2>&1 >&3)" || status=$?
+      if (( status == 0 )) || [[ "$diagnostic" != *'Fabric API error: 409'*"An item with the name $item of type AppBackend already exists in the workspace"* ]]; then
+        if [[ -n "$diagnostic" ]]; then printf '%s\n' "$diagnostic" >&2; fi
+        return "$status"
+      fi
+      printf 'Rayfin: Fabric rejected the AppBackend name %s (409). Retrying once as %s without deleting the existing item.\n' "$item" "$alternate" >&2
+    fi
+    rayfin_items[$app]="$alternate"
+    rayfin_up "$app"
+  } 3>&1
   # Rayfin must create real hosting URLs before the SPA registration can be configured.
-  publish_apps
+  for app in "${apps[@]}"; do publish_initial_app "$app"; done
   "$PYTHON" scripts/configure-mock-live.py --apps "${apps[@]}" --aiops-sources combined
-  publish_apps
+  for app in "${apps[@]}"; do rayfin_up "$app"; done
 fi
 if [[ "$ENABLE_MONITORING" == true ]]; then
   "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --apply
@@ -1015,7 +1041,7 @@ if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
     --ledger-client-id "$SRE_LEDGER_CLIENT_ID" --agent-identity-client-id "$SRE_AGENT_IDENTITY_CLIENT_ID"
   if [[ "$ENABLE_APPS" == true ]]; then
     "$PYTHON" scripts/setup-sre-ledger.py --apply --workspace-id "$FABRIC_WORKSPACE_ID" \
-      --ledger-client-id "$SRE_LEDGER_CLIENT_ID" </dev/null
+      --item-name "${rayfin_items[rti-aiops]}" --ledger-client-id "$SRE_LEDGER_CLIENT_ID" </dev/null
   fi
 fi
 if [[ "$ENABLE_DATA_AGENT" == true ]]; then
