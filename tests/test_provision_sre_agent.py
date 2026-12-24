@@ -369,6 +369,53 @@ class VerifyTests(unittest.TestCase):
                 read.assert_called_once_with(AGENT + '/providers/Microsoft.Authorization/permissions', '2022-04-01')
                 self.assertIn(message, out)
                 self.assertIn(f'SRE_AGENT_IDENTITY_CLIENT_ID={CLIENT}', out.splitlines())
+
+    def test_existing_trigger_is_checked_by_name_without_executing_or_disclosing_it(self):
+        origin = 'https://example.sre.azure.com'
+        prompt = (ROOT / 'scripts/sre-agent-config/trigger-prompt.md').read_text(encoding='utf-8').split('\n---\n', 1)[1]
+        trigger = {'name': 'aiops-http-trigger', 'id': 'private-id', 'triggerEnabled': True, 'agentMode': 'review',
+                   'triggerUrl': origin + '/api/v1/httptriggers/trigger/private-id', 'agentPrompt': prompt.replace('\n', '\r\n')}
+        other = dict(trigger, name='another-trigger', agentPrompt='private text')
+        for items, expected in (
+            ([other, trigger], 'PASS: SRE HTTP trigger aiops-http-trigger'),
+            ([other], 'not found'),
+            ([trigger, trigger], 'multiple'),
+            ([dict(trigger, triggerEnabled=False)], 'Off'),
+            ([dict(trigger, agentMode='autonomous')], 'not Review'),
+            ([dict(trigger, agentPrompt='private text')], 'prompt differs'),
+            ([dict(trigger, triggerUrl='https://different.sre.azure.com/api/v1/httptriggers/trigger/private-id')], 'URL'),
+            ({'error': 'private text'}, 'invalid response'),
+        ):
+            fake = FakeAz(caller_type='user')
+            fake.state['agent']['properties']['agentEndpoint'] = origin
+            with self.subTest(expected=expected), patch.dict('os.environ', {'SRE_TRIGGER_NAME': trigger['name']}), \
+                    patch.object(azure.ArmReader, 'list', return_value=[{'dataActions': ['*']}]), \
+                    patch.object(azure.bootstrap, 'azure_cli_token', return_value='private-token') as token, \
+                    patch('urllib.request.OpenerDirector.open', return_value=io.BytesIO(json.dumps(items).encode())) as get:
+                code, out, _ = run(*BASE, '--stage', 'verify', '--live', '--setup-values', runner=fake)
+                self.assertEqual(code, 0, out)
+                self.assertIn(expected, out)
+                if not expected.startswith('PASS:'):
+                    self.assertIn('UNVERIFIED: SRE HTTP trigger', out)
+                    self.assertNotIn('PASS: SRE HTTP trigger', out)
+                self.assertIn(f'SRE_AGENT_IDENTITY_CLIENT_ID={CLIENT}', out.splitlines())
+                self.assertNotRegex(out, r'private-|private text|/api/v1/|review-verified:|AiopsFreshness')
+                self.assertEqual(fake.writes(), [])
+                token.assert_called_once_with('https://azuresre.dev', subscription=SUB, profile=None)
+                get.assert_called_once()
+                request = get.call_args.args[0]
+                self.assertEqual((request.get_method(), request.full_url), ('GET', origin + '/api/v1/httptriggers'))
+
+    def test_trigger_lookup_does_not_send_a_token_to_an_unverified_endpoint(self):
+        for endpoint in ('http://example.sre.azure.com', 'https://example.azuresre.ai.invalid', 'https://example.azuresre.ai/extra'):
+            fake = FakeAz(caller_type='user')
+            fake.state['agent']['properties']['agentEndpoint'] = endpoint
+            with self.subTest(endpoint=endpoint), patch.object(azure.ArmReader, 'list', return_value=[]), \
+                    patch.object(azure.bootstrap, 'azure_cli_token') as token:
+                code, out, _ = run(*BASE, '--stage', 'verify', '--live', runner=fake)
+                self.assertEqual(code, 0, out)
+                self.assertIn('UNVERIFIED: SRE HTTP trigger', out)
+                token.assert_not_called()
                 self.assertEqual(fake.writes(), [])
 
     def test_verification_rejects_missing_client_id_and_same_named_identity_in_another_group(self):

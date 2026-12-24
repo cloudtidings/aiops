@@ -711,9 +711,10 @@ class PermissionTests(unittest.TestCase):
         self.assertIn("after provisioning", text)
         self.assertNotIn("SRE Agent Standard User", text)
         self.sre_permissions = [{"actions": ["*"], "dataActions": "invalid"}]
-        code, text = self.run_check(**options)
+        code, text = self.run_check(**options, SRE_TRIGGER_NAME="custom-trigger")
         self.assertEqual(code, 0, text)
         self.assertIn("UNVERIFIED: SRE Agent portal", text)
+        self.assertIn("UNVERIFIED: SRE HTTP trigger custom-trigger", text)
         self.assertNotIn("chat=granted", text)
 
     def test_ops_agent_requires_a_user_in_the_selected_tenant_not_an_implicit_reader(self):

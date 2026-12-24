@@ -100,7 +100,7 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(sorted(required + optional), sorted(s.rayfin_secrets()))
 
     def test_stages_that_only_print_refuse_apply(self):
-        for stage in ('plan', 'azure', 'secrets', 'tools', 'smoke'):
+        for stage in ('plan', 'azure', 'secrets', 'tools', 'trigger-prompt', 'smoke'):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 s.main(['--stage', stage, '--apply'])
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
@@ -152,7 +152,10 @@ class OfflineTests(unittest.TestCase):
                 s.read_prompt('ops-agent-instructions.md')
 
     def test_prompts_are_review_only_and_use_only_the_bounded_tools(self):
-        trigger = s.read_prompt('trigger-prompt.md')
+        code, trigger = run_main('--stage', 'trigger-prompt')
+        self.assertEqual(code, 0)
+        self.assertTrue(trigger.startswith('You are investigating one monitoring page'))
+        self.assertNotIn('---', trigger)
         self.assertIn('review only', trigger.lower())
         self.assertIn('Do not change, restart, scale', trigger)
         for tool in ('AiopsFreshness', 'AiopsRequestWindow', 'AiopsLogWindow', 'AiopsTrace', 'AiopsErrorHotspots'):
