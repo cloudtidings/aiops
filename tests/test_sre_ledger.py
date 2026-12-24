@@ -38,7 +38,7 @@ class LedgerTests(unittest.TestCase):
         self.fail_on = None
         self.output = io.StringIO()
 
-    def run_seed(self):
+    def run_seed(self, item_name="rti-aiops-app"):
         (self.app / "rayfin/.deployments.json").write_text(json.dumps({
             "active": "demo", "deployments": {"demo": self.target},
         }))
@@ -49,7 +49,7 @@ class LedgerTests(unittest.TestCase):
                 patch("urllib.request.build_opener") as opener, patch("shutil.which", return_value="npx"), \
                 patch("subprocess.run", self.rayfin), redirect_stdout(self.output), redirect_stderr(self.output):
             opener.return_value.open.side_effect = self.graph
-            ledger.seed(WORKSPACE, CLIENT)
+            ledger.seed(WORKSPACE, CLIENT, item_name)
 
     def azure_cli(self, *args):
         self.assertEqual(args[:5], ("ad", "app", "show", "--id", CLIENT))
@@ -115,6 +115,19 @@ class LedgerTests(unittest.TestCase):
         self.run_seed()
         self.assertEqual(self.writes, [("SRE_LEDGER_CLIENT_ID", CLIENT.encode())])
         self.assertEqual(self.requests, [])
+
+    def test_only_the_expected_workspace_alternate_can_receive_ledger_settings(self):
+        self.target["itemName"] = "rti-aiops-app-deadbeef"
+        with self.assertRaises(azure.Error):
+            self.run_seed(self.target["itemName"])
+        self.target["itemName"] = "rti-aiops-app-00000000"
+        with self.assertRaises(azure.Error):
+            self.run_seed()
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.writes, [])
+        self.run_seed(self.target["itemName"])
+        self.assertIn(("SRE_LEDGER_CLIENT_SECRET", VALUE), self.writes)
+        self.assertIn(self.target["itemName"], self.output.getvalue())
 
     def test_wrong_item_workspace_tenant_or_app_stops_before_any_writes(self):
         for target, changes in ((self.target, {"itemName": "rti-oncall"}), (self.target, {"fabricWorkspaceId": SUB}),

@@ -981,26 +981,33 @@ if [[ "$ENABLE_APPS" == true ]]; then
     local alternate="$item-${suffix,,}" recorded='' diagnostic status
     local registry="apps/$app/rayfin/.deployments.json"
     if [[ -f "$registry" ]]; then
-      recorded="$("$PYTHON" -c 'import json,sys
-path,workspace,tenant = sys.argv[1:]
+      recorded="$("$PYTHON" -c 'import json,sys,uuid
+path,workspace,tenant,default,alternate = sys.argv[1:]
 with open(path, encoding="utf-8") as stream:
     entries = [e for e in json.load(stream)["deployments"].values()
                if e.get("fabricWorkspaceId", "").lower() == workspace.lower()]
-if len(entries) > 1 or (entries and entries[0].get("fabricTenantId", tenant).lower() != tenant.lower()):
-    sys.exit("Ambiguous Rayfin workspace or tenant mismatch.")
+if len(entries) > 1:
+    sys.exit("Multiple Rayfin deployments match the selected workspace.")
 if entries:
-    print(entries[0].get("itemName", ""))' "$registry" "$FABRIC_WORKSPACE_ID" "$AZURE_TENANT_ID")" \
+    entry = entries[0]
+    if entry.get("fabricTenantId", "").lower() != tenant.lower() or entry.get("itemName") not in (default, alternate):
+        sys.exit("The recorded Rayfin tenant or app name does not match the deployment target.")
+    uuid.UUID(entry["fabricItemId"])
+    print(entry["itemName"])' "$registry" "$FABRIC_WORKSPACE_ID" "$AZURE_TENANT_ID" "$item" "$alternate")" \
         || fail "Cannot verify the Rayfin deployment in $registry."
     fi
     if [[ "${recorded%$'\r'}" != "$alternate" ]]; then
       # Keep stdout attached for Rayfin prompts; only its error stream identifies a name collision.
+      local conflict='Fabric API error: 409( Conflict)?[[:space:]]+Details: '
+      conflict+="An item with the name $item of type AppBackend already exists in the workspace([.]|[[:space:]]|$)"
       status=0
       diagnostic="$(rayfin_up "$app" 2>&1 >&3)" || status=$?
-      if (( status == 0 )) || [[ "$diagnostic" != *'Fabric API error: 409'*"An item with the name $item of type AppBackend already exists in the workspace"* ]]; then
+      if (( status == 0 )) || [[ ! "$diagnostic" =~ $conflict ]]; then
         if [[ -n "$diagnostic" ]]; then printf '%s\n' "$diagnostic" >&2; fi
         return "$status"
       fi
       printf 'Rayfin: Fabric rejected the AppBackend name %s (409). Retrying once as %s without deleting the existing item.\n' "$item" "$alternate" >&2
+      printf 'A new item has its own hosting URL and does not inherit the previous item’s secrets.\n' >&2
     fi
     rayfin_items[$app]="$alternate"
     rayfin_up "$app"

@@ -17,22 +17,24 @@ from azure_deployment import Error, account, bootstrap
 
 
 APP = Path(__file__).resolve().parents[1] / "apps" / "rti-aiops"
+DEFAULT_ITEM = "rti-aiops-app"
 SECRET = "SRE_LEDGER_CLIENT_SECRET"
 GRAPH = "https://graph.microsoft.com"
 
 
-def active_item(workspace_id, tenant_id):
+def active_item(workspace_id, tenant_id, item_name):
     # Rayfin secret commands use the active registry entry, not the workspace flag from `up`.
     try:
         registry = json.loads((APP / "rayfin/.deployments.json").read_text(encoding="utf-8"))
         entry = registry["deployments"][registry["active"]]
         item_id = str(uuid.UUID(entry["fabricItemId"]))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise Error("Cannot verify the active Rayfin deployment. Deploy rti-aiops-app first.") from exc
-    if (entry.get("itemName") != "rti-aiops-app"
+        raise Error("Cannot verify the active Rayfin deployment. Deploy RTI AIOps first.") from exc
+    if (item_name not in (DEFAULT_ITEM, f"{DEFAULT_ITEM}-{workspace_id[:8]}")
+            or entry.get("itemName") != item_name
             or str(entry.get("fabricWorkspaceId")).lower() != workspace_id
             or str(entry.get("fabricTenantId")).lower() != tenant_id):
-        raise Error("The active Rayfin item is not rti-aiops-app in the selected workspace and tenant.")
+        raise Error("The active Rayfin item is not the expected RTI AIOps app in the selected workspace and tenant.")
     return item_id
 
 
@@ -102,12 +104,12 @@ def password_request(object_id, action, body):
     raise Error(f"Unexpected Graph {action} status. Inspect SRE_LEDGER_RAYFIN in Entra before retrying.")
 
 
-def seed(workspace_id, client_id):
+def seed(workspace_id, client_id, item_name=DEFAULT_ITEM):
     account()
     tenant_id = os.environ["AZURE_TENANT_ID"].lower()
     if client_id in (os.environ["AZURE_DEPLOYMENT_APP_ID"].lower(), os.environ.get("SRE_CALLER_CLIENT_ID", "").lower()):
         raise Error("Use a dedicated ledger registration, not the deployment or trigger caller app.")
-    item_id = active_item(workspace_id, tenant_id)
+    item_id = active_item(workspace_id, tenant_id, item_name)
     names = secret_names()
     settings = {"SRE_TENANT_ID": tenant_id, "SRE_LEDGER_CLIENT_ID": client_id}
     if SECRET in names and settings.keys() <= names:
@@ -134,7 +136,7 @@ def seed(workspace_id, client_id):
             value = credential.get("secretText")
             if not isinstance(value, str) or not 8 <= len(value.strip()) <= 1024 or any(c in value for c in "\r\n\0"):
                 raise Error("Graph returned no usable ledger secret.")
-            if active_item(workspace_id, tenant_id) != item_id:
+            if active_item(workspace_id, tenant_id, item_name) != item_id:
                 raise Error("The active Rayfin item changed during ledger setup.")
             set_secret(SECRET, value)
             confirmed = secret_names()
@@ -152,17 +154,18 @@ def seed(workspace_id, client_id):
 
     if not (settings.keys() | {SECRET}) <= confirmed:
         raise Error("Rayfin did not confirm all three ledger settings. Check the item and Entra before retrying.")
-    print("Verified the three Rayfin ledger setting names on rti-aiops-app. Existing values were retained.")
+    print(f"Verified the three Rayfin ledger setting names on {item_name}. Existing values were retained.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", required=True)
     parser.add_argument("--workspace-id", type=bootstrap.uuid_argument, required=True)
+    parser.add_argument("--item-name", default=DEFAULT_ITEM, help="Expected RTI AIOps item selected by setup.")
     parser.add_argument("--ledger-client-id", type=bootstrap.uuid_argument, required=True)
     args = parser.parse_args()
     try:
-        seed(args.workspace_id, args.ledger_client_id)
+        seed(args.workspace_id, args.ledger_client_id, args.item_name)
     except Error as exc:
         parser.exit(1, f"SRE ledger setup stopped: {exc}\n")
     except (KeyError, ValueError, TypeError) as exc:

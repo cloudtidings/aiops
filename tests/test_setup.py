@@ -27,6 +27,9 @@ LEDGER_APP = "00000000-0000-0000-0000-00000000000c"
 TARGET = {"databaseName": "Observability", "queryServiceUri": "https://example.kusto.fabric.microsoft.com"}
 RAYFIN_PROBE = ["npx", "--offline", "--no-install", "--package=@microsoft/rayfin-cli@2.1.0",
                 "--", "node", "scripts/check-rayfin-storage.mjs"]
+RAYFIN_CONFLICT = ("Deployment failed: Fabric API error: 409\n"
+                   "   Details: An item with the name {} of type AppBackend already exists in the workspace. "
+                   "Please delete the item and retry")
 AKS_TIMEOUT = "context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
 
 
@@ -122,9 +125,12 @@ if kind == "npx":
     assert "--encryption-fallback-enabled" not in args
     if "scripts/check-rayfin-storage.mjs" in args and os.environ.get("FAIL_RAYFIN_STORAGE"):
         sys.exit("OS keychain is not available")
-    if "up" in args and os.environ.get("FAIL_RAYFIN_UP"):
-        print("Rayfin publication failed", file=sys.stderr)
-        sys.exit(19)
+    if "up" in args:
+        item = args[args.index("--item-name") + 1]
+        error = json.loads(os.environ.get("FAKE_RAYFIN_ERRORS", "{}")).get(item)
+        if error:
+            print(error, file=sys.stderr)
+            sys.exit(19)
 elif kind == "kubelogin" and args == ["convert-kubeconfig", "--help"]:
     print(os.environ.get("KUBELOGIN_HELP", "--login string: devicecode, azurecli, spn"))
 elif kind == "kubelogin":
@@ -350,7 +356,7 @@ MIRROR_CHOICES = DEFAULT_TARGETS + (
 
 @unittest.skipUnless(BASH and Path(BASH).is_file(), "Bash is required for offline setup tests")
 class SetupTests(unittest.TestCase):
-    def run_setup(self, mode="--apply", *, answers=(), **overrides):
+    def run_setup(self, mode="--apply", *, answers=(), rayfin_registries=None, **overrides):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             runner = folder / "runner.py"
@@ -388,6 +394,10 @@ class SetupTests(unittest.TestCase):
                 shutil.copyfile(ROOT / "setup.sh", script)
                 for app in ("rti-aiops", "rti-oncall"):
                     (folder / "apps" / app).mkdir(parents=True)
+                for app, registry in (rayfin_registries or {}).items():
+                    path = folder / "apps" / app / "rayfin/.deployments.json"
+                    path.parent.mkdir()
+                    path.write_text(json.dumps(registry), encoding="utf-8")
                 env["SETUP_SCRIPT"] = bash_path(script)
                 env.pop("OUTPUT_DIR")
             result = subprocess.run(
@@ -525,11 +535,12 @@ class SetupTests(unittest.TestCase):
             "--interactive", answers=DEFAULT_CHOICES + ("", "", LEDGER_APP, "yes"), **options)
         self.assertEqual(result.returncode, 0, result.stderr)
         grants = next(i for i, cmd in enumerate(commands) if "grants" in cmd)
-        publish = max(i for i, cmd in enumerate(commands) if "rti-aiops-app" in cmd)
+        publish = max(i for i, cmd in enumerate(commands) if cmd[0] == "npx" and "rti-aiops-app" in cmd)
         self.assertEqual(commands[publish][commands[publish].index("--tenant") + 1], TENANT)
         seed, = [cmd for cmd in commands if "scripts/setup-sre-ledger.py" in cmd]
         self.assertLess(max(publish, grants), commands.index(seed))
         self.assertIn("--apply", seed)
+        self.assertEqual(seed[seed.index("--item-name") + 1], "rti-aiops-app")
         self.assertEqual(seed[seed.index("--ledger-client-id") + 1], LEDGER_APP)
         self.assertEqual(seed[seed.index("--workspace-id") + 1], "00000000-0000-0000-0000-000000000005")
 
@@ -954,15 +965,86 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(lock["packages"][f"node_modules/{worker}"]["version"], version)
                 self.assertTrue((folder / "host.json").is_file())
 
-    def test_failed_rayfin_publication_reports_once_and_stops_before_configuration(self):
+    def test_rayfin_conflicts_use_one_stable_alternate_per_app_for_live_deploy_and_ledger(self):
+        workspace = "ABCDEF01-0000-0000-0000-000000000005"
+        stale = {"fabricWorkspaceId": workspace.lower(), "fabricTenantId": TENANT,
+                 "fabricItemId": CLIENT, "itemName": "rti-oncall"}
+        errors = {name: RAYFIN_CONFLICT.format(name) for name in ("rti-oncall", "rti-aiops-app")}
         result, commands = self.run_setup(
-            ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ALREADY_REGISTERED="true", FAIL_RAYFIN_UP="true",
+            ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ALREADY_REGISTERED="true", WORKSPACE_ID=workspace,
+            ENABLE_SRE_GRANTS="true", SRE_AGENT_IDENTITY_CLIENT_ID=SRE_IDENTITY, SRE_LEDGER_CLIENT_ID=LEDGER_APP,
+            rayfin_registries={"rti-oncall": {"active": "demo", "deployments": {"demo": stale}}},
+            FAKE_RAYFIN_ERRORS=json.dumps(errors),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count("Retrying once"), 2)
+        publish = [cmd for cmd in commands if cmd[0] == "npx" and "up" in cmd]
+        oncall, aiops = "rti-oncall-abcdef01", "rti-aiops-app-abcdef01"
+        self.assertEqual([cmd[cmd.index("--item-name") + 1] for cmd in publish],
+                         ["rti-oncall", oncall, "rti-aiops-app", aiops, oncall, aiops])
+        for cmd in publish:
+            self.assertEqual(cmd[cmd.index("--workspace-id") + 1].lower(), workspace.lower())
+            self.assertEqual(cmd[cmd.index("--tenant") + 1], TENANT)
+            self.assertNotIn("--yes", cmd)
+        seed, = [cmd for cmd in commands if "scripts/setup-sre-ledger.py" in cmd]
+        self.assertEqual(seed[seed.index("--item-name") + 1], aiops)
+
+    def test_rayfin_rerun_reuses_only_the_selected_workspaces_alternate(self):
+        workspace = "00000000-0000-0000-0000-000000000005"
+        other = {"fabricWorkspaceId": CLIENT, "fabricTenantId": TENANT,
+                 "fabricItemId": RECEIVER, "itemName": "rti-oncall-00000000"}
+        selected = dict(other, fabricWorkspaceId=workspace, fabricItemId=FABRIC_ADMIN)
+        result, commands = self.run_setup(
+            ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ALREADY_REGISTERED="true",
+            rayfin_registries={
+                "rti-oncall": {"active": "other", "deployments": {"other": other, "demo": selected}},
+                "rti-aiops": {"active": "other", "deployments": {"other": dict(other, itemName="rti-aiops-app-00000000")}},
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Retrying", result.stderr)
+        self.assertEqual([cmd[cmd.index("--item-name") + 1] for cmd in commands if cmd[0] == "npx" and "up" in cmd],
+                         ["rti-oncall-00000000", "rti-aiops-app"] * 2)
+
+    def test_rayfin_unverified_registry_stops_before_publication(self):
+        entry = {"fabricWorkspaceId": "00000000-0000-0000-0000-000000000005", "fabricTenantId": TENANT,
+                 "fabricItemId": CLIENT, "itemName": "rti-oncall-00000000"}
+        for invalid in (dict(entry, fabricTenantId=CLIENT), dict(entry, itemName="rti-aiops-app-00000000")):
+            with self.subTest(entry=invalid):
+                result, commands = self.run_setup(
+                    ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ALREADY_REGISTERED="true",
+                    rayfin_registries={"rti-oncall": {"active": "demo", "deployments": {"demo": invalid}}},
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Cannot verify the Rayfin deployment", result.stderr)
+                self.assertFalse(any(cmd[0] == "npx" and "up" in cmd for cmd in commands))
+
+    def test_rayfin_second_conflict_stops_before_live_configuration(self):
+        names = ["rti-oncall", "rti-oncall-00000000"]
+        result, commands = self.run_setup(
+            ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ALREADY_REGISTERED="true",
+            FAKE_RAYFIN_ERRORS=json.dumps({name: RAYFIN_CONFLICT.format(name) for name in names}),
         )
         self.assertEqual(result.returncode, 19, result.stderr)
-        self.assertIn("Rayfin publication failed", result.stderr)
+        self.assertIn(RAYFIN_CONFLICT.format(names[1]), result.stderr)
         self.assertEqual(result.stderr.count("Setup failed at line"), 1, result.stderr)
-        self.assertEqual(sum(cmd[0] == "npx" and "up" in cmd for cmd in commands), 1)
+        self.assertEqual([cmd[cmd.index("--item-name") + 1] for cmd in commands if cmd[0] == "npx" and "up" in cmd], names)
         self.assertFalse(any("scripts/configure-mock-live.py" in cmd for cmd in commands))
+
+    def test_failed_rayfin_publication_reports_once_and_stops_before_configuration(self):
+        conflict = RAYFIN_CONFLICT.format("rti-oncall")
+        for message in ("Rayfin publication failed", conflict.replace("409", "403"),
+                        conflict.replace("AppBackend", "Notebook"), RAYFIN_CONFLICT.format("other")):
+            with self.subTest(message=message):
+                result, commands = self.run_setup(
+                    ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT, ALREADY_REGISTERED="true",
+                    FAKE_RAYFIN_ERRORS=json.dumps({"rti-oncall": message}),
+                )
+                self.assertEqual(result.returncode, 19, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(result.stderr.count("Setup failed at line"), 1, result.stderr)
+                self.assertEqual(sum(cmd[0] == "npx" and "up" in cmd for cmd in commands), 1)
+                self.assertFalse(any("scripts/configure-mock-live.py" in cmd for cmd in commands))
 
     def test_failed_monitoring_read_blocks_agent_after_database_bootstrap(self):
         result, commands = self.run_setup(ENABLE_DATA_AGENT="true", FAIL_PREFLIGHT="true",
