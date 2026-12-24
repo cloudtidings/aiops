@@ -1,4 +1,4 @@
-"""Read deployment metadata with the selected Azure CLI login, without changing profiles."""
+"""Azure deployment metadata and scoped role grants using the selected CLI login."""
 
 from fnmatch import fnmatchcase
 import http.client
@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +24,7 @@ def load_script(name):
 bootstrap = load_script("bootstrap-fabric")
 Error = bootstrap.FabricError
 ARM = "https://management.azure.com"
+ASSIGN = "Microsoft.Authorization/roleAssignments/write"
 
 
 def required_env(name):
@@ -75,6 +77,23 @@ def resource_name(name):
     if not re.fullmatch(r"[\w.()-]{1,90}", name) or name.endswith("."):
         raise Error(f"Invalid Azure resource or group name: {name!r}.")
     return name
+
+
+def grant_and_verify(cli, principal, kind, scope, role, label, *, managed_by_bicep=False):
+    if not managed_by_bicep:
+        print(f"Granting {label} on {scope} to {kind} {principal}.", flush=True)
+        try:
+            cli("role", "assignment", "create", "--assignee-object-id", principal,
+                "--assignee-principal-type", kind, "--role", role, "--scope", scope)
+        except Error as exc:
+            raise Error(f"Cannot grant {label}. The setup login needs {ASSIGN} at {scope}. {exc}") from exc
+    for delay in (0, 2, 4, 8):
+        if delay:
+            time.sleep(delay)
+        if bootstrap.has_assignment(cli, principal, scope, role):
+            print(f"Verified {label} on {scope} for {principal}.")
+            return
+    raise Error(f"{label} on {scope} for {principal} not confirmed. Check RBAC propagation and retry.")
 
 
 class ArmReader:

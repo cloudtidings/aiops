@@ -93,7 +93,7 @@ class FakeAz:
         if argv[:3] == ['deployment', 'group', 'create']:
             if s['create_code']:
                 return s['create_code'], '', 'ERROR: The request timed out\nsecond line'
-            return 0, json.dumps({'properties': {'outputs': {'agentId': {'value': 'agent-id'}, 'identityClientId': {'value': CLIENT}}}}), ''
+            return 0, json.dumps({'properties': {'outputs': {'agentId': {'value': s.get('deployed_id', AGENT)}, 'identityClientId': {'value': CLIENT}}}}), ''
         return 0, '', ''
 
 
@@ -302,6 +302,16 @@ class ApplyTests(unittest.TestCase):
             code, out, _ = self.apply(fake)
             self.assertEqual(code, 0, out)
             self.assertEqual([call[:3] for call in fake.writes()], [['deployment', 'group', 'create']])
+
+    def test_creator_is_resolved_before_deploy_and_checked_against_the_approved_agent(self):
+        for change in ({'user': {'id': 'invalid'}}, {'agents': None}):
+            fake = FakeAz(caller_type='user', **change)
+            with self.subTest(change=change):
+                self.assertNotEqual(self.apply(fake)[0], 0)
+                self.assertEqual(fake.writes(), [])
+        fake = FakeAz(caller_type='user', deployed_id=AGENT + '-other')
+        self.assertIn('approved agent', str(self.apply(fake)[0]))
+        self.assertEqual([cmd[:3] for cmd in fake.writes()], [['deployment', 'group', 'create']])
 
     def test_creator_grant_fails_closed_on_conflicting_or_unverifiable_metadata(self):
         for change in ({'systemData': {}}, {'id': AGENT + '-other'},

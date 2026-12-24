@@ -6,12 +6,11 @@ import os
 import sys
 
 import azmon
-from azure_deployment import ArmReader, Error, account, bootstrap, fabric_client, load_script, reader_identity, resource_name
+from azure_deployment import ASSIGN, ArmReader, Error, account, bootstrap, fabric_client, load_script, reader_identity, resource_name
 
 
 identity = load_script("setup-azmon-deployment-identity")
 demo_access = load_script("setup-demo-access")
-ASSIGN = demo_access.ASSIGN
 DEPLOY = {"Microsoft.Resources/deployments/read", "Microsoft.Resources/deployments/write"}
 WORKSPACE_READ = "Microsoft.OperationalInsights/workspaces/read"
 TABLES_READ = "Microsoft.OperationalInsights/workspaces/tables/read"

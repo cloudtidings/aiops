@@ -4,6 +4,7 @@
 Offline and read-only by default. The script renders one resource group deployment: a user-assigned
 identity, Reader / Monitoring Reader / Log Analytics Reader on that resource group, and one
 Microsoft.App/agents@2026-07-01 resource with actionConfiguration.mode Review and accessLevel Low.
+After creation only, grant SRE Agent Administrator on the agent to its verified human creator.
 Nothing here can select Autonomous mode or High access. It never creates the resource group, a
 connector, an HTTP trigger, a credential or a role for the trigger caller; those stay manual gates
 in docs/sre-agent.md. Writes need --apply, the digest of the reviewed template and a typed
@@ -22,12 +23,14 @@ from pathlib import Path
 
 import azure_deployment as azure
 
+Error = azure.Error
 API_AGENT = '2026-07-01'
 API_IDENTITY = '2023-01-31'
 API_ROLE = '2022-04-01'
 MODE = 'Review'
 ACCESS_LEVEL = 'Low'
 MANAGED_TAG = {'managedBy': 'rti-aiops-sre-provision'}
+ADMIN_ROLE = 'e79298df-d852-4c6d-84f9-5d13249d1e55'
 SUPPORTED_REGIONS = ('australiaeast', 'eastus2', 'swedencentral')
 ROLES = (
     ('Reader', 'acdd72a7-3385-48ef-bd42-f606fba81ae7'),
@@ -43,10 +46,6 @@ GUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 MODEL_WORD = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 STAGES = ('plan', 'what-if', 'apply', 'verify', 'rollback')
 PLACEHOLDER_SUBSCRIPTION = '<SUBSCRIPTION_ID>'
-
-
-class Error(RuntimeError):
-    pass
 
 
 class Settings:
@@ -168,7 +167,8 @@ def build_parameters(settings):
 
 
 def digest(settings):
-    payload = {'scope': settings.scope, 'template': build_template(settings), 'parameters': build_parameters(settings)}
+    payload = {'scope': settings.scope, 'template': build_template(settings), 'parameters': build_parameters(settings),
+               'newAgentCreatorGrant': {'role': ADMIN_ROLE, 'scope': settings.agent_id, 'principalType': 'User'}}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
@@ -227,13 +227,50 @@ def preflight(runner, settings, args, *, adoption=True):
                              '--query', 'registrationState'])
     if state != 'Registered':
         raise Error(f'Resource provider Microsoft.App is {state}. Register it with an administrator; this script does not.')
-    existing = [item for item in az_json(runner, ['resource', 'list', '--resource-group', settings.group, '--subscription',
-                                                  settings.subscription, '--resource-type', 'Microsoft.App/agents']) or []
-                if item.get('name', '').lower() == settings.agent.lower()]
+    agents = az_json(runner, ['resource', 'list', '--resource-group', settings.group, '--subscription',
+                              settings.subscription, '--resource-type', 'Microsoft.App/agents'])
+    if not isinstance(agents, list) or not all(isinstance(item, dict) and isinstance(item.get('name'), str)
+                                               and item['name'] for item in agents):
+        raise Error('Cannot verify whether the SRE Agent already exists.')
+    existing = [item for item in agents if item['name'].lower() == settings.agent.lower()]
     if adoption and existing and (existing[0].get('tags') or {}).get('managedBy') != MANAGED_TAG['managedBy'] and not args.adopt:
         raise Error(f'An agent named {settings.agent} already exists and was not created by this script. Pass --adopt to update it.')
     caller = account.get('user')
     return bool(existing), isinstance(caller, dict) and caller.get('type') == 'user'
+
+
+def signed_in_creator(runner):
+    user = az_json(runner, ['ad', 'signed-in-user', 'show', '--query', '{id:id,userPrincipalName:userPrincipalName}'])
+    if (not isinstance(user, dict) or not GUID.fullmatch(str(user.get('id')))
+            or not isinstance(user.get('userPrincipalName'), str) or not user['userPrincipalName'].strip()):
+        raise Error('Cannot verify the signed-in creator in Microsoft Entra. No deployment attempted.')
+    return user['id'].lower(), user['userPrincipalName'].lower()
+
+
+def read_agent(runner, settings):
+    return az_json(runner, ['resource', 'show', '--ids', settings.agent_id, '--api-version', API_AGENT])
+
+
+def grant_creator_admin(runner, settings, creator):
+    principal, upn = creator
+    agent = read_agent(runner, settings)
+    system = agent.get('systemData') if isinstance(agent, dict) else None
+    if (not isinstance(system, dict) or str(agent.get('id')).lower() != settings.agent_id.lower()
+            or system.get('createdByType') != 'User' or str(system.get('createdBy')).lower() not in (principal, upn)):
+        raise Error('Cannot verify the signed-in user as the new agent creator. No Administrator role granted. '
+                    'Check the agent resource and its creator in Azure.')
+
+    def cli(*args):
+        return az_json(runner, [*args, '--subscription', settings.subscription])
+
+    for assignment in azure.bootstrap.role_assignments(cli, principal, settings.agent_id, '--role', ADMIN_ROLE):
+        if (assignment['scope'].lower() == settings.agent_id.lower()
+                and assignment['roleDefinitionId'].rsplit('/', 1)[-1].lower() == ADMIN_ROLE):
+            if assignment.get('condition'):
+                raise Error('Review conditional SRE Agent Administrator access for the creator before granting access.')
+            print(f'Verified existing SRE Agent Administrator for the creator on {settings.agent_id}.')
+            return
+    azure.grant_and_verify(cli, principal, 'User', settings.agent_id, ADMIN_ROLE, 'SRE Agent Administrator')
 
 
 def require_live(settings, args):
@@ -244,7 +281,8 @@ def require_live(settings, args):
 # ---------------------------------------------------------------- stages
 
 GATES = (
-    'The agent resource, its identity and three read-only role assignments are all this script creates.',
+    'SRE Agent Administrator allows management and action approval. No user role is granted on updates, adoption '
+    'or service principal deployments.',
     'Manual after provisioning (docs/sre-agent.md): HTTP trigger and its Review run mode, the Azure Data Explorer connector for the '
     'AIops database (mandatory, hidden from the meta agent), Kusto tools, the trigger caller role, Entra apps and every secret.',
     'No connector is created here because its tool-access and meta-agent visibility settings have no documented ARM property, so '
@@ -259,6 +297,7 @@ def stage_plan(settings, args):
         print(f'  2. {role} for that identity on {settings.scope}')
     print(f'  3. Microsoft.App/agents {settings.agent} ({API_AGENT}): actionConfiguration.mode {MODE}, accessLevel {ACCESS_LEVEL}, upgrade channel {settings.channel}'
           + (f', model {settings.model[0]}/{settings.model[1]}' if settings.model else ', service default model'))
+    print(f'  4. New agent only: grant SRE Agent Administrator to the verified signed-in human creator on {settings.agent_id} only.')
     if args.setup_values:
         print(f'SRE_REVIEWED_SHA256={digest(settings)}')
         print(f'SRE_APPROVED_REGION={settings.location}')
@@ -282,8 +321,10 @@ def stage_plan(settings, args):
 
 def stage_what_if(runner, settings, args):
     require_live(settings, args)
-    existing, _ = preflight(runner, settings, args)
+    existing, user_login = preflight(runner, settings, args)
     print(f'what-if: agent {settings.agent} {"exists (managed)" if existing else "does not exist yet"}. Running ARM what-if (read-only).')
+    if user_login and not existing:
+        print(f'After creation, outside ARM what-if: SRE Agent Administrator for the verified creator on {settings.agent_id} only.')
     with tempfile.TemporaryDirectory() as folder:
         template, parameters = write_files(settings, folder)
         code, out, err = runner(['deployment', 'group', 'what-if', '--resource-group', settings.group, '--subscription', settings.subscription,
@@ -301,7 +342,8 @@ def stage_apply(runner, settings, args):
         raise Error('--reviewed-sha256 must equal the digest printed by --stage plan for these exact inputs.')
     if (args.approve_region or '').lower() != settings.location:
         raise Error(f'--approve-region must be {settings.location}, typed to confirm the region, data residency, model and cost approval.')
-    preflight(runner, settings, args)
+    existing, user_login = preflight(runner, settings, args)
+    creator = signed_in_creator(runner) if user_login and not existing else None
     with tempfile.TemporaryDirectory() as folder:
         template, parameters = write_files(settings, folder)
         code, out, err = runner(['deployment', 'group', 'create', '--resource-group', settings.group, '--subscription', settings.subscription,
@@ -311,10 +353,15 @@ def stage_apply(runner, settings, args):
         raise Error(f'The deployment request failed or its outcome is unknown ({first_line(err)}). It is not retried. Inspect '
                     f'`az deployment group show -g {settings.group} -n {settings.deployment}`, then run --stage verify --live.')
     try:
-        outputs = (json.loads(out).get('properties') or {}).get('outputs') or {}
-    except ValueError:
-        outputs = {}
-    print(f'apply: deployment {settings.deployment} accepted. Agent: {outputs.get("agentId", {}).get("value", settings.agent_id)}')
+        outputs = json.loads(out)['properties']['outputs']
+        deployed_id = outputs['agentId']['value']
+    except (ValueError, KeyError, TypeError) as exc:
+        raise Error('Cannot confirm the deployed agent ID. Inspect the deployment before retrying.') from exc
+    if str(deployed_id).lower() != settings.agent_id.lower():
+        raise Error('The deployed agent ID does not match the approved agent. Check the deployment before retrying.')
+    print(f'apply: deployment {settings.deployment} accepted. Agent: {deployed_id}')
+    if creator:
+        grant_creator_admin(runner, settings, creator)
     client = outputs.get('identityClientId', {}).get('value')
     print(f'Agent identity client id (use for the Eventhouse viewer grant, not a secret): {client or "see az identity show"}')
     print('Next: --stage verify --live, then the portal gates in docs/sre-agent.md (HTTP trigger, connector, Kusto tools).')
@@ -342,13 +389,13 @@ def report_portal_access(arm, agent_id, unverified, *, check_exists=False):
         print('PASS: ' + message)
     else:
         unverified(message + ' SRE Agent Reader allows viewing. SRE Agent Standard User adds chat and other '
-                   'permissions. Setup does not assign user roles.')
+                   'permissions. This check does not assign user roles.')
 
 
 def stage_verify(runner, settings, args):
     require_live(settings, args)
     _, user_login = preflight(runner, settings, args, adoption=False)
-    agent = az_json(runner, ['resource', 'show', '--ids', settings.agent_id, '--api-version', API_AGENT])
+    agent = read_agent(runner, settings)
     properties = agent.get('properties') or {}
     action = properties.get('actionConfiguration') or {}
     problems = []
@@ -375,7 +422,8 @@ def stage_verify(runner, settings, args):
         problems.append('unexpected roles: ' + ', '.join(sorted(set(granted) - wanted)))
     if problems:
         raise Error('verify failed: ' + '; '.join(problems) + '.')
-    print(f'verify: {settings.agent} is {MODE} mode, access {ACCESS_LEVEL}, using {settings.identity} with only {", ".join(sorted(wanted))}.')
+    print(f'verify: {settings.agent} is {MODE} mode, access {ACCESS_LEVEL}, using {settings.identity}. '
+          f'Direct role assignments on {settings.group}: {", ".join(sorted(wanted))}. Inherited access is not checked.')
     print(f'SRE_AGENT_IDENTITY_CLIENT_ID={client_id}' if args.setup_values else f'Agent identity client id: {client_id}')
     if user_login:
         report_portal_access(azure.ArmReader(subscription=settings.subscription), settings.agent_id,
@@ -398,7 +446,7 @@ def stage_rollback(runner, settings, args):
     if args.confirm_delete != settings.agent:
         raise Error(f'--confirm-delete must equal the agent name {settings.agent}.')
     preflight(runner, settings, args, adoption=False)
-    agent = az_json(runner, ['resource', 'show', '--ids', settings.agent_id, '--api-version', API_AGENT])
+    agent = read_agent(runner, settings)
     identity = identity_state(runner, settings)
     for label, item in (('agent', agent), ('identity', identity)):
         if (item.get('tags') or {}).get('managedBy') != MANAGED_TAG['managedBy']:

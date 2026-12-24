@@ -3,12 +3,10 @@
 
 import argparse
 import os
-import time
 import uuid
 
-from azure_deployment import ArmReader, Error, account, bootstrap, required_env, resource_name
+from azure_deployment import ArmReader, Error, account, bootstrap, grant_and_verify, required_env, resource_name
 
-ASSIGN = "Microsoft.Authorization/roleAssignments/write"
 CONTRIBUTOR = "b24988ac-6180-42a0-ab88-20f7382dd24c"
 OWNER = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635"
 AKS_ROLES = {
@@ -22,23 +20,6 @@ def demo_group(arm):
     if group.lower() == arm.group(os.environ["RESOURCE_GROUP"]).lower():
         raise Error("Monitoring and demo resource groups must be different.")
     return group
-
-
-def grant_and_verify(arm, principal, kind, scope, role, label, *, managed_by_bicep=False):
-    if not managed_by_bicep:
-        print(f"Granting {label} on {scope} to {kind} {principal}.", flush=True)
-        try:
-            arm.cli("role", "assignment", "create", "--assignee-object-id", principal,
-                    "--assignee-principal-type", kind, "--role", role, "--scope", scope)
-        except Error as exc:
-            raise Error(f"Cannot grant {label}. The setup login needs {ASSIGN} at {scope}. {exc}") from exc
-    for delay in (0, 2, 4, 8):
-        if delay:
-            time.sleep(delay)
-        if bootstrap.has_assignment(arm.cli, principal, scope, role):
-            print(f"Verified {label} on {scope} for {principal}.")
-            return
-    raise Error(f"{label} on {scope} for {principal} not confirmed. Check RBAC propagation and retry.")
 
 
 def has_access(arm, principal, scope):
@@ -68,7 +49,7 @@ def ensure_access(arm):
         print(f"Retaining existing deployment service principal access on {group}.")
         return
 
-    grant_and_verify(arm, principal, "ServicePrincipal", group, CONTRIBUTOR, "Azure Contributor")
+    grant_and_verify(arm.cli, principal, "ServicePrincipal", group, CONTRIBUTOR, "Azure Contributor")
 
 
 def aks_principals(arm, caller, deployment_id):
@@ -135,7 +116,7 @@ def ensure_aks_access(arm, caller):
         raise Error(f"Cannot grant access before AKS cluster {scope} exists.")
     for principal, kind, role, managed in missing:
         # A just-deployed administrator assignment may not be visible yet. Never create a second one.
-        grant_and_verify(arm, principal, kind, scope, role, AKS_ROLES[role], managed_by_bicep=managed)
+        grant_and_verify(arm.cli, principal, kind, scope, role, AKS_ROLES[role], managed_by_bicep=managed)
     print(f"Verified AKS Cluster Admin and Cluster User for the setup login and deployment app on {scope}.")
 
 
