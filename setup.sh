@@ -72,7 +72,14 @@ valid_workspace_name() {
   printf 'Invalid WORKSPACE_NAME. Enter a nonblank, plain-text Fabric workspace name without control characters.\n' >&2
   return 1
 }
+valid_kusto_name() {
+  [[ "$2" =~ ^[A-Za-z0-9_.-]+$ ]] && return 0
+  printf 'Invalid %s. Use only letters, digits, underscores, periods and hyphens.\n' "$1" >&2
+  return 1
+}
 valid_workspace_name "$WORKSPACE_NAME" || exit 1
+valid_kusto_name EVENTHOUSE_NAME "$EVENTHOUSE_NAME" || exit 1
+if [[ -n "${KUSTO_DATABASE:-}" ]]; then valid_kusto_name KUSTO_DATABASE "$KUSTO_DATABASE" || exit 1; fi
 
 ask() {
   local IFS=$' \t\r'
@@ -97,6 +104,24 @@ require() {
     done
   fi
   [[ -n "${!key:-}" ]] || fail "Set $key before deployment."
+  [[ "$key" != *_ID || "${!key}" =~ $uuid_pattern ]] || fail "$key must be a UUID."
+}
+principal_type() {
+  local key=$1 hint=$2 value
+  while true; do
+    value="${!key}"
+    if [[ "$mode" == --interactive ]]; then
+      ask "$key ($hint) [$value]"
+      value="${REPLY:-$value}"
+    fi
+    if [[ "$value" == User || "$value" == Group ||
+          ( "$value" == ServicePrincipal && ( "$key" == GRAFANA_ADMIN_PRINCIPAL_TYPE || "$key" == AKS_ADMIN_PRINCIPAL_TYPE ) ) ]]; then
+      printf -v "$key" '%s' "$value"
+      return
+    fi
+    [[ "$mode" == --interactive ]] || fail "$key must be $hint."
+    printf 'Enter %s.\n' "$hint" >&2
+  done
 }
 prompt_default() {
   local key=$1 hint=${2:-} prompt
@@ -116,17 +141,8 @@ prompt_default() {
           2|workspaceidentity|'workspace identity'|'fabric workspace identity') REPLY=WorkspaceIdentity ;;
           *) printf 'Enter 1 for Service Principal or 2 for Fabric Workspace Identity.\n' >&2; continue ;;
         esac ;;
-      *_PRINCIPAL_TYPE)
-        if [[ "$REPLY" != User && "$REPLY" != Group &&
-              ( "$key" == FABRIC_ADMIN_PRINCIPAL_TYPE || "$key" == ONCALL_PRINCIPAL_TYPE || "$REPLY" != ServicePrincipal ) ]]; then
-          printf 'Enter %s.\n' "$hint" >&2
-          continue
-        fi ;;
       EVENTHOUSE_NAME|KUSTO_DATABASE)
-        if [[ ! "$REPLY" =~ ^[A-Za-z0-9_.-]+$ ]]; then
-          printf 'Use only letters, digits, underscores, periods and hyphens.\n' >&2
-          continue
-        fi ;;
+        valid_kusto_name "$key" "$REPLY" || continue ;;
       DEMO_RESOURCE_GROUP)
         if [[ "${REPLY,,}" == "${RESOURCE_GROUP,,}" ]]; then
           printf 'Monitoring and demo resource groups must be different.\n' >&2
@@ -204,25 +220,26 @@ if [[ "$mode" != --plan ]]; then
   require FABRIC_CAPACITY_ID 'existing Fabric capacity UUID, not an ARM resource ID'
   require AZURE_DEPLOYMENT_APP_ID 'application client UUID for workspace and demo resource group Contributor'
   require FABRIC_ADMIN_PRINCIPAL_ID 'Entra user or group object UUID for workspace Admin'
-  for name in AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID FABRIC_CAPACITY_ID AZURE_DEPLOYMENT_APP_ID FABRIC_ADMIN_PRINCIPAL_ID; do
-    [[ "${!name}" =~ $uuid_pattern ]] || fail "$name must be a UUID."
-  done
+  if [[ -n "${WORKSPACE_ID:-}" ]]; then require WORKSPACE_ID; fi
+  principal_type FABRIC_ADMIN_PRINCIPAL_TYPE 'User or Group'
   if [[ "$mode" == --interactive ]]; then
-    if [[ -n "${WORKSPACE_ID:-}" ]]; then require WORKSPACE_ID; fi
-    prompt_default FABRIC_ADMIN_PRINCIPAL_TYPE 'User or Group'
     for name in RESOURCE_GROUP DEMO_RESOURCE_GROUP LOCATION WORKSPACE_NAME EVENTHOUSE_NAME; do
       prompt_default "$name"
     done
   fi
-  [[ "$FABRIC_ADMIN_PRINCIPAL_TYPE" == User || "$FABRIC_ADMIN_PRINCIPAL_TYPE" == Group ]] \
-    || fail "FABRIC_ADMIN_PRINCIPAL_TYPE must be User or Group."
-  [[ -z "${WORKSPACE_ID:-}" || "$WORKSPACE_ID" =~ $uuid_pattern ]] || fail "WORKSPACE_ID must be a UUID."
   [[ "${RESOURCE_GROUP,,}" != "${DEMO_RESOURCE_GROUP,,}" ]] || fail "Monitoring and demo resource groups must be different."
 fi
 export KUSTO_DATABASE="${KUSTO_DATABASE:-$EVENTHOUSE_NAME}"
 if [[ "$mode" == --interactive ]]; then
   prompt_default KUSTO_DATABASE
   choose_components
+fi
+if [[ "$ENABLE_APPS" == true && "$ENABLE_SRE_GRANTS" == true ]]; then
+  [[ "$KUSTO_DATABASE" =~ ^[A-Za-z0-9] && ${#KUSTO_DATABASE} -le 128 ]] \
+    || fail "KUSTO_DATABASE must start with a letter or digit and be at most 128 characters for the SRE ledger."
+elif [[ "$ENABLE_AKS" == true ]]; then
+  [[ "$KUSTO_DATABASE" =~ ^[A-Za-z0-9] && ${#KUSTO_DATABASE} -le 260 ]] \
+    || fail "KUSTO_DATABASE must start with a letter or digit and be at most 260 characters for AKS."
 fi
 if [[ "$ENABLE_APPS" == true ]]; then
   rayfin_cli='@microsoft/rayfin-cli@2.1.0'
@@ -465,16 +482,18 @@ print("Deployment Python:", sys.version.split()[0])' || fail "BLOCKED: Set PYTHO
   [[ "$dependencies_ok" == true ]] || fail "Dependency check failed. Resolve blockers before deploying. No cloud resources changed."
 }
 
-if [[ "$DEPLOY_GRAFANA" == true && "$mode" != --check-permissions ]]; then
-  require GRAFANA_ADMIN_PRINCIPAL_ID 'Grafana administrator object UUID'
-  if [[ "$mode" == --interactive ]]; then prompt_default GRAFANA_ADMIN_PRINCIPAL_TYPE 'User, Group or ServicePrincipal'; fi
+if [[ "$DEPLOY_GRAFANA" == true ]]; then
+  if [[ "$mode" != --check-permissions || -n "${GRAFANA_ADMIN_PRINCIPAL_ID:-}" ]]; then
+    require GRAFANA_ADMIN_PRINCIPAL_ID 'Grafana administrator object UUID'
+  fi
+  principal_type GRAFANA_ADMIN_PRINCIPAL_TYPE 'User, Group or ServicePrincipal'
 fi
 if [[ "$ENABLE_AKS" == true ]]; then
   if [[ "$PROVISION_AKS" == true ]]; then
-    if [[ "$mode" != --check-permissions ]]; then require AKS_ADMIN_PRINCIPAL_ID 'AKS administrator object UUID'; fi
-    if [[ "$mode" == --interactive ]]; then prompt_default AKS_ADMIN_PRINCIPAL_TYPE 'User, Group or ServicePrincipal'; fi
-    [[ -z "${AKS_ADMIN_PRINCIPAL_ID:-}" || "$AKS_ADMIN_PRINCIPAL_ID" =~ $uuid_pattern ]] \
-      || fail "AKS_ADMIN_PRINCIPAL_ID must be a UUID."
+    if [[ "$mode" != --check-permissions || -n "${AKS_ADMIN_PRINCIPAL_ID:-}" ]]; then
+      require AKS_ADMIN_PRINCIPAL_ID 'AKS administrator object UUID'
+    fi
+    principal_type AKS_ADMIN_PRINCIPAL_TYPE 'User, Group or ServicePrincipal'
   else
     require AKS_CLUSTER
     if [[ "$mode" != --check-permissions ]]; then
@@ -527,11 +546,8 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
   fi
 fi
 if [[ "$ENABLE_APPS" == true && "$mode" != --check-permissions ]]; then
-  if [[ "$mode" == --interactive ]]; then prompt_default ONCALL_PRINCIPAL_TYPE 'Group or User'; fi
-  [[ "$ONCALL_PRINCIPAL_TYPE" == Group || "$ONCALL_PRINCIPAL_TYPE" == User ]] \
-    || fail "ONCALL_PRINCIPAL_TYPE must be Group or User."
+  principal_type ONCALL_PRINCIPAL_TYPE 'Group or User'
   require ONCALL_PRINCIPAL_ID 'Entra security group or user object UUID for database read and OnCallRoster ingestion'
-  [[ "$ONCALL_PRINCIPAL_ID" =~ $uuid_pattern ]] || fail "ONCALL_PRINCIPAL_ID must be a UUID."
   [[ "$OUTPUT_DIR" == "$ROOT/output" ]] || fail "ENABLE_APPS requires the default OUTPUT_DIR (configure-mock-live.py reads output/fabric.local.json)."
 fi
 if [[ "$ENABLE_OPS_AGENT" == true && "$mode" == --interactive && -z "${OPS_AGENT_PROFILE:-}" ]]; then
@@ -540,7 +556,6 @@ if [[ "$ENABLE_OPS_AGENT" == true && "$mode" == --interactive && -z "${OPS_AGENT
 fi
 if [[ "$ENABLE_SRE_GRANTS" == true && "$mode" != --check-permissions ]]; then
   require SRE_LEDGER_CLIENT_ID 'Application (client) ID of the dedicated Entra ledger writer app'
-  [[ "$SRE_LEDGER_CLIENT_ID" =~ $uuid_pattern ]] || fail "SRE_LEDGER_CLIENT_ID must be a UUID."
   if [[ "$ENABLE_SRE_AGENT" == false ]]; then
     require SRE_AGENT_IDENTITY_CLIENT_ID 'Client ID of the existing SRE Agent managed identity'
   fi
@@ -683,10 +698,10 @@ if [[ "$DEPLOY_KEY_VAULT" == true ]]; then
   fi
 fi
 
-parameters=("location=$LOCATION" "deployFabricCapacity=false" "deployManagedGrafana=$DEPLOY_GRAFANA" \
-  "deployDemoJob=false" \
-  "grafanaAdminPrincipalId=${GRAFANA_ADMIN_PRINCIPAL_ID:-}" \
-  "grafanaAdminPrincipalType=$GRAFANA_ADMIN_PRINCIPAL_TYPE")
+parameters=("location=$LOCATION" "deployFabricCapacity=false" "deployManagedGrafana=$DEPLOY_GRAFANA" "deployDemoJob=false")
+if [[ "$DEPLOY_GRAFANA" == true ]]; then
+  parameters+=("grafanaAdminPrincipalId=$GRAFANA_ADMIN_PRINCIPAL_ID" "grafanaAdminPrincipalType=$GRAFANA_ADMIN_PRINCIPAL_TYPE")
+fi
 az deployment group create --name "$FOUNDATION_DEPLOYMENT" --resource-group "$RESOURCE_GROUP" \
   --template-file infra/main.bicep --parameters "${parameters[@]}" deployCollector=false --output none
 COLLECTOR_CLIENT_ID="$(output "$FOUNDATION_DEPLOYMENT" collectorIdentityClientId)"

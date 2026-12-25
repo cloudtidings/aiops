@@ -475,6 +475,12 @@ with the Eventhouse name. Setup uses `Observability` for both. Leave
 entered interactively. Only specify a different database name if you want to
 create or reuse a separate database.
 
+Setup accepts letters, digits, underscores, periods and hyphens in
+`EVENTHOUSE_NAME` and `KUSTO_DATABASE`. For AKS, the database name must start
+with a letter or digit and fit within 260 characters. When both `ENABLE_APPS`
+and `ENABLE_SRE_GRANTS` are enabled, the SRE ledger requires the same starting
+character and a maximum of 128 characters. The offline plan checks these limits.
+
 **Existing deployments:** check the Eventhouse and database in `--plan`
 before applying. To keep the existing target, set both variables to the
 original names. Changing the names can create a new Eventhouse; it does not

@@ -434,6 +434,29 @@ class SetupTests(unittest.TestCase):
         self.assertIn("ENABLE_AKS_CONTAINER_INSIGHTS=false", result.stdout)
         self.assertEqual(commands, [])
 
+    def test_invalid_eventhouse_targets_stop_before_tools_or_plan_output(self):
+        for mode, key, value in (("--plan", "EVENTHOUSE_NAME", "bad name"),
+                                 ("--check-permissions", "KUSTO_DATABASE", "db\nother"),
+                                 ("--apply", "KUSTO_DATABASE", "db;other")):
+            with self.subTest(mode=mode):
+                result, commands = self.run_setup(mode, **{key: value})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(key, result.stderr)
+                self.assertNotIn(value, result.stdout + result.stderr)
+                self.assertEqual(commands, [])
+
+    def test_plan_checks_database_limits_for_selected_consumers(self):
+        for limit, options in ((260, {"ENABLE_AKS": "true"}),
+                               (128, {"ENABLE_APPS": "true", "ENABLE_SRE_GRANTS": "true", "ENABLE_AKS": "true"})):
+            with self.subTest(limit=limit):
+                result, _ = self.run_setup("--plan", KUSTO_DATABASE="a" * limit, **options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for database in ("a" * (limit + 1), "_invalid"):
+                    result, commands = self.run_setup("--plan", KUSTO_DATABASE=database, **options)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("KUSTO_DATABASE", result.stderr)
+                    self.assertEqual(commands, [])
+
     def test_workspace_escape_sequences_never_reach_the_plan_or_deployment(self):
         arrows = "\x1b[C\x1b[D"
         for mode, name in (("--plan", arrows), ("--check-permissions", "   "), ("--apply", "Demo" + arrows)):
@@ -954,6 +977,22 @@ class SetupTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("AKS_CLUSTER", result.stderr)
         self.assertFalse(any(cmd[0] == "az" for cmd in commands))
+
+    def test_invalid_integration_ids_and_principal_types_stop_before_tool_calls(self):
+        catalog = dict(ENABLE_AZMON_CATALOG="true", LOG_ANALYTICS_RESOURCE_GROUP="logs",
+                       LOG_ANALYTICS_WORKSPACE="source", AZMON_CATALOG_NAME="mirror")
+        for key, settings in (
+            ("GRAFANA_ADMIN_PRINCIPAL_ID", dict(DEPLOY_GRAFANA="true")),
+            ("GRAFANA_ADMIN_PRINCIPAL_TYPE", dict(DEPLOY_GRAFANA="true", GRAFANA_ADMIN_PRINCIPAL_ID=CLIENT)),
+            ("AKS_ADMIN_PRINCIPAL_TYPE", dict(ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT)),
+            ("AZMON_CONNECTION_ID", dict(catalog, LOG_ANALYTICS_WORKSPACE_ID=CLIENT)),
+            ("LOG_ANALYTICS_WORKSPACE_ID", dict(catalog, AZMON_CONNECTION_ID=CLIENT)),
+        ):
+            with self.subTest(key=key):
+                result, commands = self.run_setup(**settings, **{key: "invalid"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(key, result.stderr)
+                self.assertEqual(commands, [])
 
     def test_app_grants_require_an_explicit_user_or_group_before_cloud_calls(self):
         for values in ({"ONCALL_ACCESS_CONFIRMED": "true"}, {"ONCALL_PRINCIPAL_ID": "bad-id"},
@@ -1673,7 +1712,7 @@ class SetupTests(unittest.TestCase):
             AZURE_DEPLOYMENT_APP_ID=CLIENT, FABRIC_SP_PROFILE="isolated-profile",
             AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="catalog",
             LOCATION="australiaeast", SRE_REVIEWED_SHA256=digest, SRE_APPROVED_REGION="australiaeast",
-            SRE_LEDGER_CLIENT_ID=CLIENT,
+            SRE_LEDGER_CLIENT_ID=LEDGER_APP,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         catalog = next(cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("create-azmon-mirrored-catalog.py"))
@@ -1688,6 +1727,9 @@ class SetupTests(unittest.TestCase):
         sre = [cmd for cmd in commands if len(cmd) > 1 and cmd[1].endswith("setup-sre-agent.py")]
         self.assertEqual([cmd[cmd.index("--stage") + 1] for cmd in sre],
                          ["kql", "grants", "data-agent", "ops-agent"])
+        grants = sre[1]
+        self.assertEqual(grants[grants.index("--ledger-client-id") + 1], LEDGER_APP)
+        self.assertEqual(grants[grants.index("--agent-identity-client-id") + 1], SRE_IDENTITY)
         job, = [i for i, cmd in enumerate(commands) if cmd[:5] == ["az", "containerapp", "job", "start", "--name"]]
         self.assertGreater(next(i for i, cmd in enumerate(commands) if "--setup-attempt" in cmd and "final" in cmd), job)
         for cmd in sre:
