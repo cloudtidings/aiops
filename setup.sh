@@ -546,6 +546,7 @@ if [[ "$ENABLE_SRE_GRANTS" == true && "$mode" != --check-permissions ]]; then
   fi
   for identity_setting in AZURE_DEPLOYMENT_APP_ID SRE_CALLER_CLIENT_ID SRE_AGENT_IDENTITY_CLIENT_ID; do
     identity_id="${!identity_setting:-}"
+    [[ -z "$identity_id" || "$identity_id" =~ $uuid_pattern ]] || fail "$identity_setting must be a UUID."
     [[ "${SRE_LEDGER_CLIENT_ID,,}" != "${identity_id,,}" ]] \
       || fail "SRE_LEDGER_CLIENT_ID must be a dedicated ledger app, not $identity_setting."
   done

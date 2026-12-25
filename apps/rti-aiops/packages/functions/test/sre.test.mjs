@@ -434,6 +434,12 @@ test('agent links require a complete listing, including continuation URI pages a
   const report = (await truncated.call(status)).status;
   assert.deepEqual([report.dataAgent.state, report.dataAgent.url], ['unavailable', null]);
   assert.equal(page, 10);
+
+  for (const value of [[{ type: 'DataAgent' }], [{ ...agent, workspaceId: GUIDS.opsAgent }]]) {
+    const invalid = setup({ handlers: { fabric: () => json({ value }) } });
+    const { dataAgent } = (await invalid.call(status)).status;
+    assert.deepEqual([dataAgent.state, dataAgent.url], ['unavailable', null]);
+  }
 });
 
 test('unexpected failures are sanitized', async () => {

@@ -1,7 +1,6 @@
-import { FABRIC, GUID, record } from './fabric.ts';
+import { FABRIC, GUID, MIRROR_SKILL, isFabricItem as isCatalog, record, type FabricItem } from './fabric.ts';
 
-export { FABRIC, GUID, record };
-export const MIRROR_SKILL = 'azmon-mirroredcatalogs-operations-cli';
+export { FABRIC, GUID, MIRROR_SKILL, isCatalog, record };
 
 const endpoints = {
   catalogs: '',
@@ -11,7 +10,7 @@ const endpoints = {
 } as const;
 
 export type MirrorAction = keyof typeof endpoints;
-export type Catalog = { id: string; displayName: string };
+export type Catalog = FabricItem;
 export type MirrorStatus = {
   status: 'Running' | 'Stopped' | 'Failed';
   lastSyncDateTime: string | null;
@@ -28,11 +27,6 @@ export type MirrorResult =
 
 export function isMirrorAction(value: unknown): value is MirrorAction {
   return typeof value === 'string' && Object.hasOwn(endpoints, value);
-}
-
-export function isCatalog(row: unknown): row is Catalog {
-  return record(row) && typeof row.id === 'string' && GUID.test(row.id)
-    && typeof row.displayName === 'string' && row.displayName.length > 0;
 }
 
 function timestamp(value: unknown) {

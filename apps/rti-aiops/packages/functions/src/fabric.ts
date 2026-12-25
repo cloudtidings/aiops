@@ -1,8 +1,16 @@
 export const FABRIC = 'https://api.fabric.microsoft.com';
 export const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const MIRROR_SKILL = 'azmon-mirroredcatalogs-operations-cli';
+
+export type FabricItem = { id: string; displayName: string };
 
 export function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function isFabricItem(row: unknown): row is FabricItem {
+  return record(row) && typeof row.id === 'string' && GUID.test(row.id)
+    && typeof row.displayName === 'string' && row.displayName.trim().length > 0;
 }
 
 export class FabricListError extends Error {}

@@ -604,7 +604,18 @@ class KqlAndGrantTests(unittest.TestCase):
                         '--ledger-client-id', writer, '--agent-identity-client-id', writer.upper())
         with self.assertRaisesRegex(s.Error, 'ledger.*identity'):
             s.grant_commands(args)
-        self.assertTrue(all(c.startswith('.drop') for c in s.grant_commands(args, drop=True)))
+        rollback = s.grant_commands(args, drop=True)
+        self.assertTrue(all(c.startswith('.drop') for c in rollback))
+        self.assertEqual(sum(' viewers ' in command for command in rollback), 1)
+
+    def test_manual_grants_reject_known_caller_and_deployment_ids(self):
+        writer = str(uuid.uuid4())
+        args = args_for('--stage', 'grants', '--apply', '--tenant-id', str(uuid.uuid4()),
+                        '--ledger-client-id', writer, '--agent-identity-client-id', str(uuid.uuid4()))
+        for setting in ('AZURE_DEPLOYMENT_APP_ID', 'SRE_CALLER_CLIENT_ID'):
+            with self.subTest(setting=setting), patch.dict(os.environ, {setting: writer.upper()}), \
+                    self.assertRaisesRegex(s.Error, 'ledger writer'):
+                s.grant_commands(args)
 
     def test_rollback_drops_grants_keeps_the_ledger_and_only_deletes_managed_agents(self):
         ids = [str(uuid.uuid4()) for _ in range(3)]

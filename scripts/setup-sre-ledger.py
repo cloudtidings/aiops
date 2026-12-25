@@ -117,10 +117,12 @@ def eventhouse_settings(workspace_id):
 
 
 def seed(workspace_id, client_id, item_name=DEFAULT_ITEM, *, with_eventhouse=False):
+    if client_id.lower() in (required_env("AZURE_DEPLOYMENT_APP_ID").lower(),
+                             os.environ.get("SRE_CALLER_CLIENT_ID", "").lower(),
+                             os.environ.get("SRE_AGENT_IDENTITY_CLIENT_ID", "").lower()):
+        raise Error("Use a dedicated ledger registration, not the deployment app, trigger caller or SRE Agent identity.")
     account()
     tenant_id = os.environ["AZURE_TENANT_ID"].lower()
-    if client_id in (os.environ["AZURE_DEPLOYMENT_APP_ID"].lower(), os.environ.get("SRE_CALLER_CLIENT_ID", "").lower()):
-        raise Error("Use a dedicated ledger registration, not the deployment or trigger caller app.")
     settings = {"SRE_TENANT_ID": tenant_id, "SRE_LEDGER_CLIENT_ID": client_id}
     if with_eventhouse:
         settings.update(eventhouse_settings(workspace_id))

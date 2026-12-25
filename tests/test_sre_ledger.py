@@ -120,6 +120,13 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(self.writes, [("SRE_LEDGER_CLIENT_ID", CLIENT.encode())])
         self.assertEqual(self.requests, [])
 
+    def test_agent_identity_cannot_be_seeded_as_the_ledger_writer(self):
+        with patch.dict(self.eventhouse, {"SRE_AGENT_IDENTITY_CLIENT_ID": CLIENT}), \
+                self.assertRaisesRegex(azure.Error, "dedicated ledger"):
+            self.run_seed(with_eventhouse=True)
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.requests, [])
+
     def test_installer_fills_only_missing_eventhouse_settings_without_rotating_or_attesting(self):
         self.names = {"SRE_TENANT_ID", "SRE_LEDGER_CLIENT_ID", "SRE_LEDGER_CLIENT_SECRET"}
         self.run_seed(with_eventhouse=True)

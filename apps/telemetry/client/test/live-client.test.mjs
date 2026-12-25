@@ -20,7 +20,7 @@ test('combined sources require explicit opt-in on the actual live client target'
 test('only HTTPS Fabric cluster origins can receive tokens', () => {
   assert.deepEqual(validateTarget(`${target.uri}/`, ' demo '), target);
   for (const uri of ['http://x.kusto.fabric.microsoft.com', 'https://evil.example', `${target.uri}?x=1`, `${target.uri}#x`, `${target.uri}/path`,
-    'https://u:p@x.kusto.fabric.microsoft.com', 'https://ingest-example.z1.kusto.fabric.microsoft.com']) {
+    'https://u:p@x.kusto.fabric.microsoft.com', 'https://ingest-example.z1.kusto.fabric.microsoft.com', `${target.uri}/other/..`]) {
     assert.throws(() => validateTarget(uri, 'demo'));
   }
   assert.equal(telemetryTransport({ PROD: true }, true), 'browser');

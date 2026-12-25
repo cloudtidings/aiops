@@ -7,12 +7,10 @@ export interface LiveConfig {
 export const KUSTO_SCOPE = 'https://kusto.kusto.windows.net/user_impersonation';
 
 export function validateKustoUri(uri: string): string {
-  const url = new URL(uri);
-  if (url.protocol !== 'https:' || !/^(?!ingest-)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.kusto\.fabric\.microsoft\.com$/i.test(url.hostname)
-    || url.username || url.password || url.search || url.hash || url.port || !/^\/?$/.test(url.pathname)) {
+  if (!/^https:\/\/(?!ingest-)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.kusto\.fabric\.microsoft\.com(?::443)?\/?$/i.test(uri)) {
     throw new Error('Expected an HTTPS Fabric Eventhouse query URI, not an ingestion URI or a path.');
   }
-  return url.origin;
+  return new URL(uri).origin;
 }
 
 export function validateTarget(uri: string, database: string): LiveConfig['target'] {

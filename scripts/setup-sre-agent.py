@@ -413,15 +413,18 @@ def grant_commands(args, drop=False):
     tenant = guid(args.tenant_id or '', 'tenant id') if (args.tenant_id or args.apply) else '<TENANT_ID>'
     writer = guid(args.ledger_client_id or '', 'ledger client id') if (args.ledger_client_id or args.apply) else '<LEDGER_CLIENT_ID>'
     reader = guid(args.agent_identity_client_id or '', 'agent identity client id') if (args.agent_identity_client_id or args.apply) else '<AGENT_IDENTITY_CLIENT_ID>'
-    if not drop and writer == reader:
-        raise Error('The ledger writer must be separate from the read-only SRE Agent identity.')
+    if not drop and writer in (reader, os.environ.get('AZURE_DEPLOYMENT_APP_ID', '').lower(),
+                               os.environ.get('SRE_CALLER_CLIENT_ID', '').lower()):
+        raise Error('The ledger writer must be separate from the read-only SRE Agent identity, deployment app and trigger caller.')
     verb = '.drop' if drop else '.add'
     database = kql_name(args.database)
     principal = lambda client: f"('aadapp={client};{tenant}')"
     note = lambda text: '' if drop else f" '{text}'"
-    return [f'{verb} table {LEDGER} ingestors {principal(writer)}{note("RTI AIOps ledger writer")}',
-            f'{verb} database {database} viewers {principal(writer)}{note("RTI AIOps ledger reader")}',
-            f'{verb} database {database} viewers {principal(reader)}{note("Azure SRE Agent (read-only)")}']
+    commands = [f'{verb} table {LEDGER} ingestors {principal(writer)}{note("RTI AIOps ledger writer")}',
+                f'{verb} database {database} viewers {principal(writer)}{note("RTI AIOps ledger reader")}']
+    if reader != writer:
+        commands.append(f'{verb} database {database} viewers {principal(reader)}{note("Azure SRE Agent (read-only)")}')
+    return commands
 
 
 # ---------------------------------------------------------------- items

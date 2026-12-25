@@ -1,6 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { FABRIC, GUID, listFabric } from './fabric.js';
-import { MIRROR_SKILL } from './mirror-contract.js';
+import { FABRIC, GUID, MIRROR_SKILL, isFabricItem, listFabric } from './fabric.js';
 import {
   SRE_CONTRACT_VERSION, THREAD_STATUSES,
   type AgentLink, type InvestigateOutcome, type InvestigationContext, type InvestigationRecord, type LedgerState,
@@ -145,20 +144,25 @@ export class SreAgentService {
   /** Native Fabric links come only from an item lookup in this app's own workspace. */
   private async links(config: SreConfig): Promise<{ dataAgent: AgentLink; operationsAgent: AgentLink }> {
     const lookup = async (name: string, type: 'DataAgent' | 'OperationsAgent', segment: string): Promise<AgentLink> => {
+      const unavailable: AgentLink = { name, state: 'unavailable', url: null };
+      const { workspaceId } = this.env;
       try {
-        if (!GUID.test(this.env.workspaceId)) return { name, state: 'unavailable', url: null };
+        if (!GUID.test(workspaceId)) return unavailable;
         const token = this.env.fabricToken();
+        if (!token) return unavailable;
         const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json', 'x-ms-fabric-skill': MIRROR_SKILL };
         const signal = AbortSignal.timeout(10_000);
-        const url = `${FABRIC}/v1/workspaces/${this.env.workspaceId}/items?type=${type}`;
+        const url = `${FABRIC}/v1/workspaces/${workspaceId}/items?type=${type}`;
         const items = await listFabric(url, (page) => this.fetcher(page, { redirect: 'error', headers, signal }), 10);
-        const matches = items.filter((item) => item.type === type && item.displayName === name);
+        if (items.some((item) => item.type !== type || (item.workspaceId !== undefined
+          && (typeof item.workspaceId !== 'string' || item.workspaceId.toLowerCase() !== workspaceId.toLowerCase())))
+          || !items.every(isFabricItem)) return unavailable;
+        const matches = items.filter((item) => item.displayName === name);
         if (matches.length === 0) return { name, state: 'missing', url: null };
-        const id = matches[0].id;
-        if (matches.length > 1 || typeof id !== 'string' || !GUID.test(id)) return { name, state: 'unavailable', url: null };
-        return { name, state: 'found', url: `https://app.fabric.microsoft.com/groups/${this.env.workspaceId}/${segment}/${id}` };
+        if (matches.length > 1) return unavailable;
+        return { name, state: 'found', url: `https://app.fabric.microsoft.com/groups/${workspaceId}/${segment}/${matches[0].id}` };
       } catch {
-        return { name, state: 'unavailable', url: null };
+        return unavailable;
       }
     };
     const [dataAgent, operationsAgent] = await Promise.all([

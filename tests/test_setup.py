@@ -583,6 +583,13 @@ class SetupTests(unittest.TestCase):
                 self.assertFalse(any(cmd[0] in ("az", "npx") or "scripts/check-deployment-permissions.py" in cmd
                                      for cmd in commands))
 
+    def test_invalid_existing_sre_identity_stops_before_deployment(self):
+        result, commands = self.run_setup(ENABLE_SRE_GRANTS="true", SRE_LEDGER_CLIENT_ID=LEDGER_APP,
+                                          SRE_AGENT_IDENTITY_CLIENT_ID="not-an-application-id")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SRE_AGENT_IDENTITY_CLIENT_ID must be a UUID", result.stderr)
+        self.assertFalse(any(cmd[0] == "az" or "scripts/check-deployment-permissions.py" in cmd for cmd in commands))
+
     def test_declining_sre_review_or_final_confirmation_only_runs_the_offline_plan(self):
         for choices in (("",), ("yes", "no")):
             with self.subTest(choices=choices):
