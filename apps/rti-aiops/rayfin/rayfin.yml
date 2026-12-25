@@ -13,6 +13,7 @@ services:
       - http://localhost:5184
       - http://localhost:5173
       - http://127.0.0.1:5173
+      - https://clean-inlet-0335215378-australiaeast.webapp.fabricapps.net
   data:
     enabled: false
   staticHosting:
