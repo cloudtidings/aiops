@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed missing ledger and optional Eventhouse settings on the deployed RTI AIOps Rayfin item."""
+"""Seed missing ledger, Eventhouse and mirror access settings on the deployed RTI AIOps Rayfin item."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -21,6 +21,8 @@ APP = Path(__file__).resolve().parents[1] / "apps" / "rti-aiops"
 DEFAULT_ITEM = "rti-aiops-app"
 SECRET = "SRE_LEDGER_CLIENT_SECRET"
 GRAPH = "https://graph.microsoft.com"
+MIRROR_LISTS = ("AIOPS_MIRROR_REFRESH_OPERATORS", "AIOPS_MIRROR_SHORTCUT_OPERATORS")
+EMAIL = re.compile(r"[A-Za-z0-9._%+'#-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\.[A-Za-z]{2,}")
 
 
 def active_item(workspace_id, tenant_id, item_name):
@@ -116,28 +118,49 @@ def eventhouse_settings(workspace_id):
     return {"AIOPS_KQL_QUERY_URI": uri.rstrip("/"), "AIOPS_KQL_DATABASE": database}
 
 
-def seed(workspace_id, client_id, item_name=DEFAULT_ITEM, *, with_eventhouse=False):
-    if client_id.lower() in (required_env("AZURE_DEPLOYMENT_APP_ID").lower(),
-                             os.environ.get("SRE_CALLER_CLIENT_ID", "").lower(),
-                             os.environ.get("SRE_AGENT_IDENTITY_CLIENT_ID", "").lower()):
+def mirror_settings():
+    settings = {}
+    for key in MIRROR_LISTS:
+        raw = os.environ.pop(key, "")
+        if not raw:
+            continue
+        emails = [entry.strip().lower() for entry in raw.split(",")]
+        if (len(emails) > 200 or "\r" in raw or "\n" in raw
+                or not all(len(email) <= 320 and EMAIL.fullmatch(email) for email in emails)):
+            raise Error(f"{key} requires 1 to 200 comma-separated Fabric sign-in emails, not domains or wildcards.")
+        settings[key] = ",".join(dict.fromkeys(emails))
+    if not settings:
+        raise Error("Provide at least one nonempty mirror operator list or omit --mirror-operators.")
+    return settings
+
+
+def seed(workspace_id, client_id, item_name=DEFAULT_ITEM, *, with_eventhouse=False, with_mirror_operators=False):
+    operators = mirror_settings() if with_mirror_operators else {}
+    if not client_id and not operators:
+        raise Error("Select a ledger registration or supply mirror operators.")
+    if client_id and client_id.lower() in (required_env("AZURE_DEPLOYMENT_APP_ID").lower(),
+                                           os.environ.get("SRE_CALLER_CLIENT_ID", "").lower(),
+                                           os.environ.get("SRE_AGENT_IDENTITY_CLIENT_ID", "").lower()):
         raise Error("Use a dedicated ledger registration, not the deployment app, trigger caller or SRE Agent identity.")
     account()
     tenant_id = os.environ["AZURE_TENANT_ID"].lower()
-    settings = {"SRE_TENANT_ID": tenant_id, "SRE_LEDGER_CLIENT_ID": client_id}
+    settings = {"SRE_TENANT_ID": tenant_id, "SRE_LEDGER_CLIENT_ID": client_id} if client_id else {}
     if with_eventhouse:
         settings.update(eventhouse_settings(workspace_id))
+    settings.update(operators)
+    requested = settings.keys() | ({SECRET} if client_id else set())
     item_id = active_item(workspace_id, tenant_id, item_name)
     names = secret_names()
-    if SECRET in names and settings.keys() <= names:
+    if requested <= names:
         print(f"All requested Rayfin settings already present on {item_name}. No values read or credentials rotated.")
         return
 
     def store(name, value):
         if active_item(workspace_id, tenant_id, item_name) != item_id:
-            raise Error("The active Rayfin item changed during ledger setup.")
+            raise Error("The active Rayfin item changed during RTI AIOps setup.")
         set_secret(name, value)
 
-    object_id = ledger_object_id(client_id) if SECRET not in names else None
+    object_id = ledger_object_id(client_id) if client_id and SECRET not in names else None
     for name, value in settings.items():
         if name not in names:
             store(name, value)
@@ -171,26 +194,37 @@ def seed(workspace_id, client_id, item_name=DEFAULT_ITEM, *, with_eventhouse=Fal
     else:
         confirmed = secret_names()
 
-    if not (settings.keys() | {SECRET}) <= confirmed:
+    if not requested <= confirmed:
         raise Error("Rayfin did not confirm all requested settings. Check the item and Entra before retrying.")
     print(f"Verified the requested Rayfin setting names on {item_name}. Existing values were retained.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", action="store_true", required=True)
-    parser.add_argument("--workspace-id", type=bootstrap.uuid_argument, required=True)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--workspace-id", type=bootstrap.uuid_argument)
     parser.add_argument("--item-name", default=DEFAULT_ITEM, help="Expected RTI AIOps item selected by setup.")
-    parser.add_argument("--ledger-client-id", type=bootstrap.uuid_argument, required=True)
+    parser.add_argument("--ledger-client-id", type=bootstrap.uuid_argument)
+    parser.add_argument("--mirror-operators", action="store_true",
+                        help="Use the separate mirror operator lists from the environment. Without --apply, validate only.")
     parser.add_argument("--with-eventhouse", action="store_true",
                         help="Fill missing KQL settings from the workspace and Eventhouse exported by setup.sh.")
     args = parser.parse_args()
     try:
-        seed(args.workspace_id, args.ledger_client_id, args.item_name, with_eventhouse=args.with_eventhouse)
+        if not args.apply:
+            if not args.mirror_operators or args.ledger_client_id or args.with_eventhouse:
+                parser.error("Use --apply for deployment or --mirror-operators alone to validate operator lists.")
+            mirror_settings()
+            print("Validated RTI AIOps mirror operator input. No changes made.")
+            return
+        if not args.workspace_id:
+            parser.error("--apply requires --workspace-id.")
+        seed(args.workspace_id, args.ledger_client_id, args.item_name, with_eventhouse=args.with_eventhouse,
+             with_mirror_operators=args.mirror_operators)
     except Error as exc:
-        parser.exit(1, f"SRE ledger setup stopped: {exc}\n")
+        parser.exit(1, f"RTI AIOps settings stopped: {exc}\n")
     except (KeyError, ValueError, TypeError) as exc:
-        parser.exit(1, f"Invalid ledger deployment settings or app metadata ({type(exc).__name__}).\n")
+        parser.exit(1, f"Invalid RTI AIOps deployment settings or app metadata ({type(exc).__name__}).\n")
 
 
 if __name__ == "__main__":

@@ -501,13 +501,6 @@
   outline: none;
 }
 
-.app__foot {
-  max-width: 1520px;
-  padding: 0 24px 24px;
-  font-size: 12px;
-  color: var(--text-3);
-}
-
 .drawer {
   position: fixed;
   inset: var(--topbar-h) 0 0 0;

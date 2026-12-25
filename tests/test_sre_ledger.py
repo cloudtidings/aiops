@@ -40,20 +40,23 @@ class LedgerTests(unittest.TestCase):
         self.fail_on = None
         self.output = io.StringIO()
 
-    def run_seed(self, item_name="rti-aiops-app", *, with_eventhouse=False):
+    def run_seed(self, item_name="rti-aiops-app", *, with_eventhouse=False, client_id=CLIENT, operators=None):
         (self.app / "rayfin/.deployments.json").write_text(json.dumps({
             "active": "demo", "deployments": {"demo": self.target},
         }))
         env = dict(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=SUB, AZURE_DEPLOYMENT_APP_ID=DEPLOYER)
         if with_eventhouse:
             env.update(self.eventhouse)
+        if operators:
+            env.update(operators)
         with patch.dict(os.environ, env, clear=True), patch.object(ledger, "APP", self.app), \
                 patch.object(ledger, "account"), patch.object(azure.bootstrap, "azure_json", self.azure_cli), \
                 patch.object(azure.bootstrap, "azure_cli_token", return_value="fake-token"), \
                 patch("urllib.request.build_opener") as opener, patch("shutil.which", return_value="npx"), \
                 patch("subprocess.run", self.rayfin), redirect_stdout(self.output), redirect_stderr(self.output):
             opener.return_value.open.side_effect = self.graph
-            ledger.seed(WORKSPACE, CLIENT, item_name, with_eventhouse=with_eventhouse)
+            ledger.seed(WORKSPACE, client_id, item_name, with_eventhouse=with_eventhouse,
+                        with_mirror_operators=operators is not None)
 
     def azure_cli(self, *args):
         self.assertEqual(args[:5], ("ad", "app", "show", "--id", CLIENT))
@@ -79,6 +82,8 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(options["cwd"], self.app)
         self.assertTrue(options["capture_output"])
         self.assertNotIn(VALUE.decode(), repr((command, options["env"])))
+        self.assertNotIn("AIOPS_MIRROR_REFRESH_OPERATORS", options["env"])
+        self.assertNotIn("AIOPS_MIRROR_SHORTCUT_OPERATORS", options["env"])
         self.assertIn("@microsoft/rayfin-cli@2.1.0", command)
         self.assertIn("--json", command)
         args = command[command.index("secret") + 1:]
@@ -118,6 +123,31 @@ class LedgerTests(unittest.TestCase):
         self.names.update(("SRE_LEDGER_CLIENT_SECRET", "SRE_TENANT_ID"))
         self.run_seed()
         self.assertEqual(self.writes, [("SRE_LEDGER_CLIENT_ID", CLIENT.encode())])
+        self.assertEqual(self.requests, [])
+
+    def test_mirror_lists_are_independent_create_only_and_do_not_require_a_ledger(self):
+        refresh = "AIOPS_MIRROR_REFRESH_OPERATORS"
+        shortcuts = "AIOPS_MIRROR_SHORTCUT_OPERATORS"
+        self.run_seed(client_id=None, operators={refresh: "One@fixture.test, one@fixture.test, two@fixture.test"})
+        self.assertEqual(self.writes, [(refresh, b"one@fixture.test,two@fixture.test")])
+        self.writes.clear()
+        operators = {refresh: "replacement@fixture.test", shortcuts: "writer@fixture.test"}
+        self.run_seed(client_id=None, operators=operators, with_eventhouse=True)
+        self.run_seed(client_id=None, operators=operators, with_eventhouse=True)
+        self.assertCountEqual(self.writes, [
+            (shortcuts, b"writer@fixture.test"), ("AIOPS_KQL_QUERY_URI", b"https://test.kusto.fabric.microsoft.com"),
+            ("AIOPS_KQL_DATABASE", b"Deployed-Observability"),
+        ])
+        self.assertNotIn("@fixture.test", self.output.getvalue())
+        self.assertEqual(self.requests, [])
+
+    def test_invalid_or_empty_operator_input_cannot_create_credentials_or_grant_domain_access(self):
+        for value in ("", "*", "@fixture.test", "one @fixture.test", "one@fixture.test,,two@fixture.test",
+                      "one@fixture.test\n@fixture.test", ",".join(f"{i}@fixture.test" for i in range(201))):
+            with self.subTest(value=value), self.assertRaises(azure.Error) as failure:
+                self.run_seed(operators={"AIOPS_MIRROR_REFRESH_OPERATORS": value})
+            self.assertNotIn("@fixture.test", str(failure.exception))
+        self.assertEqual(self.writes, [])
         self.assertEqual(self.requests, [])
 
     def test_agent_identity_cannot_be_seeded_as_the_ledger_writer(self):

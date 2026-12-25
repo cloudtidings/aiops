@@ -68,3 +68,5 @@ secrets:
     description: Optional Fabric Operations Agent name used for the link. Defaults to aiops-opsagent.
   - name: AIOPS_MIRROR_REFRESH_OPERATORS
     description: Optional comma-separated operator emails or @domain suffixes allowed to refresh Azure Monitor catalog metadata. Unset disables in-app refresh.
+  - name: AIOPS_MIRROR_SHORTCUT_OPERATORS
+    description: Optional individual Fabric sign-in emails allowed to check and create accelerated KQL shortcuts, one confirmed table at a time. Unset disables this action.

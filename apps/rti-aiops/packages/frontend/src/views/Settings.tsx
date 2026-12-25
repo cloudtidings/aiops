@@ -1,7 +1,7 @@
-import { AlarmClock, Bell, Contact, Mail, MessageSquare, Phone, Smartphone, UserCog } from 'lucide-react';
+import { AlarmClock, Bell, Contact, Mail, MessageSquare, Phone, Smartphone, Sparkles, UserCog } from 'lucide-react';
 import { DAY, dateTime, duration, shiftsFor, type Channel, type NotificationRule, type Urgency } from '@oncall';
 import { MirrorTroubleshooting } from '../components/MirrorTroubleshooting';
-import { Card, CapabilityList, CodeBlock, Disclosure, Person, SupportBadge, ViewHeader } from '../components/ui';
+import { Card, CapabilityList, CodeBlock, Disclosure, LinkButton, Person, SupportBadge, ViewHeader } from '../components/ui';
 import { capability, CHANNEL_FABRIC, CHANNEL_ROUTE } from '../lib/fabric';
 import { useData, useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
@@ -45,8 +45,13 @@ export function Settings() {
 
   return (
     <>
-      <ViewHeader eyebrow="Azure Monitor mirror · your profile" title="Settings">
-        Troubleshoot mirroring and review how the paging flow reaches {me.name}. The flow reads OnCallRoster.Preferences at every step.
+      <ViewHeader eyebrow="Alerts · Azure Monitor mirror · your profile" title="Settings" actions={(
+        <LinkButton variant="primary" icon={<Sparkles size={16} aria-hidden />} href={href(paths.ruleRecommendations())}>
+          Create Activator alert with AI
+        </LinkButton>
+      )}>
+        Find unusual errors, latency and traffic in OTELTraces. Review the suggested rule and native Teams and email actions before saving.
+        {' '}<a href={href(paths.ruleNew())}>Create manually</a>
       </ViewHeader>
 
       <MirrorTroubleshooting key={liveAlerts.connected ? liveAlerts.email : 'signed-out'} session={liveAlerts} inventory={bundle?.mirrorInventory} />

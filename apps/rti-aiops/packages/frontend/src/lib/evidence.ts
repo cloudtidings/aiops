@@ -2,7 +2,7 @@ import type { Page } from '@oncall';
 import type { LogEntry, MirrorSample, RequestInput, RequestSource, TelemetryBundle } from '@telemetry';
 
 type LogSource = NonNullable<LogEntry['source']>;
-type SourceLog = Pick<LogEntry, 'service' | 'severity' | 'body' | 'traceId'> & { t: string; source: LogSource };
+export type SourceLog = Pick<LogEntry, 'service' | 'severity' | 'body' | 'traceId'> & { t: string; source: LogSource };
 type SourceMetric = { t: string; service: string; source: 'OTELMetrics'; name: string; value: number; unit: string };
 export type SourceRow = (RequestInput & { source: RequestSource }) | SourceLog | SourceMetric | MirrorSample;
 

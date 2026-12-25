@@ -13,6 +13,21 @@ test('removed comparison and assistant routes are not available', () => {
 test('on-call pages and rule editing remain available', () => {
   assert.deepEqual(parseHash('#/pages/123').route, { name: 'page', id: 123 });
   assert.deepEqual(parseHash('#/rules/456/edit').route, { name: 'ruleEdit', id: 456 });
+  const { route } = parseHash(`#${paths.ruleRecommendations()}`);
+  assert.deepEqual(route, { name: 'ruleRecommendations' });
+  assert.equal(sectionOf(route), 'rules');
+  assert.equal(parseHash('#/rules/recommend/edit').route.name, 'notFound');
+  assert.deepEqual(parseHash(`#${paths.ruleNew(123)}`).route, { name: 'ruleNew', from: 123 });
+});
+
+test('live telemetry and log search have distinct tabs without changing the on-call landing page', () => {
+  assert.deepEqual(parseHash('').route, { name: 'overview' });
+  for (const [name, path] of [['telemetry', paths.telemetry()], ['dataAgent', paths.dataAgent()]]) {
+    const { route } = parseHash(`#${path}`);
+    assert.deepEqual(route, { name });
+    assert.equal(sectionOf(route), name);
+    assert.equal(parseHash(`#${path}/extra`).route.name, 'notFound');
+  }
 });
 
 test('SRE Agent has its own navigation route and deep links to one investigation', () => {

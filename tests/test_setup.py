@@ -111,6 +111,8 @@ FAKE_RUNNER = r'''
 import json, os, subprocess, sys
 from pathlib import Path
 kind, *args = sys.argv[1:]
+if "--mirror-operators" not in args:
+    assert not any(name.startswith("AIOPS_MIRROR_") for name in os.environ)
 with open(os.environ["COMMAND_LOG"], "a") as stream:
     stream.write(json.dumps([kind, *args]) + "\n")
 if os.environ.get("EXPECT_OPS_PROFILE"):
@@ -291,6 +293,10 @@ elif kind in ("python", "python3.15", "python3"):
             assert "--live" in args
             print("SRE_AGENT_IDENTITY_CLIENT_ID=" + os.environ["FAKE_SRE_CLIENT_ID"])
     elif args and args[0].endswith("setup-sre-ledger.py"):
+        if "--mirror-operators" in args:
+            assert os.environ.get("AIOPS_MIRROR_REFRESH_OPERATORS") or os.environ.get("AIOPS_MIRROR_SHORTCUT_OPERATORS")
+            if "--apply" not in args:
+                sys.exit(0)
         target = json.loads(Path("output/fabric.local.json").read_text())
         assert os.environ["FABRIC_WORKSPACE_ID"].lower() == target["workspaceId"].lower()
         assert os.environ["KUSTO_CLUSTER_URI"] == target["queryServiceUri"]
@@ -399,7 +405,7 @@ class SetupTests(unittest.TestCase):
                    if not key.startswith(("ENABLE_", "DEPLOY_", "PROVISION_AKS", "START_AKS_IF_STOPPED", "AZURE_", "FABRIC_",
                                           "RUN_DEMO", "UPDATE_SCHEMA",
                                           "AZMON_", "KEY_VAULT_", "LOG_ANALYTICS_", "WORKSPACE_", "EVENTHOUSE_", "KUSTO_", "ONCALL_",
-                                          "OPS_AGENT_", "SRE_", "PLATFORM_DCR_", "RAYFIN_"))}
+                                          "OPS_AGENT_", "SRE_", "PLATFORM_DCR_", "RAYFIN_", "AIOPS_MIRROR_"))}
             env.update(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=CLIENT,
                        AZURE_DEPLOYMENT_APP_ID=DEPLOYMENT_APP, FABRIC_ADMIN_PRINCIPAL_ID=FABRIC_ADMIN,
                        FABRIC_CAPACITY_ID=CLIENT, RESOURCE_GROUP="monitoring",
@@ -588,7 +594,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(commands, [])
 
         result, commands = self.run_setup(
-            "--interactive", answers=DEFAULT_CHOICES + ("", "", LEDGER_APP, "yes"), **options)
+            "--interactive", answers=DEFAULT_CHOICES + ("", "", "", "", LEDGER_APP, "yes"), **options)
         self.assertEqual(result.returncode, 0, result.stderr)
         grants = next(i for i, cmd in enumerate(commands) if "grants" in cmd)
         publish = max(i for i, cmd in enumerate(commands) if cmd[0] == "npx" and "rti-aiops-app" in cmd)
@@ -597,6 +603,7 @@ class SetupTests(unittest.TestCase):
         self.assertLess(max(publish, grants), commands.index(seed))
         self.assertIn("--apply", seed)
         self.assertIn("--with-eventhouse", seed)
+        self.assertNotIn("--mirror-operators", seed)
         self.assertNotIn("https://example.kusto.fabric.microsoft.com", seed)
         self.assertIn("setup-sre-agent.py --stage tools --sre-agent sre-aiops --database Observability", result.stdout)
         self.assertIn("setup-sre-agent.py --stage trigger-prompt", result.stdout)
@@ -605,6 +612,28 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(seed[seed.index("--item-name") + 1], "rti-aiops-app")
         self.assertEqual(seed[seed.index("--ledger-client-id") + 1], LEDGER_APP)
         self.assertEqual(seed[seed.index("--workspace-id") + 1], "00000000-0000-0000-0000-000000000005")
+
+    def test_mirror_operators_are_masked_and_seeded_only_after_app_publication_without_sre(self):
+        settings = dict(ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT)
+        operators = dict(AIOPS_MIRROR_REFRESH_OPERATORS="refresh@fixture.test",
+                         AIOPS_MIRROR_SHORTCUT_OPERATORS="writer@fixture.test")
+        plan, commands = self.run_setup("--plan", **settings, **operators)
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertEqual(commands, [])
+        result, commands = self.run_setup("--interactive", **settings,
+                                          answers=DEFAULT_CHOICES + (*operators.values(), "", "", "yes"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for key, value in operators.items():
+            self.assertIn(key, plan.stdout)
+            self.assertIn(key, result.stderr)
+            self.assertNotIn(value, plan.stdout + plan.stderr + result.stdout + result.stderr + repr(commands))
+        check, seed = [cmd for cmd in commands if "--mirror-operators" in cmd]
+        self.assertNotIn("--apply", check)
+        self.assertIn("--apply", seed)
+        self.assertIn("--with-eventhouse", seed)
+        self.assertNotIn("--ledger-client-id", seed)
+        self.assertEqual(seed[seed.index("--item-name") + 1], "rti-aiops-app")
+        self.assertLess(max(i for i, cmd in enumerate(commands) if "up" in cmd), commands.index(seed))
 
     def test_ledger_grants_reject_shared_identities_before_cloud_calls(self):
         for shared in (DEPLOYMENT_APP, SRE_IDENTITY, LEDGER_APP):
@@ -1025,7 +1054,7 @@ class SetupTests(unittest.TestCase):
 
         result, commands = self.run_setup(
             "--interactive", ENABLE_APPS="true",
-            answers=DEFAULT_CHOICES + ("", "User", "bad-id", CLIENT, "no"),
+            answers=DEFAULT_CHOICES + ("", "", "", "User", "bad-id", CLIENT, "no"),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ONCALL_PRINCIPAL_ID must be a UUID", result.stderr)

@@ -9,6 +9,7 @@ export function useLiveAlerts() {
   const [rules, setRules] = useState<Monitor[]>([]);
   const [email, setEmail] = useState('');
   const [connected, setConnected] = useState(false);
+  const [listed, setListed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const generation = useRef(0);
@@ -27,7 +28,11 @@ export function useLiveAlerts() {
     setError(null);
     try {
       const result = await invoke({ operation: 'list' });
-      if (current === generation.current) setRules(result.rules ?? []);
+      if (!Array.isArray(result.rules)) throw new Error('Fabric did not return the rule list. Refresh before creating an alert.');
+      if (current === generation.current) {
+        setRules(result.rules);
+        setListed(true);
+      }
     } catch (error) {
       if (current === generation.current) setError(alertError(error));
     } finally {
@@ -61,6 +66,7 @@ export function useLiveAlerts() {
       if (!session?.isAuthenticated) {
         generation.current++;
         setRules([]);
+        setListed(false);
         setLoading(false);
       }
     });
@@ -95,5 +101,5 @@ export function useLiveAlerts() {
     setRules((rules) => rules.filter((rule) => rule.id !== monitor.id));
   }, [invoke]);
 
-  return { configured, connected, loading, error, rules, email, connect, refresh, save, remove };
+  return { configured, connected, listed, loading, error, rules, email, connect, refresh, save, remove };
 }

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { Bell, CalendarClock, CircleAlert, Clock, Cloud, Database, Plus, RefreshCw, Timer, UserCheck, Users, Workflow, Zap } from 'lucide-react';
+import { Bell, CalendarClock, CircleAlert, Clock, Plus, RefreshCw, Timer, UserCheck, Users, Workflow, Zap } from 'lucide-react';
 import { CAPABILITIES, clock, computeAnalytics, duration, shiftAround, SUPPORT_LABEL, WHO_IS_ON_CALL_KQL, type Support } from '@oncall';
-import { SourcePanel } from '../components/SourcePanel';
+import { WorkloadPanels } from '../components/SourcePanel';
 import { NewPageDialog } from '../components/dialogs';
 import { PageTable, PagingFlowSteps, PagingFlowStrip } from '../components/oncall';
 import { Card, CodeBlock, Command, CommandBar, Disclosure, Kpi, Person, SupportBadge, ViewHeader } from '../components/ui';
@@ -123,10 +123,7 @@ export function Overview() {
         <p className="muted small">Profiles come from OnCallRoster. Team and schedule templates require configuration. Page timelines and actions remain simulations. Published alerts and confirmed catalog refreshes run in Fabric.</p>
       </Card>}
 
-      {panels && <div className={panels.mirror ? 'grid grid--split' : 'grid'}>
-        {panels.mirror && <SourcePanel title="Azure Monitor mirror" icon={Cloud} {...panels.mirror} />}
-        <SourcePanel title="OpenTelemetry Eventhouse" icon={Database} {...panels.otel} />
-      </div>}
+      {panels && <WorkloadPanels panels={panels} />}
 
       <Card title="Active alerts" icon={CircleAlert} subtitle="Triggered and acknowledged pages" actions={<a href={href(paths.pages())}>View all pages</a>} flush>
         <PageTable pages={open} caption="Active alerts" empty="No open alerts" />

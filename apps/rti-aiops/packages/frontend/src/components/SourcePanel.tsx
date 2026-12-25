@@ -1,7 +1,7 @@
-import type { LucideIcon } from 'lucide-react';
+import { Cloud, Database, type LucideIcon } from 'lucide-react';
 import type { MirrorInventory } from '@telemetry';
 import { formatClock, formatPercent } from '../../../../../telemetry/client/format.ts';
-import { requestTotals, type SourceRow } from '../lib/evidence';
+import { requestTotals, type sourcePanels, type SourceRow } from '../lib/evidence';
 import { href, paths } from '../lib/router';
 import { Card } from './ui';
 
@@ -20,6 +20,15 @@ interface SourcePanelProps {
   missing?: string[];
   unregistered?: string[];
   inventory?: MirrorInventory;
+}
+
+export function WorkloadPanels({ panels }: { panels: NonNullable<ReturnType<typeof sourcePanels>> }) {
+  return (
+    <div className={panels.mirror ? 'grid grid--split' : 'grid'}>
+      {panels.mirror && <SourcePanel title="Azure Monitor mirror" icon={Cloud} {...panels.mirror} />}
+      <SourcePanel title="OpenTelemetry Eventhouse" icon={Database} {...panels.otel} />
+    </div>
+  );
 }
 
 export function SourcePanel({ title, icon, rows, totals, missing, unregistered, inventory }: SourcePanelProps) {

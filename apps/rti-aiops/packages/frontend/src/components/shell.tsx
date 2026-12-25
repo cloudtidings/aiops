@@ -30,13 +30,15 @@ const WORKSPACE_NAME = (import.meta.env.VITE_FABRIC_WORKSPACE_NAME as string | u
 
 export const SECTIONS: { id: Section; label: string; to: string }[] = [
   { id: 'overview', label: 'Overview', to: paths.overview() },
+  { id: 'telemetry', label: 'Telemetry', to: paths.telemetry() },
+  { id: 'dataAgent', label: 'Data Agent', to: paths.dataAgent() },
+  { id: 'sreAgent', label: 'SRE Agent', to: paths.sreAgent() },
   { id: 'pages', label: 'Pages', to: paths.pages() },
   { id: 'teams', label: 'Teams', to: paths.teams() },
   { id: 'schedules', label: 'Schedules', to: paths.schedules() },
   { id: 'escalations', label: 'Escalations', to: paths.escalations() },
   { id: 'rules', label: 'Activator rules', to: paths.rules() },
   { id: 'analytics', label: 'Analytics', to: paths.analytics() },
-  { id: 'sreAgent', label: 'SRE Agent', to: paths.sreAgent() },
   { id: 'settings', label: 'Settings', to: paths.settings() },
 ];
 
@@ -261,7 +263,6 @@ export function Shell({ route, path, children }: { route: Route; path: string; c
           <main id="main" className="view" tabIndex={-1}>
             {children}
           </main>
-          <footer className="app__foot">Unofficial sample. Real signed-in Entra profiles and AKS OpenTelemetry data; page workflows are simulated. Not a Microsoft product UI.</footer>
         </div>
       </div>
     </div>

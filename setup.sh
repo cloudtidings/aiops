@@ -2,6 +2,9 @@
 # Run with Bash, not "source": failures must stop the deployment.
 set -Eeuo pipefail
 umask 077
+# Keep operator addresses out of tracing and unrelated child processes, including app builds.
+set +x
+export -n AIOPS_MIRROR_REFRESH_OPERATORS AIOPS_MIRROR_SHORTCUT_OPERATORS
 # Git Bash must not reinterpret ARM IDs as local filesystem paths.
 export MSYS2_ARG_CONV_EXCL="${MSYS2_ARG_CONV_EXCL:+$MSYS2_ARG_CONV_EXCL;}collectorIdentityId=;environmentId=;logAnalyticsWorkspaceId=;/subscriptions/"
 # With errtrace, a failed subshell also triggers ERR in its parent.
@@ -237,10 +240,23 @@ export KUSTO_DATABASE="${KUSTO_DATABASE:-$EVENTHOUSE_NAME}"
 if [[ "$mode" == --interactive ]]; then
   prompt_default KUSTO_DATABASE
   choose_components
+  if [[ "$ENABLE_APPS" == true ]]; then
+    printf 'Optional RTI AIOps access. Enter individual Fabric sign-in emails, comma-separated. Blank keeps the current setting. Existing lists are never overwritten.\n' >&2
+    for name in AIOPS_MIRROR_REFRESH_OPERATORS AIOPS_MIRROR_SHORTCUT_OPERATORS; do
+      if [[ -z "${!name:-}" ]]; then
+        label='refresh catalog metadata'
+        if [[ "$name" == AIOPS_MIRROR_SHORTCUT_OPERATORS ]]; then label='create billable accelerated shortcuts after confirmation'; fi
+        ask "$name ($label, hidden)" -s
+        printf '\n' >&2
+        printf -v "$name" '%s' "$REPLY"
+        unset REPLY
+      fi
+    done
+  fi
 fi
-if [[ "$ENABLE_APPS" == true && "$ENABLE_SRE_GRANTS" == true ]]; then
+if [[ "$ENABLE_APPS" == true && ( "$ENABLE_SRE_GRANTS" == true || -n "${AIOPS_MIRROR_SHORTCUT_OPERATORS:-}" ) ]]; then
   [[ "$KUSTO_DATABASE" =~ ^[A-Za-z0-9] && ${#KUSTO_DATABASE} -le 128 ]] \
-    || fail "KUSTO_DATABASE must start with a letter or digit and be at most 128 characters for the SRE ledger."
+    || fail "KUSTO_DATABASE must start with a letter or digit and be at most 128 characters for RTI AIOps."
 elif [[ "$ENABLE_AKS" == true ]]; then
   [[ "$KUSTO_DATABASE" =~ ^[A-Za-z0-9] && ${#KUSTO_DATABASE} -le 260 ]] \
     || fail "KUSTO_DATABASE must start with a letter or digit and be at most 260 characters for AKS."
@@ -336,6 +352,13 @@ show_plan() {
     printf 'Apps: prepare on-call tables; grant %s %s Database Viewer on %s and Table Ingestor on OnCallRoster only.\n' \
       "$ONCALL_PRINCIPAL_TYPE" "${ONCALL_PRINCIPAL_ID:-<ONCALL_PRINCIPAL_ID>}" "$KUSTO_DATABASE"
     printf 'Rayfin: publish rti-oncall and rti-aiops-app. On a duplicate AppBackend name, try the workspace-suffixed name once and retain it on reruns.\n'
+    if [[ -n "${AIOPS_MIRROR_REFRESH_OPERATORS:-}" ]]; then
+      printf 'RTI AIOps: seed AIOPS_MIRROR_REFRESH_OPERATORS only if missing. Allows in-app metadata refresh.\n'
+    fi
+    if [[ -n "${AIOPS_MIRROR_SHORTCUT_OPERATORS:-}" ]]; then
+      printf 'RTI AIOps: seed AIOPS_MIRROR_SHORTCUT_OPERATORS and Eventhouse settings only if missing. Allows separately confirmed, billable shortcut creation. No permission grants.\n'
+    fi
+    printf 'Mirror lists are optional and independent. Omitted lists stay unchanged; missing lists disable the corresponding action.\n'
     if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
       printf 'SRE ledger: fill missing SRE_TENANT_ID, SRE_LEDGER_CLIENT_ID, AIOPS_KQL_QUERY_URI and AIOPS_KQL_DATABASE in the deployed RTI AIOps app. If SRE_LEDGER_CLIENT_SECRET is missing, add a 365-day credential to Entra app %s and store it in Rayfin. Keep existing values.\n' \
         "${SRE_LEDGER_CLIENT_ID:-<SRE_LEDGER_CLIENT_ID>}"
@@ -578,6 +601,19 @@ fi
 if [[ "$ENABLE_MONITORING" == true && "$mode" != --check-permissions ]]; then
   require AIOPS_EMAIL
   require AIOPS_TEAMS
+fi
+
+rayfin_settings() (
+  if [[ "$seed_mirror_operators" == true ]]; then
+    export AIOPS_MIRROR_REFRESH_OPERATORS AIOPS_MIRROR_SHORTCUT_OPERATORS
+    set -- --mirror-operators "$@"
+  fi
+  "$PYTHON" scripts/setup-sre-ledger.py "$@" </dev/null
+)
+seed_mirror_operators=false
+if [[ "$ENABLE_APPS" == true && ( -n "${AIOPS_MIRROR_REFRESH_OPERATORS:-}" || -n "${AIOPS_MIRROR_SHORTCUT_OPERATORS:-}" ) ]]; then
+  seed_mirror_operators=true
+  rayfin_settings || fail "Invalid RTI AIOps mirror operator settings. No cloud resources changed."
 fi
 
 confirm() {
@@ -1100,9 +1136,18 @@ if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
     "$PYTHON" "$SRE_AGENT_NAME" "$KUSTO_DATABASE"
   printf 'In %s > Automation > HTTP triggers, reuse the approved trigger (SRE_TRIGGER_NAME, default aiops-http-trigger). If none exists, obtain approval for a first Review-mode trigger. Compare Trigger details with:\n  %q scripts/setup-sre-agent.py --stage trigger-prompt\n' \
     "$SRE_AGENT_NAME" "$PYTHON"
-  if [[ "$ENABLE_APPS" == true ]]; then
-    "$PYTHON" scripts/setup-sre-ledger.py --apply --with-eventhouse --workspace-id "$FABRIC_WORKSPACE_ID" \
-      --item-name "${rayfin_items[rti-aiops]}" --ledger-client-id "$SRE_LEDGER_CLIENT_ID" </dev/null
+fi
+if [[ "$ENABLE_APPS" == true && ( "$ENABLE_SRE_GRANTS" == true || "$seed_mirror_operators" == true ) ]]; then
+  settings_args=(--apply --workspace-id "$FABRIC_WORKSPACE_ID" --item-name "${rayfin_items[rti-aiops]}")
+  if [[ "$ENABLE_SRE_GRANTS" == true || -n "${AIOPS_MIRROR_SHORTCUT_OPERATORS:-}" ]]; then
+    settings_args+=(--with-eventhouse)
+  fi
+  if [[ "$ENABLE_SRE_GRANTS" == true ]]; then settings_args+=(--ledger-client-id "$SRE_LEDGER_CLIENT_ID"); fi
+  rayfin_settings "${settings_args[@]}"
+  if [[ "$seed_mirror_operators" == true ]]; then
+    printf 'Check mirror access on %s in Settings > Troubleshooting. Existing lists were not changed. See docs/mock-apps.md for required permissions.\n' "${rayfin_items[rti-aiops]}"
+  fi
+  if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
     printf 'Check the trigger caller, URL and operators in RTI AIOps. Set SRE_TRIGGER_REVIEW_VERIFIED only after verifying the exact trigger in Review mode in the portal.\n'
     printf 'Print the remaining Rayfin instructions (no writes):\n  %q scripts/setup-sre-agent.py --stage secrets --app %q\n' \
       "$PYTHON" "${rayfin_items[rti-aiops]}"

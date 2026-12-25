@@ -56,6 +56,8 @@ export function describeResponse(response: SreResponse): Notice {
     };
   }
   switch (response.operation) {
+    case 'dataAgentLink':
+      return { tone: 'neutral', text: `Data Agent link: ${response.link.state}.` };
     case 'status':
       return { tone: 'neutral', text: 'Status refreshed.' };
     case 'investigate': {

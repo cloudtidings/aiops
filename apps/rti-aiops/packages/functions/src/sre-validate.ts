@@ -20,6 +20,8 @@ export function parseRequest(raw: unknown, now: number): Validation<SreRequest> 
   }
   if (!isRecord(value)) return fail('request must be an object');
   switch (value.operation) {
+    case 'dataAgentLink':
+      return onlyKeys(value, ['operation']) ? { ok: true, value: { operation: 'dataAgentLink' } } : fail('dataAgentLink takes no fields');
     case 'status':
       return onlyKeys(value, ['operation']) ? { ok: true, value: { operation: 'status' } } : fail('status takes no fields');
     case 'investigate': {

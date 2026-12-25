@@ -2,6 +2,8 @@ import { useSyncExternalStore } from 'react';
 
 export type Route =
   | { name: 'overview' }
+  | { name: 'telemetry' }
+  | { name: 'dataAgent' }
   | { name: 'pages'; q: string }
   | { name: 'page'; id: number }
   | { name: 'teams' }
@@ -14,6 +16,7 @@ export type Route =
   | { name: 'policySetup'; id: string | null }
   | { name: 'escalation'; id: string }
   | { name: 'rules' }
+  | { name: 'ruleRecommendations' }
   | { name: 'rule'; id: number }
   | { name: 'ruleNew'; from: number | null }
   | { name: 'ruleEdit'; id: number }
@@ -22,7 +25,7 @@ export type Route =
   | { name: 'settings' }
   | { name: 'notFound'; path: string };
 
-export type Section = 'overview' | 'pages' | 'teams' | 'schedules' | 'escalations' | 'rules' | 'analytics' | 'sreAgent' | 'settings';
+export type Section = 'overview' | 'telemetry' | 'dataAgent' | 'pages' | 'teams' | 'schedules' | 'escalations' | 'rules' | 'analytics' | 'sreAgent' | 'settings';
 
 export interface ParsedRoute {
   route: Route;
@@ -41,6 +44,10 @@ export function parseHash(hash: string): ParsedRoute {
     switch (area) {
       case undefined:
         return { name: 'overview' };
+      case 'telemetry':
+        return id === undefined ? { name: 'telemetry' } : { name: 'notFound', path };
+      case 'data-agent':
+        return id === undefined ? { name: 'dataAgent' } : { name: 'notFound', path };
       case 'pages':
         if (id === undefined) return { name: 'pages', q: params.get('q') ?? '' };
         return numeric !== null ? { name: 'page', id: numeric } : { name: 'notFound', path };
@@ -55,6 +62,7 @@ export function parseHash(hash: string): ParsedRoute {
         return id ? { name: 'escalation', id } : { name: 'escalations' };
       case 'rules': {
         if (id === undefined) return { name: 'rules' };
+        if (id === 'recommend' && sub === undefined) return { name: 'ruleRecommendations' };
         if (id === 'new' && sub === undefined) {
           const from = params.get('from');
           return { name: 'ruleNew', from: from && /^\d+$/.test(from) ? Number(from) : null };
@@ -80,7 +88,9 @@ export function parseHash(hash: string): ParsedRoute {
 export function sectionOf(route: Route): Section | null {
   switch (route.name) {
     case 'overview':
-      return 'overview';
+    case 'telemetry':
+    case 'dataAgent':
+      return route.name;
     case 'pages':
     case 'page':
       return 'pages';
@@ -97,6 +107,7 @@ export function sectionOf(route: Route): Section | null {
     case 'escalation':
       return 'escalations';
     case 'rules':
+    case 'ruleRecommendations':
     case 'rule':
     case 'ruleNew':
     case 'ruleEdit':
@@ -127,6 +138,8 @@ export function navigate(path: string): void {
 
 export const paths = {
   overview: () => '/',
+  telemetry: () => '/telemetry',
+  dataAgent: () => '/data-agent',
   pages: (q = '') => `/pages${q ? `?q=${encodeURIComponent(q)}` : ''}`,
   page: (id: number) => `/pages/${id}`,
   teams: () => '/teams',
@@ -139,6 +152,7 @@ export const paths = {
   policySetup: (id?: string) => `/escalations/setup${id ? `?policy=${encodeURIComponent(id)}` : ''}`,
   escalation: (id: string) => `/escalations/${encodeURIComponent(id)}`,
   rules: () => '/rules',
+  ruleRecommendations: () => '/rules/recommend',
   rule: (id: number) => `/rules/${id}`,
   ruleNew: (from?: number) => `/rules/new${from ? `?from=${from}` : ''}`,
   ruleEdit: (id: number) => `/rules/${id}/edit`,

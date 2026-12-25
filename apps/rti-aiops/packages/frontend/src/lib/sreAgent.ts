@@ -20,7 +20,7 @@ export async function callSre(request: SreRequest): Promise<SreResponse> {
   try {
     output = await rayfinClient.functions.sreAgent.invoke({ request: JSON.stringify(request) }, { timeoutMs: 90_000 });
   } catch {
-    throw new SreCallError('The SRE Agent function did not answer. The request may still have been processed.', request.operation !== 'status');
+    throw new SreCallError('The SRE Agent function did not answer. The request may still have been processed.', request.operation !== 'status' && request.operation !== 'dataAgentLink');
   }
   let result: unknown = output;
   if (typeof output === 'string') {
@@ -31,7 +31,7 @@ export async function callSre(request: SreRequest): Promise<SreResponse> {
     }
   }
   if (!result || typeof result !== 'object' || typeof (result as { ok?: unknown }).ok !== 'boolean') {
-    throw new SreCallError('The SRE Agent function returned an unexpected response.', request.operation !== 'status');
+    throw new SreCallError('The SRE Agent function returned an unexpected response.', request.operation !== 'status' && request.operation !== 'dataAgentLink');
   }
   return result as SreResponse;
 }

@@ -5,7 +5,7 @@ import {
   type AgentLink, type InvestigateOutcome, type InvestigationContext, type InvestigationRecord, type LedgerState,
   type LedgerStatus, type ObservedThread, type SreErrorCode, type SreResponse, type SreStatus,
 } from './sre-contract.js';
-import { DATA_PLANE_SCOPE, isOperator, loadSreConfig, threadUrl, type SecretSource, type SreConfig } from './sre-config.js';
+import { DATA_PLANE_SCOPE, DEFAULT_DATA_AGENT, ITEM_NAME, isOperator, loadSreConfig, threadUrl, type SecretSource, type SreConfig } from './sre-config.js';
 import { buildTriggerPayload, parseRequest } from './sre-validate.js';
 import { getThread, postTrigger, TokenProvider, type Fetcher } from './sre-agent-client.js';
 import { KustoLedger, LedgerError, type Ledger, type LedgerRow } from './sre-ledger.js';
@@ -85,8 +85,15 @@ export class SreAgentService {
     try {
       const parsed = parseRequest(raw, this.now());
       if (!parsed.ok) return fail('invalid_request', `The request was rejected: ${parsed.reason}.`);
-      const loaded = loadSreConfig(this.env.readSecret);
       const request = parsed.value;
+      // A native item link is independent of the SRE trigger, ledger and operator permissions.
+      if (request.operation === 'dataAgentLink') {
+        if (!this.env.userId) return fail('forbidden', 'Sign in to Fabric to find the Data Agent.');
+        const name = this.env.readSecret('AIOPS_DATA_AGENT_NAME') ?? DEFAULT_DATA_AGENT;
+        if (!ITEM_NAME.test(name)) return fail('not_configured', 'Check AIOPS_DATA_AGENT_NAME.');
+        return { ok: true, operation: request.operation, link: await this.agentLink(name, 'DataAgent') };
+      }
+      const loaded = loadSreConfig(this.env.readSecret);
       if (!loaded.ok) {
         if (request.operation === 'status') return { ok: true, operation: 'status', status: this.unconfigured(loaded.missing.concat(loaded.invalid)) };
         return fail('not_configured', 'The SRE Agent integration is not configured. Set the listed Rayfin secrets.', { missing: loaded.missing.concat(loaded.invalid) });
@@ -111,7 +118,7 @@ export class SreAgentService {
 
   private baseStatus(): Omit<SreStatus, 'configured' | 'missing' | 'operatorAllowed' | 'agentHost' | 'database' | 'ledger' | 'callerCredential' | 'canRefresh' | 'threadLinkTemplate'> {
     const link = (name: string): AgentLink => ({ name, state: 'unavailable', url: null });
-    return { contract: SRE_CONTRACT_VERSION, maxPerHour: 0, dataAgent: link('aiops-dataagent'), operationsAgent: link('aiops-opsagent') };
+    return { contract: SRE_CONTRACT_VERSION, maxPerHour: 0, dataAgent: link(DEFAULT_DATA_AGENT), operationsAgent: link('aiops-opsagent') };
   }
 
   private unconfigured(missing: string[]): SreStatus {
@@ -130,46 +137,43 @@ export class SreAgentService {
       state = ledgerState(error);
     }
     const reach = async (scope: string) => caller.token(scope).then(() => true, () => false);
-    const [callerCredential, canRefresh, links] = await Promise.all([reach(config.caller.triggerScope), reach(DATA_PLANE_SCOPE), this.links(config)]);
+    const [callerCredential, canRefresh, dataAgent, operationsAgent] = await Promise.all([
+      reach(config.caller.triggerScope), reach(DATA_PLANE_SCOPE),
+      this.agentLink(config.dataAgentName, 'DataAgent'), this.agentLink(config.operationsAgentName, 'OperationsAgent'),
+    ]);
     return {
       ok: true, operation: 'status',
       status: {
         contract: SRE_CONTRACT_VERSION, configured: true, missing: [], operatorAllowed: true, agentHost: config.trigger.host,
         database: config.kusto.database, ledger: state, callerCredential, canRefresh, threadLinkTemplate: config.threadLinkTemplate,
-        maxPerHour: config.maxPerHour, dataAgent: links.dataAgent, operationsAgent: links.operationsAgent,
+        maxPerHour: config.maxPerHour, dataAgent, operationsAgent,
       },
     };
   }
 
   /** Native Fabric links come only from an item lookup in this app's own workspace. */
-  private async links(config: SreConfig): Promise<{ dataAgent: AgentLink; operationsAgent: AgentLink }> {
-    const lookup = async (name: string, type: 'DataAgent' | 'OperationsAgent', segment: string): Promise<AgentLink> => {
-      const unavailable: AgentLink = { name, state: 'unavailable', url: null };
-      const { workspaceId } = this.env;
-      try {
-        if (!GUID.test(workspaceId)) return unavailable;
-        const token = this.env.fabricToken();
-        if (!token) return unavailable;
-        const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json', 'x-ms-fabric-skill': MIRROR_SKILL };
-        const signal = AbortSignal.timeout(10_000);
-        const url = `${FABRIC}/v1/workspaces/${workspaceId}/items?type=${type}`;
-        const items = await listFabric(url, (page) => this.fetcher(page, { redirect: 'error', headers, signal }), 10);
-        if (items.some((item) => item.type !== type || (item.workspaceId !== undefined
-          && (typeof item.workspaceId !== 'string' || item.workspaceId.toLowerCase() !== workspaceId.toLowerCase())))
-          || !items.every(isFabricItem)) return unavailable;
-        const matches = items.filter((item) => item.displayName === name);
-        if (matches.length === 0) return { name, state: 'missing', url: null };
-        if (matches.length > 1) return unavailable;
-        return { name, state: 'found', url: `https://app.fabric.microsoft.com/groups/${workspaceId}/${segment}/${matches[0].id}` };
-      } catch {
-        return unavailable;
-      }
-    };
-    const [dataAgent, operationsAgent] = await Promise.all([
-      lookup(config.dataAgentName, 'DataAgent', 'aiskills'),
-      lookup(config.operationsAgentName, 'OperationsAgent', 'operationsagents'),
-    ]);
-    return { dataAgent, operationsAgent };
+  private async agentLink(name: string, type: 'DataAgent' | 'OperationsAgent'): Promise<AgentLink> {
+    const unavailable: AgentLink = { name, state: 'unavailable', url: null };
+    const { workspaceId } = this.env;
+    try {
+      if (!GUID.test(workspaceId)) return unavailable;
+      const token = this.env.fabricToken();
+      if (!token) return unavailable;
+      const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json', 'x-ms-fabric-skill': MIRROR_SKILL };
+      const signal = AbortSignal.timeout(10_000);
+      const url = `${FABRIC}/v1/workspaces/${workspaceId}/items?type=${type}`;
+      const items = await listFabric(url, (page) => this.fetcher(page, { redirect: 'error', headers, signal }), 10);
+      if (items.some((item) => item.type !== type || (item.workspaceId !== undefined
+        && (typeof item.workspaceId !== 'string' || item.workspaceId.toLowerCase() !== workspaceId.toLowerCase())))
+        || !items.every(isFabricItem)) return unavailable;
+      const matches = items.filter((item) => item.displayName === name);
+      if (matches.length === 0) return { name, state: 'missing', url: null };
+      if (matches.length > 1) return unavailable;
+      const segment = type === 'DataAgent' ? 'aiskills' : 'operationsagents';
+      return { name, state: 'found', url: `https://app.fabric.microsoft.com/groups/${workspaceId}/${segment}/${matches[0].id}` };
+    } catch {
+      return unavailable;
+    }
   }
 
   private async investigate(config: SreConfig, ledger: Ledger, caller: TokenProvider, context: InvestigationContext, confirmAttempt: number | undefined): Promise<SreResponse> {

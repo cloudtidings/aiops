@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from 'react';
 import { CloudOff, RefreshCw } from 'lucide-react';
 import { Shell } from './components/shell';
 import { Button } from './components/ui';
-import { OnCallProvider, useData } from './lib/oncall';
+import { OnCallProvider, useData, useOnCall } from './lib/oncall';
 import { parseHash, useHash, type Route } from './lib/router';
 import { ToastProvider } from './lib/toast';
 import { Analytics } from './views/Analytics';
@@ -12,6 +12,7 @@ import { Overview } from './views/Overview';
 import { PageDetail } from './views/PageDetail';
 import { PagesList } from './views/Pages';
 import { RuleBuilder } from './views/RuleBuilder';
+import { RuleRecommendations } from './views/RuleRecommendations';
 import { RuleDetail, RulesList } from './views/Rules';
 import { ScheduleDetail, SchedulesList } from './views/Schedules';
 import { ScheduleSetup } from './views/ScheduleSetup';
@@ -19,6 +20,7 @@ import { Settings } from './views/Settings';
 import { SreAgent } from './views/SreAgent';
 import { TeamDetail, TeamsList } from './views/Teams';
 import { TeamSetup } from './views/TeamSetup';
+import { TelemetryViews } from './views/TelemetryViews';
 import { PolicySetup } from './views/PolicySetup';
 
 const APP_TITLE = 'On-Call · Fabric Real-Time Intelligence';
@@ -31,6 +33,10 @@ function useRouteTitle(route: Route): string {
   switch (route.name) {
     case 'overview':
       return 'Overview';
+    case 'telemetry':
+      return 'Telemetry overview';
+    case 'dataAgent':
+      return 'Data Agent';
     case 'pages':
       return 'Pages';
     case 'page': {
@@ -57,6 +63,8 @@ function useRouteTitle(route: Route): string {
       return lk.policies.get(route.id)?.name ?? 'Escalation flow';
     case 'rules':
       return 'Activator rules';
+    case 'ruleRecommendations':
+      return 'AI-recommended alerts';
     case 'rule':
       return model.monitors.find((item) => item.id === route.id)?.name ?? 'Activator rule';
     case 'ruleNew':
@@ -74,6 +82,7 @@ function useRouteTitle(route: Route): string {
 
 function View({ route }: { route: Route }) {
   const title = useRouteTitle(route);
+  const { me, liveAlerts } = useOnCall();
 
   useEffect(() => {
     document.title = `${title} · ${APP_TITLE}`;
@@ -82,6 +91,9 @@ function View({ route }: { route: Route }) {
   switch (route.name) {
     case 'overview':
       return <Overview />;
+    case 'telemetry':
+    case 'dataAgent':
+      return <TelemetryViews key={me.id} page={route.name} />;
     case 'pages':
       return <PagesList key={route.q} q={route.q} />;
     case 'page':
@@ -106,6 +118,8 @@ function View({ route }: { route: Route }) {
       return <EscalationDetail key={route.id} id={route.id} />;
     case 'rules':
       return <RulesList />;
+    case 'ruleRecommendations':
+      return <RuleRecommendations key={`${me.id}:${liveAlerts.email}`} />;
     case 'rule':
       return <RuleDetail key={route.id} id={route.id} />;
     case 'ruleNew':

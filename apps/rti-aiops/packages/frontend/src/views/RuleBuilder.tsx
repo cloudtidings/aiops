@@ -27,6 +27,7 @@ import {
 } from '@oncall';
 import { MonitorChart, StateStrip } from '../components/charts';
 import { Button, Card, CodeBlock, Crumbs, Disclosure, EmptyState, Field, LinkButton, Segmented, StateBadge, ViewHeader } from '../components/ui';
+import type { Recommendation } from '../lib/alertRecommendations';
 import { ruleKql } from '../lib/fabric';
 import { useOnCall } from '../lib/oncall';
 import { href, navigate, paths } from '../lib/router';
@@ -170,7 +171,10 @@ function ownerOf(service: string, teams: Team[]): string | null {
   return teams.find((team) => team.services.includes(service))?.id ?? null;
 }
 
-export function RuleBuilder({ editId, fromId }: { editId?: number; fromId?: number | null }) {
+type BuilderProps = { editId?: number; fromId?: number | null; recommendation?: Recommendation; onCancel?: () => void };
+
+export function RuleBuilder(props: BuilderProps) {
+  const { editId } = props;
   const { model, rules, liveAlerts } = useOnCall();
   if (!model.teams.length) return <EmptyState title="Set up a team first"><a href={href(paths.teamSetup())}>Configure OnCallTeams</a> before authoring an alert.</EmptyState>;
   if (editId !== undefined && !rules.some((rule) => rule.id === editId)) {
@@ -178,10 +182,10 @@ export function RuleBuilder({ editId, fromId }: { editId?: number; fromId?: numb
       Sign in and refresh Fabric rules. <a href={href(paths.rules())}>Back to rules</a>
     </EmptyState></>;
   }
-  return <RuleBuilderForm editId={editId} fromId={fromId} />;
+  return <RuleBuilderForm {...props} />;
 }
 
-function RuleBuilderForm({ editId, fromId }: { editId?: number; fromId?: number | null }) {
+function RuleBuilderForm({ editId, fromId, recommendation, onCancel }: BuilderProps) {
   const { model, lk, me, rules, saveRule, history, now, liveAlerts } = useOnCall();
   const notify = useToast();
   const [busy, setBusy] = useState(false);
@@ -194,6 +198,10 @@ function RuleBuilderForm({ editId, fromId }: { editId?: number; fromId?: number 
     if (source) return toForm(withViewerRecipients({ ...monitorToDraft(source), name: `${source.name} (copy)` }, me.email), me.email);
     const team = me.teamIds.find((id) => lk.teams.has(id)) ?? model.teams[0].id;
     const start = toForm(withViewerRecipients(emptyDraft(team, me.email), me.email), me.email);
+    if (recommendation) {
+      const { service, signal, comparison, alert } = recommendation;
+      return { ...start, service, signal, comparison, teamId: ownerOf(service, model.teams) ?? team, windowMinutes: 5, alert: String(alert), warn: '' };
+    }
     const service = lk.teams.get(team)?.services[0] ?? start.service;
     const seeded = { ...start, service };
     return { ...seeded, ...suggest(seeded, history, now) };
@@ -267,7 +275,7 @@ function RuleBuilderForm({ editId, fromId }: { editId?: number; fromId?: number 
     );
   }
 
-  const title = editing ? `Edit ${editing.name}` : 'New alert rule';
+  const title = editing ? `Edit ${editing.name}` : recommendation ? 'Review AI-recommended alert' : 'New alert rule';
   const members: User[] = [];
   const nativeRules = monitor && team ? reflexDefinition(monitor, { workspaceId: '', databaseItemId: '' }, team.name, { start: false, placeholderRecipient: '', now }).rules.filter((rule) => !rule.placeholder) : [];
 
@@ -284,7 +292,7 @@ function RuleBuilderForm({ editId, fromId }: { editId?: number; fromId?: number 
         noValidate
         onSubmit={(event) => {
           event.preventDefault();
-          void save(editing ? editing.authored?.enabled ?? true : true);
+          if (!recommendation) void save(editing ? editing.authored?.enabled ?? true : true);
         }}
       >
         <div className="grid grid--main rb__grid">
@@ -462,14 +470,15 @@ function RuleBuilderForm({ editId, fromId }: { editId?: number; fromId?: number 
                 Fix {errorCount} {errorCount === 1 ? 'field' : 'fields'} to save the rule.
               </span>
             ) : (
-              <span className="muted small">{busy ? 'Waiting for Fabric to persist the alert...' : 'Saved to your Fabric workspace. Starts only when you choose Save and start.'}</span>
+              <span className="muted small">{busy ? 'Waiting for Fabric to persist the alert...' : 'Review thresholds and recipients. Save and start enables real notifications.'}</span>
             )}
             {saveError && <p className="field__error" role="alert">{saveError}</p>}
           </div>
           <div className="rb-bar__buttons">
-            <LinkButton href={href(back)}>Cancel</LinkButton>
+            {onCancel ? <Button disabled={busy} onClick={onCancel}>Cancel</Button> : <LinkButton href={href(back)}>Cancel</LinkButton>}
             {!editing && <Button disabled={busy || !liveAlerts.connected || liveAlerts.loading} onClick={() => void save(false)}>Save stopped in Fabric</Button>}
-            <Button type="submit" variant="primary" disabled={busy || !liveAlerts.connected || liveAlerts.loading}>
+            <Button type={recommendation ? 'button' : 'submit'} onClick={recommendation ? () => void save(true) : undefined}
+              variant="primary" disabled={busy || !liveAlerts.connected || liveAlerts.loading}>
               {busy ? 'Saving in Fabric...' : editing?.authored?.fabric ? 'Save changes in Fabric' : 'Save and start in Fabric'}
             </Button>
           </div>

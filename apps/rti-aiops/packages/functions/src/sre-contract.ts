@@ -57,6 +57,7 @@ export interface InvestigationContext {
 }
 
 export type SreRequest =
+  | { operation: 'dataAgentLink' }
   | { operation: 'status' }
   | { operation: 'investigate'; context: InvestigationContext; /** Attempt number the operator confirmed may already have a thread. */ confirmAttempt?: number }
   | { operation: 'refresh'; investigationId: string }
@@ -139,6 +140,7 @@ export type InvestigateOutcome =
   | 'unconfirmed';
 
 export type SreResponse =
+  | { ok: true; operation: 'dataAgentLink'; link: AgentLink }
   | { ok: true; operation: 'status'; status: SreStatus }
   | {
     ok: true; operation: 'investigate'; outcome: InvestigateOutcome; persisted: boolean;

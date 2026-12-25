@@ -19,6 +19,23 @@ function setup({ secrets = SECRETS, email = 'operator@fixture.test', handlers = 
 const status = JSON.stringify({ operation: 'status' });
 const triggerCalls = (net) => net.calls.filter((call) => call.url.includes('/httptriggers/'));
 
+test('Data Agent lookup works without SRE setup and does not accept a workspace, prompt or item override', async () => {
+  const request = JSON.stringify({ operation: 'dataAgentLink' });
+  const item = { id: GUIDS.dataAgent, type: 'DataAgent', displayName: 'logs-agent', workspaceId: GUIDS.workspace };
+  const run = setup({ secrets: { AIOPS_DATA_AGENT_NAME: item.displayName }, handlers: { fabric: () => json({ value: [item] }) } });
+  assert.equal((await run.call(request, { userId: '' })).code, 'forbidden');
+  for (const field of ['workspaceId', 'question', 'name']) {
+    assert.equal((await run.call(JSON.stringify({ operation: 'dataAgentLink', [field]: 'other' }))).code, 'invalid_request');
+  }
+  const result = await run.call(request);
+  assert.equal(result.link.url, `https://app.fabric.microsoft.com/groups/${GUIDS.workspace}/aiskills/${GUIDS.dataAgent}`);
+  assert.deepEqual(run.net.calls.map(({ method, url }) => [method, url]), [
+    ['GET', `https://api.fabric.microsoft.com/v1/workspaces/${GUIDS.workspace}/items?type=DataAgent`],
+  ]);
+  assert.equal((await setup({ secrets: {} }).call(request)).link.state, 'missing');
+  assert.equal(run.ledger.appends.length, 0);
+});
+
 test('an unconfigured integration reports secret names only and never starts anything', async () => {
   const { call, net } = setup({ secrets: { SRE_TENANT_ID: SECRETS.SRE_TENANT_ID, SRE_TRIGGER_URL: 'http://not-allowed.example/x' } });
   const report = await call(status);

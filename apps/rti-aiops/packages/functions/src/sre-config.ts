@@ -25,6 +25,7 @@ export const OPTIONAL_SECRETS = [
   'AIOPS_DATA_AGENT_NAME',
   'AIOPS_OPS_AGENT_NAME',
   'AIOPS_MIRROR_REFRESH_OPERATORS',
+  'AIOPS_MIRROR_SHORTCUT_OPERATORS',
 ] as const;
 
 export type SecretName = (typeof REQUIRED_SECRETS)[number] | (typeof OPTIONAL_SECRETS)[number];
@@ -34,6 +35,7 @@ export type SecretSource = (name: SecretName) => string | undefined;
 const AGENT_HOST = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:azuresre\.ai|sre\.azure\.com)$/i;
 const DATABASE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/;
 export const ITEM_NAME = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/;
+export const DEFAULT_DATA_AGENT = 'aiops-dataagent';
 const TRIGGER_PATH = /^\/api\/v1\/httptriggers\/trigger\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})$/;
 const EMAIL = /^[^\s@,;]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\.[A-Za-z]{2,}$/;
 const DOMAIN = /^@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\.[A-Za-z]{2,}$/;
@@ -184,7 +186,7 @@ export function loadSreConfig(read: SecretSource): ConfigResult {
     return raw;
   };
   const triggerName = value('SRE_TRIGGER_NAME', itemName) ?? 'aiops-http-trigger';
-  const dataAgentName = value('AIOPS_DATA_AGENT_NAME', itemName) ?? 'aiops-dataagent';
+  const dataAgentName = value('AIOPS_DATA_AGENT_NAME', itemName) ?? DEFAULT_DATA_AGENT;
   const operationsAgentName = value('AIOPS_OPS_AGENT_NAME', itemName) ?? 'aiops-opsagent';
 
   if (missing.length || invalid.length || !reviewVerified || !tenantId || !callerId || !callerSecret || !trigger || !operators || !ledgerId || !ledgerSecret || !uri || !database) {

@@ -1,14 +1,14 @@
-import { StrictMode, useEffect, useRef, useState } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Activity, ArrowRight, Bell, Bot, ChartNoAxesCombined, Clock3, Cloud, Database, FlaskConical,
-  GitFork, ListChecks, MessagesSquare, RotateCcw, Send, Sparkles, Workflow, Zap,
+  GitFork, ListChecks, MessagesSquare, RotateCcw, Workflow,
 } from 'lucide-react';
-import { formatClock } from '../../../../telemetry/client/format.ts';
-import { Reading, SourcePanel } from './components/SourcePanel';
+import { SourcePanel } from './components/SourcePanel';
+import { Analysis, Condition, LogConversation, LogTrail } from './components/TelemetryPanels';
 import { Button, Card } from './components/ui';
-import { SIGNAL_LABEL } from './lib/fabric';
-import { analyzeTelemetry, eventhouse, findLogs, mirror, sample, traceId, type Proposal } from './lib/preview';
+import type { Proposal } from './lib/insights';
+import { analyzeTelemetry, eventhouse, findLogs, logs, mirror, sample, traceId } from './lib/preview';
 import { href, navigate, useHash } from './lib/router';
 import './styles/preview.css';
 
@@ -19,109 +19,6 @@ const sections = [
 ];
 const shortTrace = traceId.slice(0, 8);
 const traceQuestion = `What happened on trace ${shortTrace}?`;
-
-function Condition({ proposal }: { proposal: Proposal }) {
-  return <>{SIGNAL_LABEL[proposal.signal]} at or above {proposal.threshold} over {proposal.windowMinutes} min</>;
-}
-
-function Analysis({ proposals, analyze, review }: {
-  proposals: Proposal[] | null;
-  analyze: () => void;
-  review: (id: number) => void;
-}) {
-  return (
-    <Card className="analysis" icon={Sparkles} title="AI analysis"
-      subtitle={proposals
-        ? 'Simulated drafts. The 10-minute p95 is estimated from five-minute request buckets. No pages sent or rules published.'
-        : 'Simulate a review of both sources to propose on-call Pages and Fabric Activator rules.'}
-      actions={!proposals && (
-        <Button variant="primary" onClick={analyze} icon={<Sparkles size={17} aria-hidden />}>Analyze telemetry</Button>
-      )}>
-      <div aria-live="polite">
-        {proposals && (proposals.length ? (
-          <div className="split proposals">
-            <section>
-              <h3><Bell size={16} aria-hidden /> Proposed Pages ({proposals.length})</h3>
-              {proposals.map((item) => (
-                <div key={item.id} className="proposal">
-                  <span className="tag">P{item.priority}</span>
-                  <div><strong>{item.title}</strong><p>{item.team} &middot; {item.observed} observed</p></div>
-                  <Button size="sm" onClick={() => review(item.id)} aria-label={`Review ${item.service} with SRE`}>Review with SRE</Button>
-                </div>
-              ))}
-            </section>
-            <section>
-              <h3><Zap size={16} aria-hidden /> Draft Activator rules ({proposals.length})</h3>
-              {proposals.map((item) => (
-                <div key={item.id} className="proposal">
-                  <div><strong>{item.service}: <Condition proposal={item} /></strong>
-                    <p>{item.source} &middot; Notify {item.team} in Teams</p>
-                  </div>
-                </div>
-              ))}
-            </section>
-          </div>
-        ) : <p>No sample signals crossed an alert threshold.</p>)}
-      </div>
-    </Card>
-  );
-}
-
-function LogTrail({ rows }: { rows: ReturnType<typeof findLogs> }) {
-  return (
-    <ol className="trail">
-      {rows.map((row) => (
-        <li key={`${row.source}-${row.t}`}>
-          <div className="muted"><time dateTime={row.t}>{formatClock(row.t, false)}</time> UTC &middot; {row.source} &middot; {row.service}</div>
-          <Reading row={row} />
-        </li>
-      ))}
-    </ol>
-  );
-}
-
-function DataAgent({ questions, ask }: { questions: string[]; ask: (question: string) => void }) {
-  const [input, setInput] = useState('');
-  const conversation = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const chat = conversation.current;
-    if (chat) chat.scrollTop = chat.scrollHeight;
-  }, [questions]);
-
-  return (
-    <div className="split agent">
-      <Card icon={MessagesSquare} title="Log conversation" subtitle="Simulated replies from sample logs only. Questions stay in this tab.">
-        <div className="conversation" role="log" ref={conversation} aria-label="Sample log conversation" tabIndex={0}>
-          <p>Search by service, severity, message or trace ID. I can match entries across the mirror and Eventhouse.</p>
-          {questions.map((question, index) => {
-            const rows = findLogs(question);
-            return (
-              <div key={index}>
-                <p className="question">{question}</p>
-                <strong>Data Agent</strong>
-                {rows.length ? (
-                  <>
-                    <p>{rows.length} matching log {rows.length === 1 ? 'entry' : 'entries'}, in time order.</p>
-                    <LogTrail rows={rows} />
-                  </>
-                ) : <p>No matching sample logs. Try a service like checkout or a term like timeout.</p>}
-              </div>
-            );
-          })}
-        </div>
-        <form onSubmit={(event) => { event.preventDefault(); ask(input); setInput(''); }}>
-          <input aria-label="Ask about sample logs" placeholder="Ask about the logs..." value={input} onChange={(event) => setInput(event.target.value)} />
-          <Button type="submit" variant="primary" disabled={!input.trim()} icon={<Send size={16} aria-hidden />}>Ask</Button>
-        </form>
-      </Card>
-      <Card title="Try a question" icon={Sparkles} className="prompts">
-        {['Show checkout errors', traceQuestion, 'Show warnings from Azure Monitor', 'Find payment timeouts'].map((question) => (
-          <Button key={question} onClick={() => ask(question)}>{question}<ArrowRight size={15} aria-hidden /></Button>
-        ))}
-      </Card>
-    </div>
-  );
-}
 
 function SreHandoff({ proposals, selectedId, select, reviewed, investigate, inspect }: {
   proposals: Proposal[];
@@ -231,7 +128,7 @@ function Preview() {
         {section?.path === '/' && (
           <>
             <Analysis proposals={proposals} analyze={() => setProposals(analyzeTelemetry(sample))}
-              review={(id) => { setSelectedId(id); navigate('/sre-agent'); }} />
+              previewReview={(id) => { setSelectedId(id); navigate('/sre-agent'); }} />
             <div className="split">
               <SourcePanel title="Azure Monitor mirror" icon={Cloud} rows={mirror} />
               <SourcePanel title="OpenTelemetry Eventhouse" icon={Database} rows={eventhouse} />
@@ -243,7 +140,7 @@ function Preview() {
             </Card>
           </>
         )}
-        {section?.path === '/data-agent' && <DataAgent questions={questions} ask={ask} />}
+        {section?.path === '/data-agent' && <LogConversation preview logs={logs} questions={questions} ask={ask} />}
         {section?.path === '/sre-agent' && (
           <SreHandoff proposals={proposals ?? []} selectedId={selectedId} select={setSelectedId} inspect={inspect}
             reviewed={reviewed} investigate={(id) => setReviewed([...reviewed, id])} />
