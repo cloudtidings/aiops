@@ -571,14 +571,17 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(seed[seed.index("--ledger-client-id") + 1], LEDGER_APP)
         self.assertEqual(seed[seed.index("--workspace-id") + 1], "00000000-0000-0000-0000-000000000005")
 
-    def test_ledger_seeding_rejects_the_deployment_app_before_cloud_calls(self):
-        result, commands = self.run_setup(
-            ENABLE_APPS="true", ENABLE_SRE_GRANTS="true", ONCALL_PRINCIPAL_ID=CLIENT,
-            SRE_LEDGER_CLIENT_ID=DEPLOYMENT_APP, SRE_AGENT_IDENTITY_CLIENT_ID=SRE_IDENTITY)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("SRE_LEDGER_CLIENT_ID", result.stderr)
-        self.assertFalse(any(cmd[0] in ("az", "npx") or "scripts/check-deployment-permissions.py" in cmd
-                             for cmd in commands))
+    def test_ledger_grants_reject_shared_identities_before_cloud_calls(self):
+        for shared in (DEPLOYMENT_APP, SRE_IDENTITY, LEDGER_APP):
+            with self.subTest(shared=shared):
+                result, commands = self.run_setup(
+                    ENABLE_APPS="true", ENABLE_SRE_GRANTS="true", ONCALL_PRINCIPAL_ID=CLIENT,
+                    SRE_LEDGER_CLIENT_ID=shared.upper(), SRE_AGENT_IDENTITY_CLIENT_ID=SRE_IDENTITY,
+                    SRE_CALLER_CLIENT_ID=LEDGER_APP)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("SRE_LEDGER_CLIENT_ID", result.stderr)
+                self.assertFalse(any(cmd[0] in ("az", "npx") or "scripts/check-deployment-permissions.py" in cmd
+                                     for cmd in commands))
 
     def test_declining_sre_review_or_final_confirmation_only_runs_the_offline_plan(self):
         for choices in (("",), ("yes", "no")):

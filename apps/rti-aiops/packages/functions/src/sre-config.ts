@@ -1,3 +1,8 @@
+import { validateKustoUri } from '../../../../telemetry/client/live-config.ts';
+import { GUID } from './fabric.js';
+
+export { validateKustoUri };
+
 /** Secrets that must be set before an investigation can start. Values are never returned or logged. */
 export const REQUIRED_SECRETS = [
   'SRE_TENANT_ID',
@@ -26,9 +31,7 @@ export type SecretName = (typeof REQUIRED_SECRETS)[number] | (typeof OPTIONAL_SE
 /** Returns a trimmed, non-empty value, or undefined when the secret is not set. */
 export type SecretSource = (name: SecretName) => string | undefined;
 
-const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AGENT_HOST = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:azuresre\.ai|sre\.azure\.com)$/i;
-const KUSTO_HOST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.kusto\.fabric\.microsoft\.com$/i;
 const DATABASE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/;
 export const ITEM_NAME = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/;
 const TRIGGER_PATH = /^\/api\/v1\/httptriggers\/trigger\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})$/;
@@ -69,14 +72,6 @@ export interface SreConfig {
 export type ConfigResult =
   | { ok: true; config: SreConfig }
   | { ok: false; missing: string[]; invalid: string[] };
-
-export function validateKustoUri(uri: string): string {
-  const url = new URL(uri);
-  if (url.protocol !== 'https:' || !KUSTO_HOST.test(url.hostname) || url.username || url.password || url.search || url.hash || url.port || !/^\/?$/.test(url.pathname)) {
-    throw new Error('Expected an HTTPS Fabric Eventhouse query URI.');
-  }
-  return url.origin;
-}
 
 /**
  * ARM cannot show a data-plane trigger's run mode, so a person verifies in the SRE Agent portal that this
@@ -167,6 +162,7 @@ export function loadSreConfig(read: SecretSource): ConfigResult {
   if (trigger && attested !== undefined && !reviewVerified) invalid.push('SRE_TRIGGER_REVIEW_VERIFIED');
   const operators = value('SRE_OPERATORS', parseOperators);
   const ledgerId = value('SRE_LEDGER_CLIENT_ID', guid);
+  if (callerId && callerId === ledgerId) invalid.push('SRE_CALLER_CLIENT_ID', 'SRE_LEDGER_CLIENT_ID');
   const ledgerSecret = value('SRE_LEDGER_CLIENT_SECRET', secret);
   const uri = value('AIOPS_KQL_QUERY_URI', validateKustoUri);
   const database = value('AIOPS_KQL_DATABASE', (raw) => {

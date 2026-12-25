@@ -541,12 +541,14 @@ fi
 if [[ "$ENABLE_SRE_GRANTS" == true && "$mode" != --check-permissions ]]; then
   require SRE_LEDGER_CLIENT_ID 'Application (client) ID of the dedicated Entra ledger writer app'
   [[ "$SRE_LEDGER_CLIENT_ID" =~ $uuid_pattern ]] || fail "SRE_LEDGER_CLIENT_ID must be a UUID."
-  if [[ "$ENABLE_APPS" == true && "${SRE_LEDGER_CLIENT_ID,,}" == "${AZURE_DEPLOYMENT_APP_ID,,}" ]]; then
-    fail "SRE_LEDGER_CLIENT_ID must be a dedicated ledger app, not AZURE_DEPLOYMENT_APP_ID."
-  fi
   if [[ "$ENABLE_SRE_AGENT" == false ]]; then
     require SRE_AGENT_IDENTITY_CLIENT_ID 'Client ID of the existing SRE Agent managed identity'
   fi
+  for identity_setting in AZURE_DEPLOYMENT_APP_ID SRE_CALLER_CLIENT_ID SRE_AGENT_IDENTITY_CLIENT_ID; do
+    identity_id="${!identity_setting:-}"
+    [[ "${SRE_LEDGER_CLIENT_ID,,}" != "${identity_id,,}" ]] \
+      || fail "SRE_LEDGER_CLIENT_ID must be a dedicated ledger app, not $identity_setting."
+  done
 fi
 if [[ "$ENABLE_MONITORING" == true && "$mode" != --check-permissions ]]; then
   require AIOPS_EMAIL
@@ -1050,6 +1052,9 @@ if [[ "$ENABLE_SRE_AGENT" == true ]]; then
         "${SRE_AGENT_IDENTITY_CLIENT_ID,,}" != "${verified_client_id,,}" ]]; then
     fail "SRE_AGENT_IDENTITY_CLIENT_ID does not match the verified client ID ($verified_client_id). No SRE database grants made."
   fi
+  if [[ "$ENABLE_SRE_GRANTS" == true && "${SRE_LEDGER_CLIENT_ID,,}" == "${verified_client_id,,}" ]]; then
+    fail "SRE_LEDGER_CLIENT_ID must not be the SRE Agent's read-only managed identity."
+  fi
   SRE_AGENT_IDENTITY_CLIENT_ID="$verified_client_id"
   printf '%s\n' "$sre_verified"
 fi
@@ -1059,9 +1064,6 @@ if [[ "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SR
   "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage kql --apply
 fi
 if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
-  if [[ "$ENABLE_APPS" == true && "${SRE_LEDGER_CLIENT_ID,,}" == "${SRE_AGENT_IDENTITY_CLIENT_ID,,}" ]]; then
-    fail "SRE_LEDGER_CLIENT_ID must not be the SRE Agent's read-only managed identity."
-  fi
   "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage grants --apply \
     --ledger-client-id "$SRE_LEDGER_CLIENT_ID" --agent-identity-client-id "$SRE_AGENT_IDENTITY_CLIENT_ID"
   printf 'Test the Eventhouse connector and each Kusto tool first. Print the tool definitions with:\n  %q scripts/setup-sre-agent.py --stage tools --sre-agent %q --database %q\n' \

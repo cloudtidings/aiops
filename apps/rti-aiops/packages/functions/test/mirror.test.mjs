@@ -111,6 +111,12 @@ test('unconfirmed or failed refreshes never look completed and HTTP errors keep 
   const pending = await invoke(request, [json(catalog), new Response(null, { status: 202, headers: { Location: 'https://elsewhere.invalid/' } })]);
   assert.deepEqual(pending.calls, [`GET ${item}`, `POST ${item}/refreshCatalogMetadata`]);
   assert.deepEqual(pending.result, { action: 'refresh', state: 'pending' });
+  const lost = await invoke(request, [
+    json(catalog), new Response(null, { status: 202, headers: { Location: poll } }),
+    json({ errorCode: 'NotFound', message: 'not-for-the-browser' }, 404),
+  ]);
+  assert.deepEqual(lost.calls, [...pending.calls, `GET ${poll}`]);
+  assert.deepEqual(lost.result, pending.result);
   const failure = await invoke(request, [
     json(catalog), new Response(null, { status: 202, headers: { 'x-ms-operation-id': operation } }),
     json({ status: 'Failed', error: { errorCode: 'InvalidInput', message: 'not-for-the-browser' } }),

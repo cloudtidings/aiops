@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { KustoHttpError, parseKustoRows, readEndpoint } from './client/kusto-browser.ts';
+import { validateTarget } from './client/live-config.ts';
 
 const run = promisify(execFile);
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -26,7 +27,7 @@ export async function loadTarget() {
   if (!uri || !database) {
     throw new Error('Set KUSTO_CLUSTER_URI and KUSTO_DATABASE, or run scripts/bootstrap-fabric.py to create output/fabric.local.json.');
   }
-  return { uri: uri.replace(/\/$/, ''), database };
+  return validateTarget(uri, database);
 }
 
 async function token() {
@@ -43,10 +44,11 @@ async function token() {
 
 /** Run one read-only KQL query and return rows as objects keyed by column name. */
 export async function query(csl, target) {
-  const response = await fetch(`${target.uri}/v1/rest/${readEndpoint(csl)}`, {
-    method: 'POST',
+  const { uri, database } = validateTarget(target.uri, target.database);
+  const response = await fetch(`${uri}/v1/rest/${readEndpoint(csl)}`, {
+    method: 'POST', redirect: 'error',
     headers: { Authorization: `Bearer ${await token()}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ db: target.database, csl, properties: { Options: { request_readonly: true } } }),
+    body: JSON.stringify({ db: database, csl, properties: { Options: { request_readonly: true } } }),
     signal: AbortSignal.timeout(120_000),
   });
   if (!response.ok) throw new KustoHttpError(response.status);

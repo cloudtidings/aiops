@@ -8,6 +8,8 @@ import shutil
 import subprocess
 from urllib.parse import urlsplit
 
+from azure_deployment import bootstrap
+
 
 ROOT = Path(__file__).resolve().parents[1]
 APPS = ("rti-oncall",)
@@ -73,12 +75,7 @@ def redirect_uris(root, callback_path, apps=APPS):
 
 def configure(args):
     target = json.loads((ROOT / "output/fabric.local.json").read_text())
-    parsed = urlsplit(target["queryServiceUri"])
-    if (parsed.scheme != "https" or not parsed.hostname
-            or not parsed.hostname.endswith(".kusto.fabric.microsoft.com")
-            or parsed.username or parsed.password or parsed.query or parsed.fragment
-            or parsed.port not in (None, 443) or parsed.path not in ("", "/")):
-        raise ValueError("Expected a Fabric Eventhouse HTTPS query endpoint.")
+    bootstrap.kusto_management_url(target["queryServiceUri"])
     uris = redirect_uris(ROOT, args.callback_path, args.apps)
     account = azure("account", "show")
     resources = azure("ad", "sp", "list", "--filter",
@@ -153,7 +150,7 @@ def main():
         configure(args)
     except subprocess.CalledProcessError:
         parser.exit(1, "Azure configuration failed. Check Entra app-registration permissions and Azure CLI sign-in.\n")
-    except (OSError, KeyError, ValueError) as error:
+    except (OSError, KeyError, ValueError, bootstrap.FabricError) as error:
         parser.exit(1, f"Live telemetry configuration stopped: {error}\n")
 
 

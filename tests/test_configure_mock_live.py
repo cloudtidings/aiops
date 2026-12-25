@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -12,7 +13,8 @@ SPEC = importlib.util.spec_from_file_location(
     "configure_mock_live", Path(__file__).resolve().parents[1] / "scripts/configure-mock-live.py",
 )
 configure = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(configure)
+with patch.object(sys, "path", [str(Path(SPEC.origin).parent), *sys.path]):
+    SPEC.loader.exec_module(configure)
 
 
 class MockLiveConfigTests(unittest.TestCase):
@@ -71,6 +73,17 @@ class MockLiveConfigTests(unittest.TestCase):
         for value in ("https://example.test", "/callback#token", "/callback?token=example"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 configure.redirect_uris(Path("/nonexistent"), value)
+
+    def test_ingestion_uri_is_rejected_before_registration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "output/fabric.local.json"
+            target.parent.mkdir()
+            target.write_text(json.dumps({"queryServiceUri": "https://ingest-demo.z1.kusto.fabric.microsoft.com"}))
+            with patch.object(configure, "ROOT", root), patch.object(configure, "azure") as azure, \
+                    self.assertRaisesRegex(configure.bootstrap.FabricError, "query URI"):
+                configure.configure(SimpleNamespace(apps=["rti-aiops"], callback_path="/auth-redirect.html"))
+            azure.assert_not_called()
 
     def test_source_selection_only_changes_aiops_in_both_live_build_files(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -413,6 +413,8 @@ def grant_commands(args, drop=False):
     tenant = guid(args.tenant_id or '', 'tenant id') if (args.tenant_id or args.apply) else '<TENANT_ID>'
     writer = guid(args.ledger_client_id or '', 'ledger client id') if (args.ledger_client_id or args.apply) else '<LEDGER_CLIENT_ID>'
     reader = guid(args.agent_identity_client_id or '', 'agent identity client id') if (args.agent_identity_client_id or args.apply) else '<AGENT_IDENTITY_CLIENT_ID>'
+    if not drop and writer == reader:
+        raise Error('The ledger writer must be separate from the read-only SRE Agent identity.')
     verb = '.drop' if drop else '.add'
     database = kql_name(args.database)
     principal = lambda client: f"('aadapp={client};{tenant}')"

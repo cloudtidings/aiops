@@ -13,10 +13,6 @@ services:
       - http://localhost:5184
       - http://localhost:5173
       - http://127.0.0.1:5173
-      - https://flat-clove-167bb64dc2-westus3.webapp.fabricapps.net
-      - https://rapid-river-68cbe7c404-australiaeast.webapp.fabricapps.net
-      - https://good-relic-cc463b68d4-australiaeast.webapp.fabricapps.net
-      - https://rich-haven-eeaf66ffbe-australiaeast.webapp.fabricapps.net
   data:
     enabled: false
   staticHosting:

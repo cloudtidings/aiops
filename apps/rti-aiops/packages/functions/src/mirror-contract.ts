@@ -1,6 +1,7 @@
-export const FABRIC = 'https://api.fabric.microsoft.com';
+import { FABRIC, GUID, record } from './fabric.ts';
+
+export { FABRIC, GUID, record };
 export const MIRROR_SKILL = 'azmon-mirroredcatalogs-operations-cli';
-export const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const endpoints = {
   catalogs: '',
@@ -27,10 +28,6 @@ export type MirrorResult =
 
 export function isMirrorAction(value: unknown): value is MirrorAction {
   return typeof value === 'string' && Object.hasOwn(endpoints, value);
-}
-
-export function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 export function isCatalog(row: unknown): row is Catalog {

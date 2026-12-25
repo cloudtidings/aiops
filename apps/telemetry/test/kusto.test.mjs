@@ -33,6 +33,9 @@ for (const platform of ['win32', 'linux']) {
     }));
     const { query } = await import(`../kusto.mjs?platform=${platform}`);
     const target = { uri: 'https://example.kusto.fabric.microsoft.com', database: 'observability' };
+    await assert.rejects(query('print connectivity=1', { ...target, uri: 'https://ingest-example.kusto.fabric.microsoft.com' }), /query URI/);
+    assert.equal(cli.mock.callCount(), 0);
+    assert.equal(request.mock.callCount(), 0);
     assert.deepEqual(await query('print connectivity=1', target), [{ connectivity: 1 }]);
     const [file, args] = cli.mock.calls[0].arguments;
     if (platform === 'win32') {

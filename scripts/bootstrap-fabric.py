@@ -203,12 +203,11 @@ def trusted_operation_url(location):
 
 
 def kusto_management_url(query_service_uri):
-    parsed = urllib.parse.urlsplit(query_service_uri)
-    if (parsed.scheme != "https" or not parsed.hostname
-            or not parsed.hostname.lower().endswith(".kusto.fabric.microsoft.com")
-            or parsed.username or parsed.password or parsed.query or parsed.fragment
-            or parsed.port not in (None, 443)):
-        raise FabricError("Refusing a Kusto management endpoint outside the Fabric query service.")
+    if not isinstance(query_service_uri, str) or not re.fullmatch(
+            r"https://(?!ingest-)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.kusto\.fabric\.microsoft\.com(?::443)?/?",
+            query_service_uri, re.IGNORECASE | re.ASCII):
+        raise FabricError("Refusing a Kusto management endpoint outside the Fabric query service. "
+                          "Use the HTTPS query URI, not an ingestion URI or a path.")
     return query_service_uri.rstrip("/") + "/v1/rest/mgmt"
 
 

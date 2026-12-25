@@ -37,6 +37,8 @@ SHORTCUTS = f"/workspaces/{WORKSPACE}/kqlDatabases/{DATABASE}/shortcuts"
 SETUP_ARGS = ["catalog", "--aiops", "--all-tables", "--apply", "--auth-mode", "ServicePrincipal",
               "--workspace-id", WORKSPACE, "--capacity-id", CAPACITY, "--tenant-id", WORKSPACE,
               "--app-id", ITEM, "--connection-id", CONNECTION, "--source-workspace-id", SOURCE, "--name", "mirror"]
+SP_ENV = {"AZMON_AUTH_MODE": "ServicePrincipal", "AZURE_TENANT_ID": CAPACITY, "AZURE_DEPLOYMENT_APP_ID": ITEM,
+          "FABRIC_WORKSPACE_ID": WORKSPACE, "LOG_ANALYTICS_WORKSPACE_ID": SOURCE, "AZMON_CONNECTION_ID": CONNECTION}
 
 
 def arguments(apply=False):
@@ -46,7 +48,7 @@ def arguments(apply=False):
     )
 
 
-class Client:
+class Client(catalog.bootstrap.FabricClient):
     def __init__(self, existing=None, source=SOURCE, tables=True, connections=None):
         self.item = existing
         self.source = source
@@ -292,7 +294,7 @@ class CatalogTests(unittest.TestCase):
         names = ["AppRequests", "Custom_CL"]
         expected = [{"name": name} for name in names]
         running = [dict(row, status="Running", schemaName="dbo") for row in expected]
-        with patch.object(catalog, "list_pages", side_effect=[expected, running[:1], expected, running]), \
+        with patch.object(client, "list_all", side_effect=[expected, running[:1], expected, running]), \
                 patch.object(catalog, "onelake_directories", side_effect=[["dbo"], names]):
             paths, pending = catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=True)
         client.sleep.assert_called_once()
@@ -300,10 +302,10 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(paths, {name: f"{ITEM}/Tables/dbo/{name}" for name in names})
         for statuses in ([], running[:1], running + [dict(running[0], name="Other")],
                          [running[0], dict(running[1], status="Failed")]):
-            with self.subTest(statuses=statuses), patch.object(catalog, "list_pages", side_effect=[expected, statuses]), \
+            with self.subTest(statuses=statuses), patch.object(client, "list_all", side_effect=[expected, statuses]), \
                     self.assertRaises(catalog.bootstrap.FabricError):
                 catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=False)
-        with patch.object(catalog, "list_pages", side_effect=[expected, running]), \
+        with patch.object(client, "list_all", side_effect=[expected, running]), \
                 patch.object(catalog, "onelake_directories", side_effect=[["dbo"], names[:1]]), \
                 self.assertRaises(catalog.bootstrap.FabricError):
             catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=False)
@@ -416,10 +418,10 @@ class CatalogTests(unittest.TestCase):
         client = Mock()
         client.clock.return_value = 0
         client.request.return_value = 200, {}, {"status": "Running"}
-        with patch.object(catalog, "list_pages", side_effect=[[], [], [], [], [], []]):
-            for attempt in ("initial", "final"):
-                with self.subTest(attempt=attempt), self.assertRaises(catalog.EmptyRootDiscovery):
-                    catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=True, setup_attempt=attempt)
+        client.list_all.return_value = []
+        for attempt in ("initial", "final"):
+            with self.subTest(attempt=attempt), self.assertRaises(catalog.EmptyRootDiscovery):
+                catalog.mirror_paths(client, WORKSPACE, CONNECTION, ITEM, apply=True, setup_attempt=attempt)
         client.sleep.assert_called_once_with(30)
         client.request.return_value = 200, {}, {"status": "Failed"}
         with self.assertRaisesRegex(catalog.bootstrap.FabricError, "not running"):
@@ -592,6 +594,26 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(catalog.bootstrap.FabricError, "Unexpected Fabric HTTP 200"):
                 catalog.create_shortcut(client, TARGET, "Heartbeat", path)
 
+    def test_missing_operation_after_acceptance_checks_the_shortcut_without_replaying_creation(self):
+        path = f"{ITEM}/Tables/dbo/Heartbeat"
+        for enabled in (True, False):
+            client = catalog.bootstrap.FabricClient(sleep=Mock())
+            client.request = Mock(side_effect=[
+                (202, {"x-ms-operation-id": SOURCE}, {}),
+                catalog.bootstrap.FabricOperationNotFound("Operation status not found", error_code="NotFound"),
+                (200, {}, shortcut("Heartbeat", enabled)),
+            ])
+            with self.subTest(enabled=enabled), contextlib.redirect_stdout(io.StringIO()):
+                if enabled:
+                    catalog.create_shortcut(client, TARGET, "Heartbeat", path)
+                else:
+                    with self.assertRaisesRegex(catalog.bootstrap.FabricError, "Heartbeat"):
+                        catalog.create_shortcut(client, TARGET, "Heartbeat", path)
+                self.assertEqual([call.args[:2] for call in client.request.call_args_list], [
+                    ("POST", SHORTCUTS), ("GET", f"{catalog.bootstrap.API_ROOT}/operations/{SOURCE}"),
+                    ("GET", SHORTCUTS + "/Heartbeat"),
+                ])
+
     def test_new_shortcut_must_also_be_registered_and_accelerated_in_kusto(self):
         client = Mock()
         ready = shortcut("Heartbeat", True)
@@ -682,10 +704,12 @@ class CatalogTests(unittest.TestCase):
                 return [table]
             return [{"Count": 1}]
 
-        with patch.object(catalog.bootstrap, "kusto_rows", side_effect=read), contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(catalog.bootstrap, "kusto_rows", side_effect=read), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
             for value in ([location], json.dumps([https])):
                 with self.subTest(value=value), patch.dict(table, ConnectionStrings=value):
-                    catalog.sync_eventhouse(client, TARGET, {"AppRequests": path}, apply=True)
+                    skipped = catalog.sync_eventhouse(client, TARGET, {"AppRequests": path}, apply=True)
+                    self.assertEqual(skipped, {"AppRequests"}, "a policy alone does not prove a KQL shortcut exists")
             table["Properties"] = json.dumps({"StorageConnectionStrings": [location]})
             for value in ([other], [location, other], [location.removesuffix(";impersonate")], "not-json"):
                 with self.subTest(value=value), patch.dict(table, ConnectionStrings=value), \
@@ -882,15 +906,30 @@ class CatalogTests(unittest.TestCase):
                 client.sleep.assert_not_called()
                 self.assertFalse(client.creates)
 
-    def test_pagination_without_continuation_uri_is_followed(self):
-        class Pages:
-            def request(self, method, path):
-                query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
-                if query.get("continuationToken") == ["next"]:
-                    return 200, {}, {"value": ["second"]}
-                return 200, {}, {"value": ["first"], "continuationToken": "next"}
+    def test_discovery_pagination_preserves_source_and_root_scope(self):
+        client = Client()
+        client.request = Mock(side_effect=[
+            (200, {}, {"value": [{"name": "First"}], "continuationToken": "a+/="}),
+            (200, {}, {"value": [{"name": "Second"}]}),
+        ])
+        rows = catalog.root_tables(client, f"/workspaces/{WORKSPACE}", CONNECTION)
+        self.assertEqual([row["name"] for row in rows], ["First", "Second"])
+        query = urllib.parse.urlsplit(client.request.call_args.args[1]).query
+        self.assertEqual(urllib.parse.parse_qs(query, keep_blank_values=True), {
+            "connectionId": [CONNECTION], "scope": [""], "continuationToken": ["a+/="],
+        })
 
-        self.assertEqual(catalog.list_pages(Pages(), "/connections?filter=x"), ["first", "second"])
+    def test_incomplete_catalog_listing_is_not_permission_to_create(self):
+        class IncompleteList(Client):
+            def request(self, method, path, body=None):
+                if path.endswith("/mirroredCatalogs"):
+                    return 202, {}, {"value": []}
+                return super().request(method, path, body)
+
+        client = IncompleteList()
+        with self.assertRaisesRegex(catalog.bootstrap.FabricError, "invalid list"):
+            self.deploy(arguments(apply=True), client)
+        self.assertFalse(client.creates)
 
     def test_workspace_lookup_uses_source_subscription_and_resource_group(self):
         response = subprocess.CompletedProcess([], 0, stdout=SOURCE + "\n")
@@ -944,6 +983,20 @@ class CatalogTests(unittest.TestCase):
             self.deploy(args, client)
         self.assertEqual(len(client.creates), 1)
 
+    def test_standalone_service_principal_requires_configured_ids_before_sign_in(self):
+        for key in SP_ENV.keys() - {"AZMON_AUTH_MODE"}:
+            env = SP_ENV.copy()
+            del env[key]
+            with self.subTest(missing=key), patch.dict(os.environ, env, clear=True), \
+                    patch.object(sys, "argv", ["catalog", "--apply"]), \
+                    patch.object(catalog, "verify_identity") as auth, \
+                    patch.object(catalog.bootstrap, "FabricClient", return_value=Client()) as fabric, \
+                    contextlib.redirect_stderr(io.StringIO()) as errors, contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(catalog.main(), 1)
+                self.assertIn(key, errors.getvalue())
+                auth.assert_not_called()
+                fabric.assert_not_called()
+
     def test_workspace_name_finds_connection_without_using_stale_id_environment(self):
         client = Client()
         argv = ["create-azmon-mirrored-catalog.py", "--log-analytics-workspace", "other-law",
@@ -951,7 +1004,7 @@ class CatalogTests(unittest.TestCase):
                 "--workspace-id", WORKSPACE, "--output-to-stderr"]
         stale = "55555555-5555-4555-8555-555555555555"
         with patch.object(sys, "argv", argv), \
-                patch.dict(os.environ, {"AZMON_AUTH_MODE": "ServicePrincipal", "AZMON_CONNECTION_ID": stale,
+                patch.dict(os.environ, {**SP_ENV, "AZMON_CONNECTION_ID": stale,
                                         "LOG_ANALYTICS_WORKSPACE_ID": stale}, clear=True), \
                 patch.object(catalog, "verify_identity"), \
                 patch.object(catalog, "resolve_source_workspace", return_value=SOURCE) as resolve, \
@@ -972,7 +1025,7 @@ class CatalogTests(unittest.TestCase):
                 "--resource-group", "other-rg", "--subscription", "subscription",
                 "--workspace-id", WORKSPACE, "--apply"]
         with patch.object(sys, "argv", argv), \
-                patch.dict(os.environ, {"AZMON_AUTH_MODE": "ServicePrincipal"}, clear=True), \
+                patch.dict(os.environ, SP_ENV, clear=True), \
                 patch.object(catalog, "verify_identity"), \
                 patch.object(catalog, "resolve_source_workspace", return_value=SOURCE), \
                 patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
@@ -989,7 +1042,7 @@ class CatalogTests(unittest.TestCase):
                 "--resource-group", "rg", "--subscription", "sub",
                 "--workspace-id", WORKSPACE, "--connection-id", CONNECTION]
         with patch.object(sys, "argv", argv), \
-                patch.dict(os.environ, {"AZMON_AUTH_MODE": "ServicePrincipal"}, clear=True), \
+                patch.dict(os.environ, SP_ENV, clear=True), \
                 patch.object(catalog, "verify_identity"), \
                 patch.object(catalog, "resolve_source_workspace", return_value=SOURCE), \
                 patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
@@ -1033,7 +1086,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_signin_progress_is_printed_before_identity_check(self):
         with patch.object(sys, "argv", ["create-azmon-mirrored-catalog.py"]), \
-                patch.dict(os.environ, {"AZMON_AUTH_MODE": "ServicePrincipal"}, clear=True), \
+                patch.dict(os.environ, SP_ENV, clear=True), \
                 patch.object(catalog, "verify_identity", side_effect=catalog.bootstrap.FabricError("Sign-in failed")), \
                 contextlib.redirect_stdout(io.StringIO()) as output, \
                 contextlib.redirect_stderr(io.StringIO()) as error:
@@ -1049,7 +1102,7 @@ class CatalogTests(unittest.TestCase):
                 "--workspace-id", WORKSPACE, "--connection-id", CONNECTION,
                 "--source-workspace-id", SOURCE, "--name", "mirror"]
         with patch.object(sys, "argv", argv), \
-                patch.dict(os.environ, {"AZMON_AUTH_MODE": "ServicePrincipal"}, clear=True), \
+                patch.dict(os.environ, SP_ENV, clear=True), \
                 patch.object(catalog, "verify_identity"), \
                 patch.object(catalog.bootstrap, "FabricClient", return_value=client), \
                 contextlib.redirect_stdout(io.StringIO()) as output, \
@@ -1062,7 +1115,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_output_to_stderr_preserves_errors(self):
         with patch.object(sys, "argv", ["create-azmon-mirrored-catalog.py", "--output-to-stderr"]), \
-                patch.dict(os.environ, {"AZMON_AUTH_MODE": "ServicePrincipal"}, clear=True), \
+                patch.dict(os.environ, SP_ENV, clear=True), \
                 patch.object(catalog, "verify_identity", side_effect=catalog.bootstrap.FabricError("Sign-in failed")), \
                 contextlib.redirect_stdout(io.StringIO()) as output, \
                 contextlib.redirect_stderr(io.StringIO()) as error:

@@ -110,9 +110,7 @@ def eventhouse_settings(workspace_id):
         raise Error("The bootstrapped Eventhouse and the selected Rayfin app must share a workspace.")
     uri = required_env("KUSTO_CLUSTER_URI")
     database = required_env("KUSTO_DATABASE")
-    if not re.fullmatch(r"https://(?!ingest-)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.kusto\.fabric\.microsoft\.com(?::443)?/?",
-                        uri, re.IGNORECASE | re.ASCII):
-        raise Error("Expected a Fabric Eventhouse HTTPS query endpoint in KUSTO_CLUSTER_URI.")
+    bootstrap.kusto_management_url(uri)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}", database):
         raise Error("Invalid Eventhouse database name in KUSTO_DATABASE.")
     return {"AIOPS_KQL_QUERY_URI": uri.rstrip("/"), "AIOPS_KQL_DATABASE": database}

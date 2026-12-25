@@ -16,10 +16,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-
 import azmon
 from azmon import SOURCE_TYPE
-from azure_deployment import bootstrap
+from azure_deployment import bootstrap, required_env
 
 AIOPS_TABLES = ("AppRequests", "AppTraces", "ContainerLogV2")
 ONELAKE = "onelake.dfs.fabric.microsoft.com"
@@ -75,33 +74,15 @@ def resolve_source_workspace(name, resource_group, subscription):
         raise bootstrap.FabricError("Azure CLI did not return a valid Log Analytics workspace ID.") from exc
 
 
-def list_pages(client, path):
-    items = []
-    current = path
-    seen = set()
-    while current:
-        url = bootstrap.validate_api_url(current)
-        if url in seen:
-            raise bootstrap.FabricError("Fabric returned a repeated pagination URL.")
-        seen.add(url)
-        _, _, page = client.request("GET", url)
-        if not isinstance(page, dict) or not isinstance(page.get("value"), list):
-            raise bootstrap.FabricError("Fabric returned an invalid list response.")
-        items.extend(page["value"])
-        continuation = page.get("continuationUri")
-        token = page.get("continuationToken")
-        if continuation:
-            current = bootstrap.validate_api_url(continuation)
-        elif token:
-            separator = "&" if "?" in path else "?"
-            current = path + separator + urllib.parse.urlencode({"continuationToken": token})
-        else:
-            current = None
-    return items
+def configured_id(setting):
+    try:
+        return bootstrap.uuid_argument(required_env(setting))
+    except argparse.ArgumentTypeError as exc:
+        raise bootstrap.FabricError(f"{setting} must be a UUID.") from exc
 
 
 def find_connection(client, source_workspace_id, mode=azmon.DEFAULT_AUTH_MODE):
-    connection = azmon.matching_connection(list_pages(client, "/connections"), source_workspace_id, mode)
+    connection = azmon.matching_connection(client.list_all("/connections"), source_workspace_id, mode)
     if not connection:
         raise bootstrap.FabricError(
             f"No matching {mode} connection is visible to the signed-in identity. "
@@ -134,15 +115,12 @@ def resolve_target(args, client):
         if not args.connection_id:
             print("Finding an existing Azure Monitor connection...", flush=True)
             args.connection_id = find_connection(client, source_id, args.auth_mode)
-        args.name = args.name or os.environ.get("AZMON_CATALOG_NAME") or f"azmon-{args.log_analytics_workspace}-mirrored-catalog"
+        default_name = f"azmon-{args.log_analytics_workspace}-mirrored-catalog"
     else:
-        args.source_workspace_id = args.source_workspace_id or bootstrap.uuid_argument(
-            os.environ.get("LOG_ANALYTICS_WORKSPACE_ID", "a1837b7d-3358-4d2d-9f7d-9b478f57b826")
-        )
-        args.connection_id = args.connection_id or bootstrap.uuid_argument(
-            os.environ.get("AZMON_CONNECTION_ID", "43671e9f-32c0-45af-a2ed-2e29e47baa8a")
-        )
-        args.name = args.name or os.environ.get("AZMON_CATALOG_NAME", "azmon-law-mirrored-catalog")
+        default_name = "azmon-law-mirrored-catalog"
+    args.name = args.name or os.environ.get("AZMON_CATALOG_NAME") or default_name
+    if not args.name.strip():
+        raise bootstrap.FabricError("The mirrored catalog name must not be blank.")
 
 
 def discover_aiops(client, workspace_path, connection_id, scope):
@@ -154,7 +132,7 @@ def discover_aiops(client, workspace_path, connection_id, scope):
 
     base = workspace_path + "/catalogmirroring/"
     query = urllib.parse.urlencode({"connectionId": connection_id, "recursive": "true"})
-    pending = list_pages(client, base + "scopes?" + query)
+    pending = client.list_all(base + "scopes?" + query)
     selected = []
     while pending:
         node = pending.pop()
@@ -166,7 +144,7 @@ def discover_aiops(client, workspace_path, connection_id, scope):
     if len(selected) != 1 or selected[0].get("isSelectable") != "Selectable":
         raise bootstrap.FabricError("The requested scope is missing, ambiguous or not selectable.")
     query = urllib.parse.urlencode({"connectionId": connection_id, "scope": scope or [""]}, doseq=True)
-    tables = list_pages(client, base + "tables?" + query)
+    tables = client.list_all(base + "tables?" + query)
     found = {}
     for table in tables:
         if not isinstance(table, dict) or not isinstance(table.get("name"), str) or not table["name"].strip():
@@ -275,8 +253,7 @@ def verify_eventhouse_target(client, workspace_id, target):
         raise bootstrap.FabricError("Invalid database or Eventhouse ID in the bootstrap output.") from exc
     uri = target["queryServiceUri"]
     bootstrap.kusto_management_url(uri)
-    if (target["workspaceId"].lower() != workspace_id or not re.fullmatch(r"[A-Za-z0-9_.-]+", target["databaseName"])
-            or urllib.parse.urlsplit(uri).path not in ("", "/")):
+    if target["workspaceId"].lower() != workspace_id or not re.fullmatch(r"[A-Za-z0-9_.-]+", target["databaseName"]):
         raise bootstrap.FabricError("Unexpected Eventhouse workspace, database name or query endpoint.")
     _, _, item = client.request("GET", f"/workspaces/{workspace_id}/kqlDatabases/{database_id}")
     properties = item.get("properties") or {}
@@ -328,7 +305,7 @@ def onelake_directories(client, workspace_id, directory):
 
 def root_tables(client, workspace_path, connection_id):
     query = urllib.parse.urlencode({"connectionId": connection_id, "scope": ""})
-    return list_pages(client, workspace_path + "/catalogmirroring/tables?" + query)
+    return client.list_all(workspace_path + "/catalogmirroring/tables?" + query)
 
 
 def tables_by_name(rows):
@@ -382,7 +359,7 @@ def mirror_paths(client, workspace_id, connection_id, catalog_id, apply=False, *
                 raise FirstSyncPending(message + ".")
         else:
             expected = tables_by_name(root_tables(client, workspace, connection_id))
-            mirrored = tables_by_name(list_pages(client, catalog + "/tablesMirroringStatus"))
+            mirrored = tables_by_name(client.list_all(catalog + "/tablesMirroringStatus"))
             if can_defer and not expected and not mirrored:
                 raise EmptyRootDiscovery("No Log Analytics tables found for the running catalog.")
             pending = expected.keys() ^ mirrored.keys()
@@ -471,6 +448,8 @@ def create_shortcut(client, target, name, path):
         client.mutate("POST", collection, {
             "name": name, "target": {"oneLake": source}, "enableQueryAcceleration": True,
         }, expected_status=201)
+    except bootstrap.FabricOperationNotFound:
+        print(f"{name}: creation accepted but operation status unavailable. Checking the shortcut.", flush=True)
     except bootstrap.FabricError as exc:
         if exc.error_code != "FailureToReserveTableShortcutName":
             raise
@@ -560,11 +539,11 @@ def sync_eventhouse(client, target, paths, apply=False):
         if policy is None:
             action = "create accelerated KQL shortcut"
             missing.append(name)
-        elif policy.get("IsEnabled") is True:
-            action = "reuse"
         elif name not in shortcuts:
             action = "skip: plain external table"
             plain.add(name)
+        elif policy.get("IsEnabled") is True:
+            action = "reuse"
         else:
             action = "enable shortcut acceleration"
             settings = {"IsEnabled": True}
@@ -667,7 +646,7 @@ def ensure_catalog(args, client, workspace, connection):
                           "apply": args.apply}, indent=2), flush=True)
     catalogs_path = workspace_path + "/mirroredCatalogs"
     print("Checking for existing mirrored catalogs...", flush=True)
-    catalogs = list_pages(client, catalogs_path)
+    catalogs = client.list_all(catalogs_path)
     matching = []
     for catalog in catalogs:
         properties = catalog.get("properties") or {}
@@ -700,7 +679,7 @@ def ensure_catalog(args, client, workspace, connection):
     if not restricted:
         print("Discovering source tables...", flush=True)
         connection_query = urllib.parse.urlencode({"connectionId": args.connection_id, "recursive": "true"})
-        scopes = list_pages(client, workspace_path + "/catalogmirroring/scopes?" + connection_query)
+        scopes = client.list_all(workspace_path + "/catalogmirroring/scopes?" + connection_query)
         root = [scope for scope in scopes
                 if scope.get("fullyQualifiedScope") == [] and scope.get("isSelectable") == "Selectable"]
         if len(root) != 1:
@@ -820,18 +799,15 @@ def main():
         os.environ["AZURE_CONFIG_DIR"] = os.environ["FABRIC_SP_PROFILE"]
     try:
         if not args.aiops:
-            if workspace_auth:
-                if not args.log_analytics_workspace and not (args.source_workspace_id and args.connection_id):
-                    parser.error("WorkspaceIdentity requires --log-analytics-workspace or explicit source and connection IDs.")
-                args.workspace_id = args.workspace_id or bootstrap.uuid_argument(os.environ["FABRIC_WORKSPACE_ID"])
-                args.tenant_id = args.tenant_id or bootstrap.uuid_argument(os.environ["AZURE_TENANT_ID"])
-            else:
-                args.workspace_id = args.workspace_id or bootstrap.uuid_argument(
-                    os.environ.get("FABRIC_WORKSPACE_ID", "52f07f91-f730-473a-8117-b7bb61ecdcd2"))
-                args.tenant_id = args.tenant_id or bootstrap.uuid_argument(
-                    os.environ.get("AZURE_TENANT_ID", "0e3a70ba-c59d-43d2-b4d0-91f9cb142532"))
-                args.app_id = args.app_id or bootstrap.uuid_argument(
-                    os.environ.get("AZURE_DEPLOYMENT_APP_ID", "4e319d9a-1e92-47a6-9660-feacd92f87a9"))
+            if workspace_auth and not args.log_analytics_workspace and not (args.source_workspace_id and args.connection_id):
+                parser.error("WorkspaceIdentity requires --log-analytics-workspace or explicit source and connection IDs.")
+            args.workspace_id = args.workspace_id or configured_id("FABRIC_WORKSPACE_ID")
+            args.tenant_id = args.tenant_id or configured_id("AZURE_TENANT_ID")
+            if not workspace_auth:
+                args.app_id = args.app_id or configured_id("AZURE_DEPLOYMENT_APP_ID")
+                if args.log_analytics_workspace is None:
+                    args.source_workspace_id = args.source_workspace_id or configured_id("LOG_ANALYTICS_WORKSPACE_ID")
+                    args.connection_id = args.connection_id or configured_id("AZMON_CONNECTION_ID")
         output = contextlib.redirect_stdout(sys.stderr) if args.output_to_stderr else contextlib.nullcontext()
         with output:
             caller = "user" if workspace_auth else "service principal"

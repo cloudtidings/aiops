@@ -6,15 +6,18 @@ export interface LiveConfig {
 
 export const KUSTO_SCOPE = 'https://kusto.kusto.windows.net/user_impersonation';
 
-/** Deliberately excludes arbitrary hosts so a config typo cannot receive a token. */
-export function validateTarget(uri: string, database: string): LiveConfig['target'] {
+export function validateKustoUri(uri: string): string {
   const url = new URL(uri);
-  if (url.protocol !== 'https:' || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.kusto\.fabric\.microsoft\.com$/i.test(url.hostname)
+  if (url.protocol !== 'https:' || !/^(?!ingest-)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.kusto\.fabric\.microsoft\.com$/i.test(url.hostname)
     || url.username || url.password || url.search || url.hash || url.port || !/^\/?$/.test(url.pathname)) {
-    throw new Error('Live telemetry requires an HTTPS Fabric Eventhouse cluster URL.');
+    throw new Error('Expected an HTTPS Fabric Eventhouse query URI, not an ingestion URI or a path.');
   }
+  return url.origin;
+}
+
+export function validateTarget(uri: string, database: string): LiveConfig['target'] {
   if (!database.trim()) throw new Error('Live telemetry requires a Kusto database.');
-  return { uri: url.origin, database: database.trim() };
+  return { uri: validateKustoUri(uri), database: database.trim() };
 }
 
 export function readLiveConfig(env: Record<string, unknown>): { config: LiveConfig | null; error: string | null } {

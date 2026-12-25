@@ -18,17 +18,16 @@ class RtiAiopsDeployIdentityTests(unittest.TestCase):
         self.assertEqual(top_level(AIOPS_YML, 'id'), 'rti-aiops-app')
         self.assertNotEqual(top_level(AIOPS_YML, 'id'), top_level(ONCALL_YML, 'id'))
 
-    def test_no_hosted_origin_is_committed_for_aiops(self):
-        text = AIOPS_YML.read_text(encoding='utf-8')
-        uncommented = '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('#'))
-        self.assertNotIn('fabricapps.net', uncommented)
-        uris = re.findall(r'^\s*-\s*(https?://\S+)\s*$', uncommented, re.MULTILINE)
-        self.assertTrue(uris)
-        for uri in uris:
-            self.assertRegex(uri, r'^http://(localhost|127\.0\.0\.1):\d+$')
-        oncall_hosted = set(re.findall(r'https://\S+\.fabricapps\.net', ONCALL_YML.read_text(encoding='utf-8')))
-        for origin in oncall_hosted:
-            self.assertNotIn(origin, text)
+    def test_only_local_redirects_are_committed_for_both_apps(self):
+        for config in (AIOPS_YML, ONCALL_YML):
+            with self.subTest(app=config.parents[1].name):
+                text = config.read_text(encoding='utf-8')
+                uncommented = '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('#'))
+                self.assertNotIn('fabricapps.net', uncommented)
+                uris = re.findall(r'^\s*-\s*(https?://\S+)\s*$', uncommented, re.MULTILINE)
+                self.assertTrue(uris)
+                for uri in uris:
+                    self.assertRegex(uri, r'^http://(localhost|127\.0\.0\.1):\d+$')
 
     def test_documented_up_commands_target_the_item_for_the_app_directory(self):
         commands = {'rti-oncall': [], 'rti-aiops': []}

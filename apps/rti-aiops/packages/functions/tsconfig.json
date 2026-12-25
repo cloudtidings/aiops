@@ -15,7 +15,8 @@
   },
   "include": [
     "src/**/*",
-    "../../../oncall/src/**/*"
+    "../../../oncall/src/**/*",
+    "../../../telemetry/client/live-config.ts"
   ],
   "exclude": [
     "dist",

@@ -247,8 +247,10 @@ class BootstrapTests(unittest.TestCase):
     def test_untrusted_kusto_management_endpoint_is_rejected(self):
         opener = QueueOpener([])
         client = bootstrap.FabricClient(kusto_token_provider=lambda: "should-not-be-requested", opener=opener)
-        with self.assertRaises(bootstrap.FabricError):
-            client.execute_schema_commands("https://evil.example.com", "db", [".show tables"])
+        for uri in ("https://evil.example.com", "https://Ingest-cluster.z0.kusto.fabric.microsoft.com",
+                    "https://cluster.z0.kusto.fabric.microsoft.com/database"):
+            with self.subTest(uri=uri), self.assertRaises(bootstrap.FabricError):
+                client.execute_schema_commands(uri, "db", [".show tables"])
         self.assertEqual(opener.requests, [])
 
     def test_partial_kusto_results_never_authorize_registration_or_later_commands(self):

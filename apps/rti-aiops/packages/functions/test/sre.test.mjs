@@ -32,6 +32,17 @@ test('an unconfigured integration reports secret names only and never starts any
   assert.equal(net.calls.length, 0);
 });
 
+test('the trigger caller cannot also be the investigation ledger writer', async () => {
+  const shared = 'abcdef01-2222-4333-8444-555555555555';
+  const run = setup({ secrets: { ...SECRETS, SRE_CALLER_CLIENT_ID: shared, SRE_LEDGER_CLIENT_ID: shared.toUpperCase() } });
+  const report = (await run.call(status)).status;
+  assert.equal(report.configured, false);
+  assert.deepEqual(report.missing, ['SRE_CALLER_CLIENT_ID', 'SRE_LEDGER_CLIENT_ID']);
+  assert.equal((await run.call(investigate())).code, 'not_configured');
+  assert.equal(run.net.calls.length, 0);
+  assert.equal(run.ledger.appends.length, 0);
+});
+
 test('nothing is posted to a trigger whose Review mode has not been attested for that host and trigger', async () => {
   const { SRE_TRIGGER_REVIEW_VERIFIED: _omitted, ...without } = SECRETS;
   const cases = {
@@ -404,6 +415,25 @@ test('status reports readiness, native agent links and every failure mode distin
   }
   const duplicate = setup({ handlers: { fabric: () => json({ value: [{ id: GUIDS.dataAgent, displayName: 'aiops-dataagent', type: 'DataAgent' }, { id: GUIDS.opsAgent, displayName: 'aiops-dataagent', type: 'DataAgent' }] }) } });
   assert.equal((await duplicate.call(status)).status.dataAgent.state, 'unavailable', 'an ambiguous name never produces a link');
+});
+
+test('agent links require a complete listing, including continuation URI pages and the original type filter', async () => {
+  const agent = { id: GUIDS.dataAgent, displayName: 'aiops-dataagent', type: 'DataAgent' };
+  const run = setup({ handlers: { fabric: ({ url }) => {
+    const { searchParams, origin, pathname } = new URL(url);
+    if (searchParams.get('type') !== agent.type) return json({ value: [] });
+    if (searchParams.get('continuationToken') === 'a+/=') return json({ value: [agent] });
+    return json({ value: [], continuationUri: `${origin}${pathname}?continuationToken=a%2B%2F%3D` });
+  } } });
+  assert.equal((await run.call(status)).status.dataAgent.state, 'found');
+  assert.equal(run.net.count('items?type=DataAgent'), 2);
+
+  let page = 0;
+  const truncated = setup({ handlers: { fabric: ({ url }) => url.includes('type=DataAgent')
+    ? json({ value: page === 0 ? [agent] : [], continuationToken: `next-${++page}` }) : json({ value: [] }) } });
+  const report = (await truncated.call(status)).status;
+  assert.deepEqual([report.dataAgent.state, report.dataAgent.url], ['unavailable', null]);
+  assert.equal(page, 10);
 });
 
 test('unexpected failures are sanitized', async () => {

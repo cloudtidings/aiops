@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { FABRIC, GUID, listFabric } from './fabric.js';
+import { MIRROR_SKILL } from './mirror-contract.js';
 import {
   SRE_CONTRACT_VERSION, THREAD_STATUSES,
   type AgentLink, type InvestigateOutcome, type InvestigationContext, type InvestigationRecord, type LedgerState,
@@ -9,8 +11,6 @@ import { buildTriggerPayload, parseRequest } from './sre-validate.js';
 import { getThread, postTrigger, TokenProvider, type Fetcher } from './sre-agent-client.js';
 import { KustoLedger, LedgerError, type Ledger, type LedgerRow } from './sre-ledger.js';
 
-const FABRIC_API = 'https://api.fabric.microsoft.com/v1';
-const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A Requested row younger than this belongs to a request that is probably still running. */
 export const IN_FLIGHT_MS = 2 * 60_000;
 const PERSIST_ATTEMPTS = 3;
@@ -148,22 +148,15 @@ export class SreAgentService {
       try {
         if (!GUID.test(this.env.workspaceId)) return { name, state: 'unavailable', url: null };
         const token = this.env.fabricToken();
-        const matches: string[] = [];
-        let continuation: string | undefined;
-        for (let page = 0; page < 10; page++) {
-          const response = await this.fetcher(`${FABRIC_API}/workspaces/${this.env.workspaceId}/items?type=${type}${continuation ? `&continuationToken=${encodeURIComponent(continuation)}` : ''}`, {
-            redirect: 'error', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, signal: AbortSignal.timeout(10_000),
-          });
-          if (!response.ok) return { name, state: 'unavailable', url: null };
-          const body = await response.json() as { value?: { id?: string; displayName?: string; type?: string }[]; continuationToken?: string };
-          if (!Array.isArray(body.value)) return { name, state: 'unavailable', url: null };
-          for (const item of body.value) if (item.type === type && item.displayName === name && typeof item.id === 'string' && GUID.test(item.id)) matches.push(item.id);
-          continuation = body.continuationToken;
-          if (!continuation) break;
-        }
+        const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json', 'x-ms-fabric-skill': MIRROR_SKILL };
+        const signal = AbortSignal.timeout(10_000);
+        const url = `${FABRIC}/v1/workspaces/${this.env.workspaceId}/items?type=${type}`;
+        const items = await listFabric(url, (page) => this.fetcher(page, { redirect: 'error', headers, signal }), 10);
+        const matches = items.filter((item) => item.type === type && item.displayName === name);
         if (matches.length === 0) return { name, state: 'missing', url: null };
-        if (matches.length > 1) return { name, state: 'unavailable', url: null };
-        return { name, state: 'found', url: `https://app.fabric.microsoft.com/groups/${this.env.workspaceId}/${segment}/${matches[0]}` };
+        const id = matches[0].id;
+        if (matches.length > 1 || typeof id !== 'string' || !GUID.test(id)) return { name, state: 'unavailable', url: null };
+        return { name, state: 'found', url: `https://app.fabric.microsoft.com/groups/${this.env.workspaceId}/${segment}/${id}` };
       } catch {
         return { name, state: 'unavailable', url: null };
       }

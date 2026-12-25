@@ -598,6 +598,14 @@ class KqlAndGrantTests(unittest.TestCase):
             code = s.main(['--stage', 'grants', '--apply', '--tenant-id', ids[0], '--ledger-client-id', ids[1], '--agent-identity-client-id', ids[2]], client=client)
         self.assertEqual((code, len(client.schema_runs)), (0, 3))
 
+    def test_grants_never_make_the_read_only_agent_the_ledger_writer(self):
+        writer = 'abcdef01-2222-4333-8444-555555555555'
+        args = args_for('--stage', 'grants', '--apply', '--tenant-id', str(uuid.uuid4()),
+                        '--ledger-client-id', writer, '--agent-identity-client-id', writer.upper())
+        with self.assertRaisesRegex(s.Error, 'ledger.*identity'):
+            s.grant_commands(args)
+        self.assertTrue(all(c.startswith('.drop') for c in s.grant_commands(args, drop=True)))
+
     def test_rollback_drops_grants_keeps_the_ledger_and_only_deletes_managed_agents(self):
         ids = [str(uuid.uuid4()) for _ in range(3)]
         base = ['--stage', 'rollback', '--apply', '--tenant-id', ids[0], '--ledger-client-id', ids[1], '--agent-identity-client-id', ids[2]]
