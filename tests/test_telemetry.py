@@ -334,8 +334,9 @@ RUMBrowserEvents()
     def test_mirrored_tables_use_source_type_and_preserve_dashboard_fields(self):
         body = (ROOT / "fabric/rum-mirror.kql").read_text().split(
             "RUMEvents(lookback:timespan=24h) {", 1)[1].split("\n}", 1)[0]
-        for table in ("AppEvents", "AppPageViews", "AppBrowserTimings", "AppDependencies", "AppExceptions"):
-            body = body.replace(f"({table} |", f"(Sample{table} |")
+        body, replacements = re.subn(r"\bexternal_table\('(\w+)'\)", r"Sample\1", body)
+        self.assertEqual(replacements, 5)
+        self.assertNotIn("external_table", body)
         normalized = (ROOT / "fabric/rum.kql").read_text().split(
             "RUMBrowserEvents(lookback:timespan=24h) {", 1)[1].split("\n}", 1)[0]
         query = """

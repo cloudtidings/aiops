@@ -1,4 +1,4 @@
-"""Checks fabric/sre-agent.kql against the real fabric/aiops-monitoring.kql.
+"""Checks SRE Agent, monitoring and mirrored RUM functions against their KQL contracts.
 
 The static tests read both files. The analyzer tests run tests/kql_check, which parses and binds the actual
 function definitions with Kusto.Language (tables from fabric/schema.kql), so the columns each function returns
@@ -119,10 +119,10 @@ class AnalyzerTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=300, env=cls.env)
 
     def analyze_copy(self, transform=lambda name, text: text):
-        """Runs the analyzer on a temporary copy of the three KQL files, each passed through transform."""
+        """Runs the analyzer on a temporary copy of the KQL files, each passed through transform."""
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / 'fabric').mkdir()
-            for name in ('schema.kql', 'aiops-monitoring.kql', 'sre-agent.kql'):
+            for name in ('schema.kql', 'aiops-monitoring.kql', 'sre-agent.kql', 'rum-mirror.kql'):
                 text = (ROOT / 'fabric' / name).read_text(encoding='utf-8')
                 (Path(folder) / 'fabric' / name).write_text(transform(name, text), encoding='utf-8')
             return self.analyze(folder)
@@ -166,6 +166,16 @@ class AnalyzerTests(unittest.TestCase):
         for name in ('AiopsLogs', 'AiopsRequests', 'AiopsRequestSources', *functions(SRE)):
             self.assertIn(name, self.result)
             self.assertEqual(self.result[name]['errors'], [], name)
+
+    def test_rum_mirror_binds_against_shortcuts_and_preserves_the_dashboard_schema(self):
+        # Kusto.Language also accepts bare external table names; Eventhouse shortcuts require external_table().
+        body = functions((ROOT / 'fabric/rum-mirror.kql').read_text(encoding='utf-8'))['RUMEvents']
+        self.assertCountEqual(re.findall(r"\bexternal_table\('(\w+)'\)", body), (
+            'AppEvents', 'AppPageViews', 'AppBrowserTimings', 'AppDependencies', 'AppExceptions',
+        ))
+        self.assertEqual(self.columns('RUMEvents'), {
+            'Timestamp': 'datetime', 'Type': 'string', 'Properties': 'dynamic', 'Record': 'dynamic',
+        })
 
     def test_app_monitoring_and_agent_schemas_are_stable_as_mirrors_appear(self):
         for missing in (('AppRequests', 'AppTraces', 'ContainerLogV2'), ('AppRequests',), ('AppTraces', 'ContainerLogV2')):

@@ -1,8 +1,6 @@
 // Analyzes the real KQL in this repository with the same parser and binder that Kusto tools use.
-// Tables come from fabric/schema.kql and the .create-merge commands in the files themselves. Functions are
-// the actual definitions in fabric/aiops-monitoring.kql and fabric/sre-agent.kql, so a column that a function
-// really returns (or does not) is reported from the source of truth. Only the three Azure Monitor external
-// tables are declared here, with the few columns the monitoring functions read without column_ifexists.
+// Tables come from fabric/schema.kql and the .create-merge commands in the files themselves. Azure Monitor
+// shortcuts are external tables, declared here with only the columns the functions require.
 // Usage: dotnet run --project tests/kql_check -- <repo root> [external table names to omit...].
 using System.Text;
 using System.Text.Json;
@@ -19,12 +17,17 @@ internal static class Program
         ("AppTraces", "TimeGenerated: datetime, Message: string"),
         ("AppRequests", "TimeGenerated: datetime, DurationMs: real, Success: bool"),
         ("ContainerLogV2", "TimeGenerated: datetime, LogMessage: string"),
+        ("AppEvents", "TimeGenerated: datetime"),
+        ("AppPageViews", "TimeGenerated: datetime"),
+        ("AppBrowserTimings", "TimeGenerated: datetime"),
+        ("AppDependencies", "TimeGenerated: datetime"),
+        ("AppExceptions", "TimeGenerated: datetime"),
     };
 
     public static int Main(string[] args)
     {
         var root = args.Length > 0 ? args[0] : ".";
-        var files = new[] { "fabric/schema.kql", "fabric/aiops-monitoring.kql", "fabric/sre-agent.kql" };
+        var files = new[] { "fabric/schema.kql", "fabric/aiops-monitoring.kql", "fabric/sre-agent.kql", "fabric/rum-mirror.kql" };
         var tables = new List<Symbol>();
         var functions = new List<FunctionDef>();
         foreach (var file in files)

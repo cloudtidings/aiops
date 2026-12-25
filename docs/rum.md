@@ -244,12 +244,19 @@ The preview exposes only new data, requires tenant enablement, and makes all
 tables in the connected workspace available regardless of Azure Monitor
 table-level protections. Some system columns, including `Type`, are unavailable,
 and data purges require separate Azure Monitor and lake purge operations. Review
-workspace isolation and access before using it. This repository implements and
-estimates the separately provisioned Event Hubs path below; it does not
-provision or estimate the preview alternative. The optional
-[`rum-mirror.kql`](../fabric/rum-mirror.kql) stages a replacement RUM source
-for the five mirrored tables. Apply it only after the shortcuts are queryable
-and their data and access have been verified; it is not deployed by default.
+workspace isolation and access before using it. The RUM deployment and cost
+estimate below cover the Event Hubs path. The separate
+[catalog sync](deployment.md#use-the-existing-eventhouse) can create accelerated
+KQL shortcuts for **all** ready tables in the selected workspace, not just RUM.
+
+To switch the dashboard source, first verify access and data for `AppEvents`,
+`AppPageViews`, `AppBrowserTimings`, `AppDependencies` and `AppExceptions` in
+the target database. Query each shortcut as an external table, for example
+`external_table('AppEvents') | take 1`. After all five checks pass, apply
+[`rum-mirror.kql`](../fabric/rum-mirror.kql) **after** the standard RUM schema.
+It replaces `RUMEvents()` rather than combining the two feeds. Setup does not
+switch sources automatically. Reapplying [`rum.kql`](../fabric/rum.kql)
+restores the Event Hubs source.
 
 ## Costs, privacy, and network boundaries
 
