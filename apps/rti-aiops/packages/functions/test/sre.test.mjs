@@ -115,6 +115,7 @@ test('an accepted trigger is recorded as Accepted, not Completed, and sends only
   assert.equal(result.threadId, 'thread-1');
   assert.equal(result.threadUrl, 'https://sre.azure.com/agents/fixture/threads/thread-1');
   assert.deepEqual(ledger.appends, ['Requested', 'Accepted']);
+  assert.ok(ledger.rows.every((row) => row.triggerName === 'aiops-http-trigger'));
 
   const [trigger] = triggerCalls(net);
   assert.equal(triggerCalls(net).length, 1);
@@ -130,6 +131,17 @@ test('an accepted trigger is recorded as Accepted, not Completed, and sends only
   const logins = net.calls.filter((item) => item.url.includes('login.microsoftonline.com'));
   assert.deepEqual([...new Set(logins.map((item) => item.clientId))], [GUIDS.caller]);
   assert.ok(!JSON.stringify(result).includes('token-for'), 'tokens never leave the function');
+});
+
+test('a trigger name labels the attempt without changing its destination or relabeling later revisions', async () => {
+  const run = setup({ secrets: { ...SECRETS, SRE_TRIGGER_NAME: 'existing-review' } });
+  const started = await run.call(investigate());
+  assert.equal(triggerCalls(run.net)[0].url, SECRETS.SRE_TRIGGER_URL);
+  const refresh = JSON.stringify({ operation: 'refresh', investigationId: started.record.investigationId });
+  const updated = await run.call(refresh, { readSecret: secretReader() });
+  assert.equal(updated.record.status, 'Running');
+  assert.deepEqual(run.ledger.rows.map((row) => row.triggerName), ['existing-review', 'existing-review', 'existing-review']);
+  assert.doesNotMatch(JSON.stringify([started, updated]), /existing-review|trigger-fixture/);
 });
 
 test('requests for the same page never create a second thread', async () => {

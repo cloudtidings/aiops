@@ -165,8 +165,8 @@ Boundaries enforced in code:
   rule id, a signal and level from fixed lists, a time window of at most 24
   hours, and at most five trace ids. No tokens, personal data, user text, raw
   logs, rule messages, titles or URLs are sent.
-- **Review is attested per agent host and trigger.** The trigger's run mode is data
-  plane and not visible through ARM, so no code can check it. The function posts to a
+- **Review is attested per agent host and trigger.** Setup can read the trigger's
+  data-plane metadata, but that check is not an attestation. The function posts to a
   trigger only when the secret `SRE_TRIGGER_REVIEW_VERIFIED` equals
   `review-verified:<agent host>:<trigger id>`, built from the lowercase host and the
   last path segment of the validated `SRE_TRIGGER_URL`. You set it after confirming
@@ -301,7 +301,7 @@ python scripts\provision-sre-agent.py --subscription-id $sub --stage verify --li
 - `verify` reads the agent back and fails on a run mode other than Review, an access
   level other than Low, a different identity, or a missing or unexpected role on
   the managed identity in the resource group. Inherited access is not checked.
-  The portal user check is advisory.
+  The [portal user and HTTP trigger checks](#sre-agent-portal-access) are advisory.
 - It prints the agent identity client id. That is not a secret, and it is the value
   for `--agent-identity-client-id` in step 2.
 - Names and region are inputs: `--resource-group`, `--location`, `--sre-agent`,
@@ -391,8 +391,21 @@ do not grant a user role.
 
 `bash setup.sh --check-permissions` (with `ENABLE_SRE_AGENT=true`) and
 `--stage verify --live` read the signed-in Azure CLI user's data actions on
-the agent. These checks skip service principals, never send a message and
-never grant access. Use the same account in the portal and Azure CLI.
+the agent. They also [list HTTP triggers](https://learn.microsoft.com/azure/sre-agent/http-triggers#api-reference)
+on that agent and look for one exact name, `aiops-http-trigger` by default.
+For another approved trigger, set `SRE_TRIGGER_NAME` in the shell before running
+setup. Use the display name, **not** the URL or ID. These checks skip service
+principals, never send a message and never grant access. Use the same tenant,
+account and agent in the portal and Azure CLI.
+
+`PASS` for the trigger means there is one match, its URL matches the agent and
+trigger ID, it is **On** in **Review**, and its prompt matches the local RTI
+prompt. `UNVERIFIED` includes missing, ambiguous or unreadable triggers and
+configuration differences. For example, `On; Review; RTI prompt differs`
+means the trigger exists but is not configured for this hand-off. Follow
+[step 3](#3-azure-sre-agent-portal-configuration-portal-gate) rather than creating
+a duplicate. Setup does not print the URL, ID or remote prompt, test the tools,
+compare Rayfin secret values or set `SRE_TRIGGER_REVIEW_VERIFIED`.
 
 `view threads=granted; chat=not granted` means the user has
 `Microsoft.App/agents/threads/read` but not `Microsoft.App/agents/threads/write`.
@@ -480,8 +493,9 @@ and six bounded tools below.
    (the Azure MCP Kusto path, per the
    [Kusto connector tutorial](https://learn.microsoft.com/azure/sre-agent/kusto-connector)).
    Name it `aiops-eventhouse` (or pass `--connector-name`), select the agent
-   identity, add the Eventhouse query URI with database `AIops` as
-   `<query-uri>/AIops`, and leave **visible to the meta agent** off. Select **Test
+   identity, add the Eventhouse query URI with the selected database as
+   `<query-uri>/<database>` (`AIops` in this example), and leave **visible to
+   the meta agent** off. Select **Test
    connection**. The tutorials show `kusto.windows.net` clusters and the viewer
    grant `.add database <db> viewers`; they do not show a Fabric Eventhouse. **If
    the test does not show Connected, stop.** Fix the query URI or the viewer grant
@@ -489,34 +503,48 @@ and six bounded tools below.
    trigger, and do not switch to another telemetry path. If the Fabric query URI
    is never accepted, record the failure and leave the integration unconfigured.
 2. **Instructions.** Paste [`sre-agent-instructions.md`](../scripts/sre-agent-config/sre-agent-instructions.md).
-3. **Kusto tools.** Print the definitions and create each tool:
+3. **Kusto tools.** Use the command printed by setup for the selected agent and
+   database, or substitute their names in this example:
 
    ```powershell
-   python scripts\setup-sre-agent.py --stage tools --connector-name aiops-eventhouse
+   python scripts\setup-sre-agent.py --stage tools --sre-agent sre-aiops --database AIops --connector-name aiops-eventhouse
    ```
 
    The output is one `ExtendedAgentTool` YAML document per tool (Query mode, the
    documented `##parameter##` placeholders, string parameters, a fixed call of one
    `SreAgent*` function), from `kustoTools` in
-   [`agent-config.json`](../scripts/sre-agent-config/agent-config.json). Create
-   them in **Agent Canvas > Create > Tool > Kusto tool**, run **Test** with a real
-   value for each, and attach **only these tools** to the agent. Then ask the agent
+   [`agent-config.json`](../scripts/sre-agent-config/agent-config.json). Add any
+   missing tools in **Agent Canvas > Create > Tool > Kusto tool**, run **Test** with
+   real values for all six, and attach **only these tools** to the agent. Then ask the agent
    to list the tables in the database and to show raw log text: it must have no
    tool for either. If it can, stop and review the connector visibility and tool
    attachments before going on.
-4. **HTTP trigger.** Create a trigger named `rti-aiops-page`, set its autonomy to
-   **Review** (the default is autonomous), assign the default agent, and paste
-   [`trigger-prompt.md`](../scripts/sre-agent-config/trigger-prompt.md). Reopen the
-   trigger and confirm that its autonomy reads **Review**; this is separate from the
-   ARM setting of the agent, and the app cannot check it. Copy the
-   trigger URL for the next stage. It looks like
-   `https://<agent>.azuresre.ai/api/v1/httptriggers/trigger/<id>`. After the check,
-   set `SRE_TRIGGER_REVIEW_VERIFIED` in the next stage to
-   `review-verified:<agent host>:<trigger id>`, for example
-   `review-verified:<agent>.azuresre.ai:<id>` with the host in lowercase. The
-   [trigger API reference](https://learn.microsoft.com/azure/sre-agent/http-triggers)
-   lists a create endpoint, but its request schema is unpublished, so the script
-   does not call it.
+4. **Reuse the HTTP trigger.** In the [SRE Agent portal](https://sre.azure.com),
+   open the selected agent, choose **Automation** in the sidebar and select the
+   [**HTTP triggers** type filter](https://learn.microsoft.com/azure/sre-agent/create-http-trigger#open-http-triggers).
+   Open `aiops-http-trigger` (or the approved `SRE_TRIGGER_NAME`). If the list
+   looks empty, clear the search and status filters and check the agent and
+   tenant. Do not create a second trigger. For a new agent with no trigger,
+   obtain approval for a first trigger separately.
+
+   **Do not edit the trigger until the connector is Connected and all six tools
+   have passed their tests.** Check its execution history and other callers
+   before replacing an existing prompt. Keep Rayfin investigations disabled
+   during the change. Print just the prompt body from
+   [`trigger-prompt.md`](../scripts/sre-agent-config/trigger-prompt.md):
+
+   ```powershell
+   python scripts\setup-sre-agent.py --stage trigger-prompt
+   ```
+
+   Compare the output with **Trigger details**. If an update is approved, paste
+   only that output, use the default response agent, select **New chat thread
+   for each run** and set **Agent autonomy level** to **Review**. Save and reopen
+   the same trigger. Confirm it is **On** and **Review** yourself, independently
+   of the agent's ARM mode. Repeat the read-only setup check. Copy **Trigger URL**
+   directly to the masked `SRE_TRIGGER_URL` prompt in step 4. Only after human
+   verification, record `review-verified:<agent host>:<trigger id>` in
+   `SRE_TRIGGER_REVIEW_VERIFIED`. Never paste the URL or attestation into logs.
 5. **Notifications.** Teams or Outlook consent is a separate approval. Skip it
    until the destination is approved.
 
@@ -555,6 +583,7 @@ python scripts\setup-sre-agent.py --stage secrets     # prints the commands, nev
 | `SRE_LEDGER_CLIENT_ID`, `SRE_LEDGER_CLIENT_SECRET` | Yes | Ledger writer application |
 | `AIOPS_KQL_QUERY_URI` | Yes | Eventhouse query URI (`*.kusto.fabric.microsoft.com`) |
 | `AIOPS_KQL_DATABASE` | Yes | Selected KQL database name (`AIops` in this example) |
+| `SRE_TRIGGER_NAME` | No | Display name recorded in the ledger, default `aiops-http-trigger`. If using a different name, set the same name in the setup shell and Rayfin separately. It does not select the URL or replace Review verification. |
 | `SRE_TRIGGER_TOKEN_SCOPE` | No | `https://management.azure.com/.default` (default) or the SRE Agent application scope |
 | `SRE_THREAD_LINK_TEMPLATE` | No | Portal link containing `{threadId}` once, on an SRE Agent host. Without it the page shows the thread id and no link |
 | `SRE_MAX_INVESTIGATIONS_PER_HOUR` | No | 1 to 200, default 20 |
@@ -712,8 +741,9 @@ and history is kept for 90 days. Columns, in the order the function and
 `.append` require: `InvestigationId`, `Attempt`, `PageId`, `PageTriggeredAt`,
 `Service`, `RuleId`, `Signal`, `Level`, `WindowStart`, `WindowEnd`, `TraceIds`,
 `ThreadId`, `Status`, `Detail`, `Trigger`, `RequestedBy`, `AgentHost`,
-`ContractVersion`, `Nonce`, `UpdatedAt`. `RequestedBy` is a salted hash, not an
-address. The function does not assume that the Fabric token Rayfin issues to it is
+`ContractVersion`, `Nonce`, `UpdatedAt`. `Trigger` retains the display name from
+the original attempt across status updates, not the trigger URL or ID.
+`RequestedBy` is a salted hash, not an address. The function does not assume that the Fabric token Rayfin issues to it is
 accepted by Kusto, so it writes and reads the ledger as a separate ledger
 application.
 
@@ -740,9 +770,9 @@ a mismatch), run the stages again, and paste the portal-owned prompts again.
 
 Reverse in this order; each step is independent.
 
-1. **Stop new investigations.** Disable the trigger in the SRE Agent portal, or
-   delete the `SRE_TRIGGER_URL`, `SRE_TRIGGER_REVIEW_VERIFIED` or `SRE_OPERATORS`
-   secret. The command stays disabled and the page shows the unconfigured state.
+1. **Stop new investigations.** Remove `SRE_TRIGGER_REVIEW_VERIFIED` from Rayfin.
+   The command stays disabled and the page shows the unconfigured state. Do not
+   disable or delete a reused trigger with other callers.
    When you create a new trigger or move to another agent host, verify its Review
    mode and set the attestation again; an old value never carries over.
 2. **Stop the Operations Agent** in Fabric.
@@ -759,9 +789,9 @@ Reverse in this order; each step is independent.
 6. Remove the agent, identity and read roles with
    `python scripts\provision-sre-agent.py --subscription-id <id> --stage rollback --apply --confirm-delete sre-aiops`.
    Without `--apply` it prints the steps only; with it, the script deletes only
-   resources it tagged `managedBy=rti-aiops-sre-provision`, agent first. Remove the
-   portal-created connector, trigger and tools by hand (deleting the agent removes
-   its data-plane items).
+   resources it tagged `managedBy=rti-aiops-sre-provision`, agent first. Do not
+   delete an agent that hosts a trigger you need to keep: deleting the agent removes
+   its data-plane items. Remove only portal items created for this deployment.
 
 ## Verification gates that remain
 

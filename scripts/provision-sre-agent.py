@@ -283,7 +283,7 @@ def require_live(settings, args):
 
 
 def trigger_name():
-    name = os.environ.get('SRE_TRIGGER_NAME', 'aiops-http-trigger')
+    name = os.environ.get('SRE_TRIGGER_NAME', 'aiops-http-trigger').strip()
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}', name):
         raise Error('SRE_TRIGGER_NAME must be a simple HTTP trigger name, not a URL.')
     return name
@@ -310,7 +310,7 @@ def stage_plan(settings, args):
           + (f', model {settings.model[0]}/{settings.model[1]}' if settings.model else ', service default model'))
     print(f'  4. New agent only: grant SRE Agent Administrator to the verified signed-in human creator on {settings.agent_id} only.')
     print(f'  Verify (user login): check existing HTTP trigger {trigger_name()} under Automation > HTTP triggers. '
-          'Never create, edit or invoke it. A person must confirm Review mode.')
+          'Setup never creates, edits or invokes it. A person must confirm Review mode.')
     if args.setup_values:
         print(f'SRE_REVIEWED_SHA256={digest(settings)}')
         print(f'SRE_APPROVED_REGION={settings.location}')
@@ -377,7 +377,7 @@ def stage_apply(runner, settings, args):
         grant_creator_admin(runner, settings, creator)
     client = outputs.get('identityClientId', {}).get('value')
     print(f'Agent identity client id (use for the Eventhouse viewer grant, not a secret): {client or "see az identity show"}')
-    print('Next: --stage verify --live, then the portal gates in docs/sre-agent.md (HTTP trigger, connector, Kusto tools).')
+    print('Next: --stage verify --live, then the portal gates in docs/sre-agent.md (connector, Kusto tools, HTTP trigger).')
     return 0
 
 
@@ -386,7 +386,11 @@ def identity_state(runner, settings):
 
 
 def report_http_trigger(arm, agent_id, agent, unverified):
-    name = trigger_name()
+    try:
+        name = trigger_name()
+    except Error as exc:
+        unverified(f'SRE HTTP trigger: {exc}')
+        return
     label = f'SRE HTTP trigger {name}'
     properties = agent.get('properties')
     endpoint = properties.get('agentEndpoint') if isinstance(properties, dict) else None
@@ -404,8 +408,11 @@ def report_http_trigger(arm, agent_id, agent, unverified):
         exc.close()
         unverified(f'{label}: listing triggers failed (HTTP {exc.code}). Check the signed-in user and portal access.')
         return
-    except (Error, OSError, http.client.HTTPException, ValueError):
+    except (Error, OSError, http.client.HTTPException):
         unverified(f'{label}: cannot read the trigger list. Check Azure CLI sign-in and the SRE Agent data endpoint.')
+        return
+    except ValueError:
+        unverified(f'{label}: invalid response from the trigger list. Expected JSON.')
         return
     if not isinstance(items, list) or not all(isinstance(t, dict) and isinstance(t.get('name'), str) for t in items):
         unverified(f'{label}: invalid response from the trigger list. Check Automation > HTTP triggers.')
@@ -413,7 +420,8 @@ def report_http_trigger(arm, agent_id, agent, unverified):
     matches = [t for t in items if t['name'] == name]
     if len(matches) != 1:
         reason = 'not found' if not matches else 'multiple matches'
-        unverified(f'{label}: {reason}. Check Automation > HTTP triggers and SRE_TRIGGER_NAME before creating anything.')
+        unverified(f'{label}: {reason}. Clear search and status filters in Automation > HTTP triggers and '
+                   'check SRE_TRIGGER_NAME. Do not create a duplicate.')
         return
     trigger = matches[0]
     trigger_id = trigger.get('id')
@@ -437,7 +445,7 @@ def report_http_trigger(arm, agent_id, agent, unverified):
     if enabled and review and same_prompt:
         print('PASS: ' + summary + ' Metadata only; a person must still confirm Review in the portal.')
     else:
-        unverified(summary + ' After testing the connector and tools, review the existing trigger in Automation > HTTP triggers. '
+        unverified(summary + ' After testing the Eventhouse connector and all six Kusto tools, review the existing trigger in Automation > HTTP triggers. '
                    'Print the expected prompt with python scripts/setup-sre-agent.py --stage trigger-prompt.')
 
 

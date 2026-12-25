@@ -55,6 +55,8 @@ secrets:
     description: Query URI of the AIops Eventhouse KQL database.
   - name: AIOPS_KQL_DATABASE
     description: Name of the KQL database that holds the telemetry and the ledger.
+  - name: SRE_TRIGGER_NAME
+    description: Optional HTTP trigger display name for the investigation ledger. Defaults to aiops-http-trigger. Use the name, never the URL or ID.
   - name: SRE_TRIGGER_TOKEN_SCOPE
     description: Optional trigger token scope, https://management.azure.com/.default or the SRE Agent application scope.
   - name: SRE_THREAD_LINK_TEMPLATE

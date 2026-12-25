@@ -45,7 +45,7 @@ function fail(code: SreErrorCode, message: string, extra: { missing?: string[]; 
 }
 
 function toRecord(row: LedgerRow): InvestigationRecord {
-  const { nonce: _nonce, agentHost: _agentHost, ...record } = row;
+  const { nonce: _nonce, agentHost: _agentHost, triggerName: _triggerName, ...record } = row;
   return record;
 }
 
@@ -216,7 +216,8 @@ export class SreAgentService {
       investigationId: id, attempt, pageId: context.pageId, pageTriggeredAt: new Date(context.triggeredAt).toISOString(),
       service: context.service, ruleId: context.ruleId, signal: context.signal, level: context.level,
       windowStart: new Date(context.windowStart).toISOString(), windowEnd: new Date(context.windowEnd).toISOString(),
-      traceIds: context.traceIds, requestedBy: requesterHash(config.tenantId, this.env.userId), nonce, agentHost: config.trigger.host,
+      traceIds: context.traceIds, requestedBy: requesterHash(config.tenantId, this.env.userId), nonce,
+      agentHost: config.trigger.host, triggerName: config.triggerName,
     };
     try {
       await ledger.append({ ...base, status: 'Requested', detail: null, threadId: null });

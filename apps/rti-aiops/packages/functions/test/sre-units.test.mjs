@@ -18,6 +18,7 @@ test('configuration accepts only the exact trigger, operator and Eventhouse shap
     ],
     AIOPS_KQL_QUERY_URI: ['http://x.kusto.fabric.microsoft.com', 'https://x.kusto.windows.net', 'https://x.kusto.fabric.microsoft.com/other', 'https://x.kusto.fabric.microsoft.com.evil.example'],
     SRE_OPERATORS: ['', 'not-an-email', 'a@b', '*'],
+    SRE_TRIGGER_NAME: [SECRETS.SRE_TRIGGER_URL, "invalid'name", 'x'.repeat(129)],
     SRE_TRIGGER_TOKEN_SCOPE: ['https://graph.microsoft.com/.default'],
     SRE_THREAD_LINK_TEMPLATE: ['https://evil.example/{threadId}', 'https://sre.azure.com/threads', 'http://sre.azure.com/{threadId}', 'https://sre.azure.com/{threadId}/{threadId}'],
     SRE_TENANT_ID: ['tenant-name'], AIOPS_KQL_DATABASE: ["x'; drop", ''],
@@ -139,12 +140,13 @@ test('ledger values are escaped by allow list, so KQL injection is impossible', 
   const row = {
     investigationId: 'a'.repeat(32), attempt: 2, pageId: 5, pageTriggeredAt: '2026-05-20T11:50:00.000Z', service: 'checkout', ruleId: 7,
     signal: 'error_rate', level: 'alert', windowStart: '2026-05-20T10:50:00.000Z', windowEnd: '2026-05-20T11:55:00.000Z', traceIds: ['c'.repeat(32)],
-    threadId: 'thread-1', status: 'Accepted', detail: 'trigger_accepted', requestedBy: 'f'.repeat(32), nonce: 'n1', agentHost: 'h.azuresre.ai',
+    threadId: 'thread-1', status: 'Accepted', detail: 'trigger_accepted', triggerName: 'existing-review', requestedBy: 'f'.repeat(32), nonce: 'n1', agentHost: 'h.azuresre.ai',
   };
   const command = appendCommand(row);
   assert.match(command, /^\.append SreAgentInvestigations <\| print /);
   assert.ok(command.endsWith(` | project ${LEDGER_COLUMNS.map(([name]) => name).join(', ')}`));
   assert.match(command, /UpdatedAt=now\(\)/);
+  assert.match(command, /Trigger='existing-review'/);
   assert.match(command, /TraceIds=dynamic\(\["c{32}"\]\)/);
   assert.throws(() => appendCommand({ ...row, service: "x'y" }), /Unsafe/);
   assert.throws(() => appendCommand({ ...row, traceIds: ['nope'] }), /Unsafe/);
@@ -161,6 +163,8 @@ const storedRow = (extra = {}) => ({
 
 test('stored rows are strictly validated and drift is reported as a schema error', () => {
   assert.equal(rowToLedger(storedRow()).service, 'checkout');
+  assert.match(appendCommand(rowToLedger(storedRow())), /Trigger='rti-aiops-page'/, 'keep the original name on legacy attempts');
+  assert.throws(() => rowToLedger(storedRow({ Trigger: SECRETS.SRE_TRIGGER_URL })), (error) => error.kind === 'schema');
   assert.deepEqual(rowToLedger(storedRow({ TraceIds: JSON.stringify(['c'.repeat(32)]) })).traceIds, ['c'.repeat(32)]);
   assert.equal(rowToLedger(storedRow({ Service: '' })).service, null);
   for (const extra of [{ Status: 'Done' }, { Signal: 'cpu' }, { InvestigationId: 'short' }, { ThreadId: '../x' }, { Detail: 'Free Text!' }, { TraceIds: 'x' }, { UpdatedAt: 'yesterday' }, { Attempt: 0 }, { Level: null }]) {

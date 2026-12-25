@@ -35,6 +35,7 @@ declare module '@microsoft/fabric-user-data-functions' {
     SRE_OPERATORS: string;
     SRE_TENANT_ID: string;
     SRE_THREAD_LINK_TEMPLATE: string;
+    SRE_TRIGGER_NAME: string;
     SRE_TRIGGER_REVIEW_VERIFIED: string;
     SRE_TRIGGER_TOKEN_SCOPE: string;
     SRE_TRIGGER_URL: string;

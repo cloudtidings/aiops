@@ -122,6 +122,9 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(json.loads(control[control.index('{\n'):control.index('\n}\n') + 2])['Actions'], ['Microsoft.App/agents/threads/write'])
         _, secrets = run_main('--stage', 'secrets')
         self.assertIn('npx @microsoft/rayfin-cli@2.1.0 secret set SRE_CALLER_CLIENT_SECRET', secrets)
+        self.assertIn('Automation > HTTP triggers', secrets)
+        self.assertIn('--stage trigger-prompt', secrets)
+        self.assertIn('secret set SRE_TRIGGER_NAME', secrets.split('# Optional:')[1])
         self.assertNotIn('=', ''.join(line for line in secrets.splitlines() if not line.startswith('#')))
 
     def test_review_attestation_format_is_the_same_everywhere_and_has_no_id_only_form(self):
@@ -150,6 +153,13 @@ class OfflineTests(unittest.TestCase):
         with patch.object(s, 'PROMPT_VERSION', 'v2'):
             with self.assertRaisesRegex(s.Error, 'expected v2'):
                 s.read_prompt('ops-agent-instructions.md')
+
+    def test_a_missing_trigger_prompt_body_fails_the_offline_check(self):
+        read = s.read_prompt
+        with patch.object(s, 'read_prompt', side_effect=lambda name: 'operator instructions only' if name == 'trigger-prompt.md' else read(name)):
+            self.assertTrue(any(status == 'fail' and 'trigger-prompt.md' in detail for status, _, detail in s.offline_checks()))
+            with self.assertRaisesRegex(s.Error, 'trigger-prompt.md'):
+                run_main('--stage', 'trigger-prompt')
 
     def test_prompts_are_review_only_and_use_only_the_bounded_tools(self):
         code, trigger = run_main('--stage', 'trigger-prompt')

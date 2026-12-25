@@ -567,8 +567,10 @@ def offline_checks():
 
     def prompts():
         names = [p.name for p in CONFIG.glob('*.md')]
+        trigger_prompt()
         for name in names:
-            read_prompt(name)
+            if name != 'trigger-prompt.md':
+                read_prompt(name)
         agent_config()
         return f'{len(names)} prompts at {PROMPT_VERSION}'
     check('prompts', prompts)
@@ -612,16 +614,16 @@ def print_plan(args):
     print(f'DRY RUN (offline): {args.workspace} / {args.eventhouse} / {args.database} / app {args.app}')
     print(f'Azure resource group {args.resource_group}, SRE Agent {args.sre_agent}, Data Agent {args.data_agent}, Operations Agent {args.ops_agent}')
     print('Stages, in order (add --apply to the mutating ones; each is idempotent):')
-    print('  0. scripts/provision-sre-agent.py   separate script: create sre-aiops in Review mode (dry run by default; plan, what-if, apply, verify)')
+    print(f'  0. scripts/provision-sre-agent.py   separate script: provision {args.sre_agent} in Review mode (dry run by default; plan, what-if, apply, verify)')
     print('  1. azure        print reviewed az commands and the portal gates (no writes)')
     print('  2. kql          install fabric/sre-agent.kql after the monitoring contract')
     print('  3. grants       Eventhouse ledger writer and read-only agent identity')
     print('  4. tools        print the Kusto tool definitions for the SRE Agent portal (no writes)')
-    print('  5. trigger-prompt  print only the Trigger details for the existing Review-mode HTTP trigger')
-    print('     secrets      print the Rayfin secret names and commands (no values)')
-    print('  6. data-agent   create or update the Data Agent definition (draft; --publish is explicit)')
-    print('  7. ops-agent    create or update the Operations Agent definition, stopped, no actions')
-    print('  8. smoke        offline consistency checks; add --live for read-only live checks')
+    print('  5. trigger-prompt  print only the Trigger details to use after testing the connector and tools')
+    print('  6. secrets      print the Rayfin secret names and commands (no values)')
+    print('  7. data-agent   create or update the Data Agent definition (draft; --publish is explicit)')
+    print('  8. ops-agent    create or update the Operations Agent definition, stopped, no actions')
+    print('  9. smoke        offline consistency checks; add --live for read-only live checks')
     print('  rollback        drop grants; --drop-functions; --delete-agents (managed items only)')
     print('Mode is review only: no stage sends a notification, creates a credential or enables an action.')
     return print_results(offline_checks())
@@ -636,7 +638,9 @@ def print_azure(args):
     print(f'#      python scripts/provision-sre-agent.py --resource-group {group} --sre-agent {args.sre_agent}')
     print('#    Only a new agent gets SRE Agent Administrator for its verified human creator, scoped to that agent.')
     print('#    Follow its plan / what-if / apply / verify order. Do not create the HTTP trigger or the connector from a script;')
-    print('#    both are portal gates in docs/sre-agent.md. If you created the agent in the portal instead, give its identity these roles yourself:')
+    print('#    both are portal gates in docs/sre-agent.md. Under Automation > HTTP triggers, reuse the existing trigger')
+    print('#    (SRE_TRIGGER_NAME, default aiops-http-trigger). Test the Eventhouse connector and tools before editing it.')
+    print('#    If you created the agent in the portal instead, give its identity these roles yourself:')
     for role in ('Reader', 'Monitoring Reader', 'Log Analytics Reader'):
         print(f'az role assignment create --assignee-object-id <AGENT_IDENTITY_PRINCIPAL_ID> --assignee-principal-type ServicePrincipal --role "{role}" --scope {group_scope}')
     print('# 2. Register separate single-tenant caller and ledger apps. Store their secrets only in Rayfin.')
@@ -658,7 +662,8 @@ def print_tools(args):
     print(f'# Kusto tools for the SRE Agent {args.sre_agent}. Printed only; the script creates nothing.')
     print('# Create each in Build + setup > Agent Canvas > Create > Tool > Kusto tool, or paste the YAML where the portal accepts it.')
     print(f'# Connector {args.connector_name} must be the Azure Data Explorer connector for database {args.database}, hidden from the meta agent.')
-    print('# Attach only these tools to the agent. Placeholders use the documented ##parameter## syntax.')
+    print(f'# Require a Connected test result, then test and attach only these {len(config["kustoTools"])} tools before editing the HTTP trigger.')
+    print('# Placeholders use the documented ##parameter## syntax.')
     print(kusto_tools_yaml(config, args.connector_name, args.database), end='')
     return True
 
@@ -673,7 +678,9 @@ def print_secrets(args):
     print('# Prefer the masked prompt; `--stdin` or `--env-file` also work. Never put a value in a command line.')
     print('# With apps and SRE grants enabled, setup fills missing tenant, ledger and Eventhouse settings.')
     print('# Use a separate trigger caller app for SRE_CALLER_CLIENT_ID and SRE_CALLER_CLIENT_SECRET, not the ledger app.')
-    print('# In Automation > HTTP triggers, reuse the selected trigger. Compare its details with --stage trigger-prompt.')
+    print('# After testing the connector and tools, reuse the selected trigger in Automation > HTTP triggers.')
+    print('# Compare Trigger details with --stage trigger-prompt. If the name differs from aiops-http-trigger,')
+    print('# set SRE_TRIGGER_NAME in Rayfin to the same display name used by setup for the ledger label only.')
     print('# Copy its Trigger URL to SRE_TRIGGER_URL. Set SRE_OPERATORS to approved emails or @domain suffixes.')
     print(f'# SRE_TRIGGER_REVIEW_VERIFIED is {REVIEW_ATTESTATION_FORMAT}: the lowercase host and the last path')
     print('# segment of SRE_TRIGGER_URL. There is no id-only form. Set it only after verifying in the portal that this')

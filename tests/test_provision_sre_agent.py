@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(ROOT / 'scripts'), *sys.path]):
@@ -416,6 +417,25 @@ class VerifyTests(unittest.TestCase):
                 self.assertEqual(code, 0, out)
                 self.assertIn('UNVERIFIED: SRE HTTP trigger', out)
                 token.assert_not_called()
+
+    def test_trigger_lookup_failures_are_private_and_do_not_skip_user_access_checks(self):
+        origin = 'https://example.sre.azure.com'
+        for name, expected in (('custom-trigger', 'HTTP 403'), (origin + '/private-id', 'SRE_TRIGGER_NAME')):
+            fake = FakeAz(caller_type='user')
+            fake.state['agent']['properties']['agentEndpoint'] = origin
+            error = HTTPError(origin, 403, 'private error', {}, io.BytesIO(b'private response'))
+            with self.subTest(expected=expected), patch.dict('os.environ', {'SRE_TRIGGER_NAME': name}), \
+                    patch.object(azure.ArmReader, 'list', return_value=[{'dataActions': ['*']}]), \
+                    patch.object(azure.bootstrap, 'azure_cli_token', return_value='private token') as token, \
+                    patch('urllib.request.OpenerDirector.open', side_effect=error):
+                code, out, _ = run(*BASE, '--stage', 'verify', '--live', runner=fake)
+                self.assertEqual(code, 0, out)
+                self.assertIn('UNVERIFIED: SRE HTTP trigger', out)
+                self.assertIn(expected, out)
+                self.assertIn('PASS: SRE Agent portal', out)
+                self.assertNotIn('private', out)
+                if expected == 'SRE_TRIGGER_NAME':
+                    token.assert_not_called()
                 self.assertEqual(fake.writes(), [])
 
     def test_verification_rejects_missing_client_id_and_same_named_identity_in_another_group(self):

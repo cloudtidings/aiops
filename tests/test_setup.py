@@ -563,6 +563,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn("--apply", seed)
         self.assertIn("--with-eventhouse", seed)
         self.assertNotIn("https://example.kusto.fabric.microsoft.com", seed)
+        self.assertIn("setup-sre-agent.py --stage tools --sre-agent sre-aiops --database Observability", result.stdout)
         self.assertIn("setup-sre-agent.py --stage trigger-prompt", result.stdout)
         self.assertIn("setup-sre-agent.py --stage secrets", result.stdout)
         self.assertIn("SRE_TRIGGER_REVIEW_VERIFIED", result.stdout)

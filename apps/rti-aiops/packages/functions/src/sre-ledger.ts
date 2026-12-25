@@ -2,7 +2,7 @@ import { LEDGER_COLUMNS, SRE_CONTRACT_VERSION, parseLedgerRecord, type Investiga
 
 export { LEDGER_COLUMNS };
 import type { Fetcher, TokenProvider } from './sre-agent-client.js';
-import { KUSTO_SCOPE } from './sre-config.js';
+import { ITEM_NAME, KUSTO_SCOPE } from './sre-config.js';
 
 export const LEDGER_TABLE = 'SreAgentInvestigations';
 
@@ -21,6 +21,7 @@ export class LedgerError extends Error {
 export interface LedgerRow extends InvestigationRecord {
   nonce: string;
   agentHost: string;
+  triggerName: string;
 }
 
 export interface Ledger {
@@ -60,7 +61,7 @@ export function appendCommand(row: Omit<LedgerRow, 'updatedAt'>): string {
     `PageTriggeredAt=${kqlDatetime(row.pageTriggeredAt)}`, `Service=${kqlString(row.service ?? '')}`, `RuleId=tolong(${int(row.ruleId)})`,
     `Signal=${kqlString(row.signal)}`, `Level=${kqlString(row.level)}`, `WindowStart=${kqlDatetime(row.windowStart)}`,
     `WindowEnd=${kqlDatetime(row.windowEnd)}`, `TraceIds=${kqlTraceIds(row.traceIds)}`, `ThreadId=${kqlString(row.threadId ?? '')}`,
-    `Status=${kqlString(row.status)}`, `Detail=${kqlString(row.detail ?? '')}`, `Trigger='rti-aiops-page'`,
+    `Status=${kqlString(row.status)}`, `Detail=${kqlString(row.detail ?? '')}`, `Trigger=${kqlString(row.triggerName)}`,
     `RequestedBy=${kqlString(row.requestedBy)}`, `AgentHost=${kqlString(row.agentHost)}`, `ContractVersion=${kqlString(SRE_CONTRACT_VERSION)}`,
     `Nonce=${kqlString(row.nonce)}`, 'UpdatedAt=now()',
   ];
@@ -87,8 +88,11 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 /** Strictly validates one stored revision; anything unexpected is schema drift. */
 export function rowToLedger(row: Record<string, unknown>): LedgerRow {
   const record = parseLedgerRecord(row);
-  if (!record) throw new LedgerError('schema');
-  return { ...record, nonce: typeof row.Nonce === 'string' ? row.Nonce : '', agentHost: typeof row.AgentHost === 'string' ? row.AgentHost : '' };
+  if (!record || typeof row.Trigger !== 'string' || !ITEM_NAME.test(row.Trigger)) throw new LedgerError('schema');
+  return {
+    ...record, triggerName: row.Trigger,
+    nonce: typeof row.Nonce === 'string' ? row.Nonce : '', agentHost: typeof row.AgentHost === 'string' ? row.AgentHost : '',
+  };
 }
 /**
  * Eventhouse access with a dedicated Entra application, not the signed-in user:

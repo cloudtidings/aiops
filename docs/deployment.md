@@ -661,6 +661,15 @@ separately. If the agent doesn't exist yet, setup defers the check until
 verification after provisioning. Missing, conditional or unreadable access
 is `UNVERIFIED`, not a deployment blocker. Preflight never assigns roles.
 
+For an existing agent, preflight and verification also look for the exact
+HTTP trigger name `aiops-http-trigger` (override with `SRE_TRIGGER_NAME`).
+They check the URL against the agent, enabled state, Review mode and RTI prompt
+without printing the URL or creating, editing or invoking the trigger.
+`RTI prompt differs` means the trigger exists. [Test the Eventhouse connector
+and all six Kusto tools](sre-agent.md#3-azure-sre-agent-portal-configuration-portal-gate)
+before adapting it under **Automation > HTTP triggers**. A person must still
+verify Review mode and configure Rayfin.
+
 For a **new agent only**, the approved deployment verifies the signed-in
 human creator against Azure and ensures **SRE Agent Administrator** on that
 agent only. This grant is included in the plan digest but happens after ARM
