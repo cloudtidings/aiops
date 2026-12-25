@@ -267,6 +267,9 @@ elif kind in ("python", "python3.15", "python3"):
             assert os.environ["AKS_CLUSTER"]
         if os.environ.get("ENABLE_SRE_AGENT") == "true":
             assert os.environ["SRE_AGENT_NAME"]
+        if os.environ.get("FAIL_PERMISSIONS") == "cancel":
+            print("Permission check cancelled.", file=sys.stderr)
+            sys.exit(130)
         if os.environ.get("FAIL_PERMISSIONS"):
             print("Permission check: 1 blocker(s), 5 unverified. No resources changed.")
             print("BLOCKED: missing roleAssignments/write")
@@ -762,6 +765,13 @@ class SetupTests(unittest.TestCase):
                               "BLOCKED: missing roleAssignments/write", result.stderr)
                 self.assertEqual((result.stdout + result.stderr).count("BLOCKED:"), 1)
                 self.assert_read_only_preflight(commands)
+
+    def test_permission_cancellation_stops_apply_without_reporting_a_failed_check(self):
+        result, commands = self.run_setup("--apply", FAIL_PERMISSIONS="cancel")
+        self.assertEqual(result.returncode, 130, result.stderr)
+        self.assertEqual(result.stderr.count("Permission check cancelled."), 1)
+        self.assertNotIn("Permission check failed", result.stderr)
+        self.assert_read_only_preflight(commands)
 
     def test_interactive_stage_choices_need_explicit_confirmation_before_running_tools(self):
         answers = MIRROR_CHOICES + ("", "source-logs", "logs", "", "mirror", "catalog", "y", "y")
