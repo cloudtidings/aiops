@@ -31,8 +31,9 @@ Setup asks for missing IDs and shows editable defaults for the administrator
 type, resource groups, region, workspace, Eventhouse and database. It then
 asks about each applicable [integration stage](#integration-stages). Enter
 keeps the value in brackets, including any environment override. Answer `n`
-to skip a stage. Disabling AKS also skips provisioning, Container Insights
-and RUM. To create the demo job without starting it, answer `n` for `RUN_DEMO`.
+to skip a stage. Disabling AKS also skips provisioning, cluster startup,
+Container Insights and RUM. To create the demo job without starting it, answer
+`n` for `RUN_DEMO`.
 
 With `ENABLE_AZMON_CATALOG=true`, setup mirrors **all current and future tables**
 from the selected Log Analytics workspace. For each ready table, setup creates
@@ -578,7 +579,8 @@ Allow time for private DNS and RBAC propagation before retrying a failed read.
 
 ### Integration stages
 
-In all modes, unset stage switches except `DEPLOY_KEY_VAULT` default to `true`,
+In all modes, unset stage switches except `DEPLOY_KEY_VAULT` and
+`START_AKS_IF_STOPPED` default to `true`,
 **including AKS provisioning, demo job execution and schema updates**.
 Configure the required inputs or explicitly
 disable unwanted stages before `--apply`. Disable RUM if you disable AKS.
@@ -611,6 +613,7 @@ access is verified:
 | `UPDATE_SCHEMA` | Defaults to `true`; applies the reviewed baseline schema to an existing database. Set `false` to reuse the existing schema unchanged. |
 | `ENABLE_AKS` | Grants [cluster access](#aks-provisioning) to the setup login and deployment app, then installs the chart. Requires Helm, kubectl and kubelogin. |
 | `PROVISION_AKS` | Defaults to `true`: provisions the [Bicep cluster](../infra/optional/aks-demo.bicep) with `AKS_ADMIN_PRINCIPAL_ID`. Set `false` to reuse `AKS_CLUSTER` in the demo group. Specify its name for preflight too. Reuse requires Azure RBAC for Kubernetes in the selected tenant, a reviewed `AKS_HELM_VALUES` file and existing collector federation. |
+| `START_AKS_IF_STOPPED` | Defaults to `false`. With `ENABLE_AKS=true`, opt in to [start the selected cluster](#aks-provisioning) on apply if it is stopped. **Compute charges resume.** Applies to both provisioning and reuse. |
 | `ENABLE_AKS_CONTAINER_INSIGHTS` | Defaults to `true` only when setup provisions AKS. Set `false` to skip [billable container log collection](#aks-provisioning). Setup leaves monitoring on reused clusters unchanged. |
 | `ENABLE_RUM` | Requires AKS; deploys Application Insights, diagnostic export, the RUM Event Hubs bridge, schema, and dashboard. See [RUM privacy and costs](rum.md). |
 | `ENABLE_EVENT_HUBS` | Deploys only the optional broker foundation. The [receiver identity](#event-hubs-receiver) is discovered automatically. This does **not** implement Eventstream/Kafka ingestion or projections. |
@@ -720,6 +723,26 @@ trigger URL, operators and Review-mode verification](sre-agent.md#4-rayfin-app-a
 stay manual.
 
 #### AKS provisioning
+
+Azure rejects updates to a stopped cluster with `OperationNotAllowed`. By default,
+preflight blocks before any cloud changes and prints the `az aks start` command
+for the selected subscription, demo group and cluster. If a start is approved,
+run that command manually or opt in for this run with the same setup settings:
+
+```bash
+START_AKS_IF_STOPPED=true bash setup.sh --check-permissions
+START_AKS_IF_STOPPED=true bash setup.sh --apply
+```
+
+In interactive setup, answer `y` to `START_AKS_IF_STOPPED` and confirm the
+deployment. Neither `--plan` nor `--check-permissions` starts a cluster.
+For a stopped cluster, preflight checks the setup login's
+`Microsoft.ContainerService/managedClusters/start/action` on that cluster.
+Apply rechecks the target, starts it once if still stopped, then waits for
+`Running` and `Succeeded` before AKS what-if or access grants. A timeout
+does not cancel the start. Check the cluster before retrying. **Compute
+charges resume on startup**, even if a later stage fails. Respect scheduled
+shutdowns and [AKS guidance on restarting after a stop](https://learn.microsoft.com/azure/aks/start-stop-cluster#start-an-aks-cluster).
 
 For AKS provisioning, `AKS_ENVIRONMENT` defaults to `demo`, `AKS_PROJECT` to
 `observability`, and `AKS_ADMIN_PRINCIPAL_TYPE` to `User`.
@@ -1205,7 +1228,9 @@ With `ENABLE_AZMON_CATALOG=true`, `setup.sh` scans the **entire source** twice:
    only when the catalog and table are both `Running` and the OneLake path
    exists. The other stages can use OpenTelemetry and any registered tables.
 2. After the selected stages finish, it scans again, even if the first scan
-   was complete or monitoring is disabled. It registers newly available tables
+   was complete or monitoring is disabled. `Initial Azure Monitor sync incomplete`
+   does not mean the final scan ran. A failure in a later stage such as AKS
+   prevents that scan. When it runs, setup registers newly available tables
    and reports how many it verified. If the first sync is still pending,
    discovery is empty or tables are still materializing, **setup exits
    successfully with a warning** and prints sync instructions. For a partial

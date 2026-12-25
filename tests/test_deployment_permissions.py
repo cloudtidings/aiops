@@ -488,7 +488,7 @@ class PermissionTests(unittest.TestCase):
             with self.subTest(cluster=cluster), patch.object(self, "cluster", cluster):
                 code, text = self.run_check(**options)
                 self.assertEqual(code, 0, text)
-                with patch.dict(os.environ, {**self.env, **options}, clear=True), \
+                with patch.dict(os.environ, {**self.env, **options}, clear=True), patch("urllib.request.build_opener"), \
                         patch.object(azure.ArmReader, "_read", self.arm_get), \
                         patch.object(azure.bootstrap, "azure_json") as cli:
                     check.demo_access.prepare_aks(azure.ArmReader())
@@ -505,8 +505,8 @@ class PermissionTests(unittest.TestCase):
     def test_aks_apply_starts_once_and_waits_for_both_running_and_succeeded(self):
         stopped = dict(self.cluster, properties=dict(self.cluster["properties"], powerState={"code": "Stopped"}))
         starting = dict(self.cluster, properties=dict(self.cluster["properties"], provisioningState="Starting"))
-        with patch.dict(os.environ, self.env, clear=True), patch.object(azure.bootstrap, "azure_json") as cli, \
-                patch("time.sleep"), redirect_stdout(io.StringIO()):
+        with patch.dict(os.environ, self.env, clear=True), patch("urllib.request.build_opener"), \
+                patch.object(azure.bootstrap, "azure_json") as cli, patch("time.sleep"), redirect_stdout(io.StringIO()):
             os.environ.update(ENABLE_AKS="true", PROVISION_AKS="false")
             arm = azure.ArmReader()
             with patch.object(arm, "get", return_value=stopped), self.assertRaisesRegex(azure.Error, "Stopped"):
@@ -521,8 +521,8 @@ class PermissionTests(unittest.TestCase):
 
     def test_aks_start_failure_or_timeout_never_reissues_start(self):
         self.cluster["properties"]["powerState"]["code"] = "Stopped"
-        with patch.dict(os.environ, self.env, clear=True), patch.object(azure.ArmReader, "_read", self.arm_get), \
-                patch("time.sleep"), redirect_stdout(io.StringIO()):
+        with patch.dict(os.environ, self.env, clear=True), patch("urllib.request.build_opener"), \
+                patch.object(azure.ArmReader, "_read", self.arm_get), patch("time.sleep"), redirect_stdout(io.StringIO()):
             os.environ.update(ENABLE_AKS="true", PROVISION_AKS="true", START_AKS_IF_STOPPED="true")
             for failure, message in ((azure.Error("Start denied"), "Start denied"), (None, "Timed out")):
                 with self.subTest(failure=failure), patch.object(azure.bootstrap, "azure_json", side_effect=failure) as cli:

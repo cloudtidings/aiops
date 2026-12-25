@@ -243,7 +243,10 @@ The Free tier control plane and the ephemeral OS disk add no charge. Check the
 region and agreement.
 
 Managed or sandbox subscriptions can run cost automation that stops clusters on
-a schedule. A stopped cluster sends no telemetry, and `kubectl` times out. Check
+a schedule. A stopped cluster sends no telemetry, and `kubectl` times out.
+[Bash setup](deployment.md#aks-provisioning) blocks on a stopped cluster in
+`DEMO_RESOURCE_GROUP` unless you opt in with `START_AKS_IF_STOPPED=true`.
+Starting it resumes compute charges. For the manual Terraform demo, check
 with `az aks show --resource-group "$RESOURCE_GROUP" --name "$AKS_CLUSTER" --query powerState.code`
 and run `az aks start` when you need the demo again. Pods start again with the
 cluster, and records still queued in the collector when the cluster stopped are
