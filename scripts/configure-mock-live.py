@@ -76,6 +76,8 @@ def redirect_uris(root, callback_path, apps=APPS):
 def configure(args):
     target = json.loads((ROOT / "output/fabric.local.json").read_text())
     bootstrap.kusto_management_url(target["queryServiceUri"])
+    if not bootstrap.valid_kusto_name(target.get("databaseName")):
+        raise bootstrap.FabricError("Invalid Eventhouse database name in the bootstrap output.")
     uris = redirect_uris(ROOT, args.callback_path, args.apps)
     account = azure("account", "show")
     resources = azure("ad", "sp", "list", "--filter",

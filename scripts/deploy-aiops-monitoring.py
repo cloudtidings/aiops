@@ -393,7 +393,7 @@ def main(argv=None):
     if args.setup_values and 'monitoring' not in (args.preflight or ()):
         parser.error('--setup-values requires --preflight monitoring')
     if args.setup_oncall:
-        if not args.workspace_id or not args.tenant_id or not re.fullmatch(r'[A-Za-z0-9_.-]+', args.database):
+        if not args.workspace_id or not args.tenant_id or not bootstrap.valid_kusto_name(args.database):
             parser.error('--setup-oncall requires --workspace-id, --tenant-id and a valid database name')
         if not args.apply:
             print(f'DRY RUN (offline): prepare on-call tables in {args.database}; grant Database Viewer and '

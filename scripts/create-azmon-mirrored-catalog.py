@@ -253,7 +253,7 @@ def verify_eventhouse_target(client, workspace_id, target):
         raise bootstrap.FabricError("Invalid database or Eventhouse ID in the bootstrap output.") from exc
     uri = target["queryServiceUri"]
     bootstrap.kusto_management_url(uri)
-    if target["workspaceId"].lower() != workspace_id or not re.fullmatch(r"[A-Za-z0-9_.-]+", target["databaseName"]):
+    if target["workspaceId"].lower() != workspace_id or not bootstrap.valid_kusto_name(target["databaseName"]):
         raise bootstrap.FabricError("Unexpected Eventhouse workspace, database name or query endpoint.")
     _, _, item = client.request("GET", f"/workspaces/{workspace_id}/kqlDatabases/{database_id}")
     properties = item.get("properties") or {}

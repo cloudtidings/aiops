@@ -5,7 +5,6 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
-import re
 
 SPEC = importlib.util.spec_from_file_location(
     "bootstrap_fabric", Path(__file__).with_name("bootstrap-fabric.py")
@@ -16,7 +15,7 @@ SPEC.loader.exec_module(bootstrap)
 
 def grant(client, target, client_id, tenant_id, apply=False):
     database = target["databaseName"]
-    if not isinstance(database, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", database):
+    if not bootstrap.valid_kusto_name(database):
         raise bootstrap.FabricError("Invalid target database name.")
     uri = target["queryServiceUri"]
     principal = f"aadapp={bootstrap.uuid_argument(client_id)};{bootstrap.uuid_argument(tenant_id)}"

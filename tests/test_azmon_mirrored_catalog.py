@@ -908,16 +908,20 @@ class CatalogTests(unittest.TestCase):
 
     def test_discovery_pagination_preserves_source_and_root_scope(self):
         client = Client()
+        path = f"/workspaces/{WORKSPACE}/catalogmirroring/tables"
         client.request = Mock(side_effect=[
             (200, {}, {"value": [{"name": "First"}], "continuationToken": "a+/="}),
-            (200, {}, {"value": [{"name": "Second"}]}),
+            (200, {}, {"value": [{"name": "Second"}],
+                       "continuationUri": catalog.bootstrap.API_ROOT + path + "?continuationToken=b%2B%2F%3D"}),
+            (200, {}, {"value": [{"name": "Third"}]}),
         ])
         rows = catalog.root_tables(client, f"/workspaces/{WORKSPACE}", CONNECTION)
-        self.assertEqual([row["name"] for row in rows], ["First", "Second"])
-        query = urllib.parse.urlsplit(client.request.call_args.args[1]).query
-        self.assertEqual(urllib.parse.parse_qs(query, keep_blank_values=True), {
-            "connectionId": [CONNECTION], "scope": [""], "continuationToken": ["a+/="],
-        })
+        self.assertEqual([row["name"] for row in rows], ["First", "Second", "Third"])
+        for call, token in zip(client.request.call_args_list[1:], ("a+/=", "b+/="), strict=True):
+            query = urllib.parse.urlsplit(call.args[1]).query
+            self.assertEqual(urllib.parse.parse_qs(query, keep_blank_values=True), {
+                "connectionId": [CONNECTION], "scope": [""], "continuationToken": [token],
+            })
 
     def test_incomplete_catalog_listing_is_not_permission_to_create(self):
         class IncompleteList(Client):

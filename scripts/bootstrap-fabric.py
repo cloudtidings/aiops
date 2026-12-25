@@ -202,6 +202,10 @@ def trusted_operation_url(location):
         return validate_api_url(API_ROOT + "/operations/" + str(operation_id))
 
 
+def valid_kusto_name(name):
+    return isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", name) is not None
+
+
 def kusto_management_url(query_service_uri):
     if not isinstance(query_service_uri, str) or not re.fullmatch(
             r"https://(?!ingest-)[a-z0-9-]+(?:\.[a-z0-9-]+)*\.kusto\.fabric\.microsoft\.com(?::443)?/?",
@@ -284,7 +288,7 @@ def database_role_expression(role):
 
 
 def has_database_admin(client, uri, database):
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", database):
+    if not valid_kusto_name(database):
         raise FabricError("Invalid database name for the role check.")
     query = (f".show database ['{database}'] principal roles\n"
              f"| project Role = {database_role_expression('Admin')}")
@@ -381,22 +385,31 @@ class FabricClient:
     def list_all(self, path):
         items = []
         visited = set()
-        initial_path = path
-        while path:
-            url = validate_api_url(path)
-            if url in visited:
-                raise FabricError("Fabric returned a repeated pagination URL.")
-            visited.add(url)
+        url = initial_url = validate_api_url(path)
+        separator = "&" if "?" in initial_url else "?"
+        while True:
             status, _, page = self.request("GET", url)
             if (status != 200 or not isinstance(page, dict) or not isinstance(page.get("value"), list)
                     or not all(isinstance(item, dict) for item in page["value"])):
                 raise FabricError("Fabric returned an invalid list response; cannot determine existing resources.")
             items.extend(page["value"])
-            path = page.get("continuationUri")
-            if not path and page.get("continuationToken"):
-                separator = "&" if "?" in initial_path else "?"
-                path = initial_path + separator + urllib.parse.urlencode({"continuationToken": page["continuationToken"]})
-        return items
+            uri, token = page.get("continuationUri"), page.get("continuationToken")
+            if any(value is not None and not isinstance(value, str) for value in (uri, token)):
+                raise FabricError("Fabric returned invalid pagination metadata.")
+            if not uri and not token:
+                return items
+            if uri:
+                continuation = urllib.parse.urlsplit(validate_api_url(uri))
+                if continuation.path.casefold() != urllib.parse.urlsplit(initial_url).path.casefold():
+                    raise FabricError("Fabric pagination changed the requested resource.")
+                if not token:
+                    tokens = urllib.parse.parse_qs(continuation.query, keep_blank_values=True).get("continuationToken", [])
+                    token = tokens[0] if len(tokens) == 1 else None
+            if not token or token in visited:
+                raise FabricError("Fabric returned a missing or repeated pagination token.")
+            visited.add(token)
+            # Fabric can omit the original connection, scope or type filters from continuationUri.
+            url = initial_url + separator + urllib.parse.urlencode({"continuationToken": token})
 
     def mutate(self, method, path, body, result=False, *, expected_status=None):
         status, headers, payload = self.request(method, path, body)
@@ -703,42 +716,40 @@ def bootstrap(client, args, schema):
         }, result=True)
 
     database = find_database(client, base + "/kqlDatabases", args, eventhouse_created)
-    updated_existing_database = False
-    database_created = database is None
-    apply_schema = eventhouse_created or database_created
-    existing_database = not apply_schema
+    existing_database = not eventhouse_created and database is not None
     if database is None:
         database = client.mutate("POST", base + "/kqlDatabases", {
             "displayName": args.database_name,
             "description": "Synthetic OpenTelemetry demonstration data.",
             "definition": database_definition(eventhouse["id"], initial_table),
         }, result=True)
-    else:
-        _, _, database = client.request("GET", base + "/kqlDatabases/" + database["id"])
-        if database.get("properties", {}).get("parentEventhouseItemId") != eventhouse["id"]:
-            raise FabricError("Existing database belongs to another Eventhouse; choose a unique database name.")
-        if args.update_schema:
-            apply_schema = True
+
+    database_id = database["id"]
+    status, _, database = client.request("GET", base + "/kqlDatabases/" + database_id)
+    if (status != 200 or not isinstance(database, dict) or database.get("id") != database_id
+            or not isinstance(database.get("displayName"), str)
+            or database["displayName"].casefold() != args.database_name.casefold()):
+        raise FabricError("Cannot verify the selected KQL database ID and name.")
+    properties = database.get("properties")
+    if not isinstance(properties, dict) or properties.get("parentEventhouseItemId") != eventhouse["id"]:
+        raise FabricError("Cannot verify the database belongs to the selected Eventhouse.")
+    uri = properties.get("queryServiceUri")
+    if not uri:
+        raise FabricError("The database exists but its query endpoint is not available yet. Wait for provisioning, then rerun to reuse the existing items.")
+    kusto_management_url(uri)
 
     if args.grafana_principal_id:
         ensure_grafana_viewer(client, workspace_id, args.grafana_principal_id)
-
-    # Refresh endpoints after provisioning. No secrets are persisted or printed.
-    _, _, database = client.request("GET", base + "/kqlDatabases/" + database["id"])
-    properties = database.get("properties", {})
-    if not properties.get("queryServiceUri"):
-        raise FabricError("The database exists but its query endpoint is not available yet. Wait for provisioning, then rerun to reuse the existing items.")
-    if apply_schema:
-        client.execute_schema_commands(properties["queryServiceUri"], database["displayName"], schema_commands)
-        updated_existing_database = existing_database
+    if not existing_database or args.update_schema:
+        client.execute_schema_commands(uri, database["displayName"], schema_commands)
     return {
         "workspaceId": workspace_id,
         "eventhouseId": eventhouse["id"],
-        "databaseItemId": database["id"],
+        "databaseItemId": database_id,
         "databaseName": database["displayName"],
-        "queryServiceUri": properties.get("queryServiceUri", ""),
+        "queryServiceUri": uri,
         "ingestionServiceUri": properties.get("ingestionServiceUri", ""),
-        "existingDatabaseSchemaUpdated": updated_existing_database,
+        "existingDatabaseSchemaUpdated": existing_database and args.update_schema,
     }
 
 
@@ -785,7 +796,7 @@ def parse_args():
         if args.list_capacities or args.event_hubs_receiver or not (args.deployment_app_id and args.admin_principal_id):
             parser.error("Workspace grants require both --deployment-app-id and --admin-principal-id outside read-only modes")
     for name in (args.eventhouse_name, args.database_name):
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        if not valid_kusto_name(name):
             parser.error("Eventhouse and database names may contain only letters, digits, underscores, periods and hyphens")
     return args
 

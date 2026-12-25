@@ -304,6 +304,14 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(bootstrap.FabricError, "repeated pagination"):
             client.list_all("/workspaces")
 
+    def test_invalid_continuation_cannot_turn_a_partial_list_into_a_complete_one(self):
+        for continuation in ({"continuationToken": False}, {"continuationUri": []},
+                             {"continuationUri": bootstrap.API_ROOT + "/connections?continuationToken=next"}):
+            client, opener = self.client([Response(200, {"value": [], **continuation}), Response(200, {"value": []})])
+            with self.subTest(continuation=continuation), self.assertRaisesRegex(bootstrap.FabricError, "pagination"):
+                client.list_all("/workspaces")
+            self.assertEqual(len(opener.requests), 1)
+
     def test_throttled_request_retries(self):
         body = io.BytesIO(b'{}')
         error = urllib.error.HTTPError(bootstrap.API_ROOT + "/workspaces", 429, "Rate limited", {"Retry-After": "1"}, body)
@@ -605,15 +613,21 @@ class BootstrapTests(unittest.TestCase):
             ".create-or-alter function LogsOverview() {\n    Logs1m\n}",
         ])
 
-    def test_missing_query_endpoint_stops_before_printing_configuration(self):
+    def test_invalid_database_readback_stops_before_grafana_grants_or_export(self):
         class PendingClient(ExistingClient):
             def request(self, method, path, body=None):
                 status, headers, data = super().request(method, path, body)
-                data.get("properties", {}).pop("queryServiceUri", None)
+                if "properties" in data:
+                    data["properties"].update(changes)
                 return status, headers, data
 
-        with self.assertRaisesRegex(bootstrap.FabricError, "query endpoint is not available"):
-            bootstrap.bootstrap(PendingClient(), arguments(), ".create-merge table Example (Value:string)")
+        for changes, expected in (({"queryServiceUri": None}, "query endpoint is not available"),
+                                  ({"queryServiceUri": "https://ingest-demo.kusto.fabric.microsoft.com"}, "query URI"),
+                                  ({"parentEventhouseItemId": "another"}, "Eventhouse")):
+            with self.subTest(changes=changes), patch.object(bootstrap, "ensure_grafana_viewer") as grant, \
+                    self.assertRaisesRegex(bootstrap.FabricError, expected):
+                bootstrap.bootstrap(PendingClient(), arguments(), ".create-merge table Example (Value:string)")
+            grant.assert_not_called()
 
     def test_workspace_capacity_mismatch_never_migrates(self):
         client = ExistingClient(capacity_id="different-capacity")
