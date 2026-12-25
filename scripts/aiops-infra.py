@@ -17,10 +17,10 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 TF = ROOT / "infra" / "terraform"
-GROUP = "rg-observability"
+GROUP = "rg-aiops"
 REGION = "australiaeast"
-WORKSPACE = "WKS-Observability"
-DATABASE = "Observability"
+WORKSPACE = "AIops Workspace"
+DATABASE = "AIops"
 PAID_SKUS = {"F2", "F4", "F8", "F16", "F32", "F64", "F128", "F256", "F512", "F1024", "F2048",
              "F4096", "F8192", "P1", "P2", "P3", "P4", "P5"}
 
@@ -236,7 +236,7 @@ def fabric_target(settings, create=False, preview=False):
             _, _, detail = client.request("GET", base + "/kqlDatabases/" + identifier(db["id"]))
             properties = detail["properties"]
             if not house or properties["parentEventhouseItemId"] != house["id"]:
-                raise Error("AIops database is not in the approved Eventhouse.")
+                raise Error(f"{DATABASE} database is not in the approved Eventhouse.")
             uri = properties["queryServiceUri"]
             if not re.fullmatch(r"https://(?!ingest-)[a-z0-9][a-z0-9.-]*\.kusto\.fabric\.microsoft\.com/?", uri):
                 raise Error("Expected the Fabric database query URI.")
@@ -245,7 +245,7 @@ def fabric_target(settings, create=False, preview=False):
         raise Error("Workspace not visible. Never replace a missing workspace; creation requires explicit opt-in.")
     if preview:
         print("Fabric plan:", "reuse" if workspace else "create", WORKSPACE + ";",
-              "reuse" if house else "create", "AIops Eventhouse; create AIops database and apply fabric/schema.kql.")
+              "reuse" if house else "create", f"{DATABASE} Eventhouse; create {DATABASE} database and apply fabric/schema.kql.")
         return None
     if not create:
         raise Error("Complete and verify Fabric bootstrap before granting access or planning runtime.")
@@ -371,9 +371,9 @@ def main(argv=None):
     if runtime != args.grant_verified:
         parser.error("Only runtime phases require --grant-verified after checking the separate KQL grant.")
     if phase == "preview" and not args.settings:
-        print("OFFLINE PLAN (no discovery or writes): existing rg-aiops/australiaeast; separate Entra backend; "
+        print(f"OFFLINE PLAN (no discovery or writes): existing {GROUP}/{REGION}; separate Entra backend; "
               "foundation: collector identity, aiops-workspace or explicit reuse, workspace-based Application Insights; "
-              "AIops Workspace > AIops Eventhouse > AIops KQL database on existing paid capacity; manual ingestor grant; "
+              f"{WORKSPACE} > {DATABASE} Eventhouse > {DATABASE} KQL database on existing paid capacity; manual ingestor grant; "
               "runtime defaults: internal Container Apps collector, private Standard AKS, 3 x Standard_D4ds_v5, "
               "zones 1/2/3, ContainerLogV2. No demo, Grafana, mirror, workload, agent or notification deployment.")
         return
@@ -420,14 +420,14 @@ def main(argv=None):
         uri = fabric_target(settings, create=phase == "fabric", preview=phase == "plan-fabric")
         if phase == "plan-fabric":
             if uri:
-                print("Reuse existing AIops database. No schema update:", uri)
+                print(f"Reuse existing {DATABASE} database. No schema update:", uri)
             return
         if phase == "fabric":
             print("Verify the database, schema and permissions before the separate grant:", uri)
             return
         if phase == "grant":
-            print("Review only; run separately in the verified AIops database:", uri)
-            print(f".add database ['AIops'] ingestors ('aadapp={client_id};{settings['tenant_id']}')")
+            print(f"Review only; run separately in the verified {DATABASE} database:", uri)
+            print(f".add database ['{DATABASE}'] ingestors ('aadapp={client_id};{settings['tenant_id']}')")
             return
         values["kusto_cluster_uri"] = uri
     run_plan(folder, "runtime" if runtime else "foundation", values, args.reviewed_sha256,
