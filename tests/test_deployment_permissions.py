@@ -67,7 +67,10 @@ class PermissionTests(unittest.TestCase):
         self.new_group = False
         self.new_demo = False
         self.demo_grants = [DEMO_GRANT]
-        self.cluster = {"id": CLUSTER, "properties": {"aadProfile": {"enableAzureRBAC": True, "tenantID": TENANT}}}
+        self.cluster = {"id": CLUSTER, "properties": {
+            "aadProfile": {"enableAzureRBAC": True, "tenantID": TENANT},
+            "powerState": {"code": "Running"}, "provisioningState": "Succeeded",
+        }}
         self.cluster_permissions = None
         self.sre_permissions = None
         self.aks_grants = []
@@ -454,6 +457,78 @@ class PermissionTests(unittest.TestCase):
         self.assertEqual(code, 1, text)
         self.assertIn(f"Missing at {DEMO}: {check.ASSIGN}", text)
         self.assertIn(CLUSTER, text)
+
+    def test_stopped_aks_requires_opt_in_and_cluster_start_permission_without_starting_in_preflight(self):
+        start = "Microsoft.ContainerService/managedClusters/start/action"
+        self.cluster["properties"]["powerState"]["code"] = "Stopped"
+        for provision in ("true", "false"):
+            with self.subTest(provision=provision):
+                options = dict(ENABLE_AKS="true", PROVISION_AKS=provision)
+                self.cluster_permissions = [{"actions": [check.ASSIGN]}]
+                code, text = self.run_check(**options)
+                self.assertEqual(code, 1, text)
+                self.assertIn("Stopped", text)
+                self.assertIn("START_AKS_IF_STOPPED=true", text)
+                self.assertIn(f"az aks start --resource-group demo --name demo-aks-observability --subscription {SUB}", text)
+                code, text = self.run_check(**options, START_AKS_IF_STOPPED="true")
+                self.assertEqual(code, 1, text)
+                self.assertIn(f"Missing at {CLUSTER}: {start}", text)
+                self.cluster_permissions[0]["actions"].append(start)
+                code, text = self.run_check(**options, START_AKS_IF_STOPPED="true")
+                self.assertEqual(code, 0, text)
+                self.assertIn("compute charges", text)
+        with self.assertRaisesRegex(azure.Error, "Stopped"):
+            self.apply_aks_grants(START_AKS_IF_STOPPED="true")
+        self.assertEqual(self.aks_grants, [])
+
+    def test_aks_start_opt_in_skips_running_and_new_clusters_and_rejects_unverified_states(self):
+        options = dict(ENABLE_AKS="true", PROVISION_AKS="true", START_AKS_IF_STOPPED="true")
+        self.permissions = [{"actions": ["*"], "notActions": ["Microsoft.ContainerService/managedClusters/start/action"]}]
+        for cluster in (self.cluster, None):
+            with self.subTest(cluster=cluster), patch.object(self, "cluster", cluster):
+                code, text = self.run_check(**options)
+                self.assertEqual(code, 0, text)
+                with patch.dict(os.environ, {**self.env, **options}, clear=True), \
+                        patch.object(azure.ArmReader, "_read", self.arm_get), \
+                        patch.object(azure.bootstrap, "azure_json") as cli:
+                    check.demo_access.prepare_aks(azure.ArmReader())
+                    cli.assert_not_called()
+        for power, provisioning in ((None, "Succeeded"), ({}, "Succeeded"), ({"code": "Unknown"}, "Succeeded"),
+                                    ({"code": "Running"}, "Stopping"), ({"code": "Stopped"}, "Starting")):
+            with self.subTest(power=power, provisioning=provisioning):
+                self.cluster["properties"].update(powerState=power, provisioningState=provisioning)
+                code, text = self.run_check(**options)
+                self.assertEqual(code, 1, text)
+                self.assertIn(CLUSTER, text)
+                self.assertNotIn("az aks start", text)
+
+    def test_aks_apply_starts_once_and_waits_for_both_running_and_succeeded(self):
+        stopped = dict(self.cluster, properties=dict(self.cluster["properties"], powerState={"code": "Stopped"}))
+        starting = dict(self.cluster, properties=dict(self.cluster["properties"], provisioningState="Starting"))
+        with patch.dict(os.environ, self.env, clear=True), patch.object(azure.bootstrap, "azure_json") as cli, \
+                patch("time.sleep"), redirect_stdout(io.StringIO()):
+            os.environ.update(ENABLE_AKS="true", PROVISION_AKS="false")
+            arm = azure.ArmReader()
+            with patch.object(arm, "get", return_value=stopped), self.assertRaisesRegex(azure.Error, "Stopped"):
+                check.demo_access.prepare_aks(arm)
+            cli.assert_not_called()
+            os.environ["START_AKS_IF_STOPPED"] = "true"
+            with patch.object(arm, "get", side_effect=[stopped, stopped, starting, self.cluster]) as read:
+                check.demo_access.prepare_aks(arm)
+            self.assertEqual([call.args[0] for call in read.call_args_list], [CLUSTER] * 4)
+            cli.assert_called_once_with("aks", "start", "--resource-group", "demo", "--name", "demo-aks-observability",
+                                        "--no-wait", "--subscription", SUB, profile=None)
+
+    def test_aks_start_failure_or_timeout_never_reissues_start(self):
+        self.cluster["properties"]["powerState"]["code"] = "Stopped"
+        with patch.dict(os.environ, self.env, clear=True), patch.object(azure.ArmReader, "_read", self.arm_get), \
+                patch("time.sleep"), redirect_stdout(io.StringIO()):
+            os.environ.update(ENABLE_AKS="true", PROVISION_AKS="true", START_AKS_IF_STOPPED="true")
+            for failure, message in ((azure.Error("Start denied"), "Start denied"), (None, "Timed out")):
+                with self.subTest(failure=failure), patch.object(azure.bootstrap, "azure_json", side_effect=failure) as cli:
+                    with self.assertRaisesRegex(azure.Error, message):
+                        check.demo_access.prepare_aks(azure.ArmReader())
+                    cli.assert_called_once()
 
     def apply_aks_grants(self, *, readback_scope=CLUSTER, provision="false", **settings):
         creates = []

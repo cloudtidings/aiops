@@ -157,19 +157,23 @@ def check_azure(checks, arm, providers, caller, principal):
                     actions.add(ASSIGN)
                 resource_scoped.discard(ASSIGN)
             if enabled("ENABLE_AKS"):
-                scope, exists, missing = demo_access.aks_access_plan(
+                scope, state, missing = demo_access.aks_access_plan(
                     arm, caller, principal, lookup=groups[key] and "Microsoft.ContainerService/register/action" not in subscription)
                 for oid, kind, role, managed in missing:
                     source = "Bicep" if managed else "Setup"
                     print(f"PLAN: {source} grants {demo_access.AKS_ROLES[role]} to {kind} {oid} on {scope}.")
                 if not missing:
                     print(f"PASS: Setup login and deployment app already have both AKS roles on {scope}.")
-                if not exists:
+                if state is None:
                     # The grant will be cluster-scoped, but must be authorized by inheritance until the cluster exists.
                     actions.add(ASSIGN)
                     resource_scoped.discard(ASSIGN)
-                elif missing or enabled("PROVISION_AKS"):
-                    checks.actions(arm, scope, {ASSIGN})
+                else:
+                    cluster_actions = {ASSIGN} if missing or enabled("PROVISION_AKS") else set()
+                    if state == "Stopped":
+                        print(f"PLAN: Start stopped AKS cluster {scope} on apply. This resumes compute charges.")
+                        cluster_actions.add("Microsoft.ContainerService/managedClusters/start/action")
+                    checks.actions(arm, scope, cluster_actions)
                 checks.unknown("AKS credential download, Kubernetes authorization and API server connectivity on apply.")
         if not groups[key]:
             subscription.update(actions)

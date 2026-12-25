@@ -43,6 +43,7 @@ ENABLE_AZMON_CONNECTION="${ENABLE_AZMON_CONNECTION:-true}"
 ENABLE_AZMON_CATALOG="${ENABLE_AZMON_CATALOG:-true}"
 ENABLE_AKS="${ENABLE_AKS:-true}"
 PROVISION_AKS="${PROVISION_AKS:-true}"
+START_AKS_IF_STOPPED="${START_AKS_IF_STOPPED:-false}"
 ENABLE_AKS_CONTAINER_INSIGHTS="${ENABLE_AKS_CONTAINER_INSIGHTS:-true}"
 ENABLE_RUM="${ENABLE_RUM:-true}"
 ENABLE_EVENT_HUBS="${ENABLE_EVENT_HUBS:-true}"
@@ -190,7 +191,7 @@ output() {
 }
 
 flags=(DEPLOY_GRAFANA DEPLOY_FABRIC_DASHBOARDS RUN_DEMO UPDATE_SCHEMA
-  ENABLE_AZMON_IDENTITY ENABLE_AZMON_CONNECTION ENABLE_AZMON_CATALOG ENABLE_AKS PROVISION_AKS
+  ENABLE_AZMON_IDENTITY ENABLE_AZMON_CONNECTION ENABLE_AZMON_CATALOG ENABLE_AKS PROVISION_AKS START_AKS_IF_STOPPED
   ENABLE_AKS_CONTAINER_INSIGHTS ENABLE_RUM ENABLE_EVENT_HUBS ENABLE_APPS ENABLE_MONITORING ENABLE_SRE_AGENT
   ENABLE_DATA_AGENT ENABLE_OPS_AGENT ENABLE_SRE_GRANTS)
 for flag in "${flags[@]}" DEPLOY_KEY_VAULT; do
@@ -201,8 +202,11 @@ choose_components() {
   local flag
   printf '\nComponents:\n' >&2
   for flag in "${flags[@]}"; do
-    if [[ "$ENABLE_AKS" == false && ( "$flag" == PROVISION_AKS || "$flag" == ENABLE_RUM ) ]]; then
+    if [[ "$ENABLE_AKS" == false && ( "$flag" == PROVISION_AKS || "$flag" == START_AKS_IF_STOPPED || "$flag" == ENABLE_RUM ) ]]; then
       printf -v "$flag" '%s' false
+      continue
+    elif [[ "$flag" == START_AKS_IF_STOPPED ]]; then
+      prompt_switch "$flag" "$flag (start a stopped cluster and resume compute charges)"
       continue
     elif [[ "$flag" == ENABLE_AKS_CONTAINER_INSIGHTS && "$PROVISION_AKS" == false ]]; then
       continue
@@ -312,6 +316,11 @@ show_plan() {
   if [[ "$ENABLE_AKS" == true ]]; then
     printf 'AKS access: grant missing Azure Kubernetes Service RBAC Cluster Admin and Cluster User roles to the Azure CLI login and AZURE_DEPLOYMENT_APP_ID on %s / %s only.\n' \
       "$DEMO_RESOURCE_GROUP" "${AKS_CLUSTER:-<AKS_CLUSTER>}"
+    if [[ "$START_AKS_IF_STOPPED" == true ]]; then
+      printf 'AKS: start the selected cluster if stopped on apply. This resumes compute charges.\n'
+    else
+      printf 'AKS: a stopped cluster blocks preflight. Setup will not start it.\n'
+    fi
     if [[ "$PROVISION_AKS" == true ]]; then
       printf 'AKS: retain the configured administrator grants and autoscale from 1 to 2 billable nodes.\n'
     else
@@ -839,7 +848,7 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
 fi
 sync_monitoring_sources initial
 if [[ -n "$catalog_pending" ]]; then
-  printf 'Retrying Azure Monitor sync at the end of setup. Continuing with OpenTelemetry and any registered tables.\n' >&2
+  printf 'Initial Azure Monitor sync incomplete. Continuing with OpenTelemetry and any registered tables. Setup rescans only after the remaining stages finish.\n' >&2
 fi
 
 if [[ "$ENABLE_AKS_CONTAINER_INSIGHTS" == true || "$ENABLE_RUM" == true ]]; then
@@ -884,6 +893,9 @@ wait_for_aks_access() {
   fail "Kubernetes still denies namespace creation on $AKS_CLUSTER. Verify the setup login's AKS RBAC Cluster Admin assignment before retrying."
 }
 deploy_aks_and_rum() {
+  if [[ "$PROVISION_AKS" == true || "$START_AKS_IF_STOPPED" == true ]]; then
+    "$PYTHON" scripts/setup-demo-access.py --apply --prepare-aks </dev/null
+  fi
   if [[ "$PROVISION_AKS" == true ]]; then
     local deployed_cluster
     mkdir -p "$OUTPUT_DIR/aks"

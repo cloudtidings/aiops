@@ -296,6 +296,11 @@ elif kind in ("python", "python3.15", "python3"):
         assert os.environ["KUSTO_CLUSTER_URI"] == target["queryServiceUri"]
         assert os.environ["KUSTO_DATABASE"] == target["databaseName"]
     elif args and args[0].endswith("setup-demo-access.py"):
+        if "--prepare-aks" in args:
+            assert os.environ["ENABLE_AKS"] == "true" and os.environ["AKS_CLUSTER"] and "--apply" in args
+            if os.environ.get("FAIL_AKS_START"):
+                assert os.environ["START_AKS_IF_STOPPED"] == "true"
+                sys.exit("AKS start failed")
         if "--aks" in args:
             assert os.environ["AKS_CLUSTER"] and "--apply" in args
             if os.environ.get("FAIL_AKS_ACCESS"):
@@ -364,7 +369,7 @@ elif kind in ("python", "python3.15", "python3"):
 '''
 
 
-# The fixture supplies the IDs and disables AKS, skipping its three dependent switches.
+# The fixture supplies the IDs and disables AKS, skipping its dependent switches.
 DEFAULT_TARGETS = ("",) * 7
 DEFAULT_STAGES = ("",) * 15
 DEFAULT_CHOICES = DEFAULT_TARGETS + DEFAULT_STAGES
@@ -391,7 +396,8 @@ class SetupTests(unittest.TestCase):
                 path.chmod(0o755)
             log = folder / "commands.jsonl"
             env = {key: val for key, val in os.environ.items()
-                   if not key.startswith(("ENABLE_", "DEPLOY_", "PROVISION_AKS", "AZURE_", "FABRIC_", "RUN_DEMO", "UPDATE_SCHEMA",
+                   if not key.startswith(("ENABLE_", "DEPLOY_", "PROVISION_AKS", "START_AKS_IF_STOPPED", "AZURE_", "FABRIC_",
+                                          "RUN_DEMO", "UPDATE_SCHEMA",
                                           "AZMON_", "KEY_VAULT_", "LOG_ANALYTICS_", "WORKSPACE_", "EVENTHOUSE_", "KUSTO_", "ONCALL_",
                                           "OPS_AGENT_", "SRE_", "PLATFORM_DCR_", "RAYFIN_"))}
             env.update(AZURE_TENANT_ID=TENANT, AZURE_SUBSCRIPTION_ID=CLIENT,
@@ -483,15 +489,18 @@ class SetupTests(unittest.TestCase):
         result, commands = self.run_setup("--plan", ENABLE_AKS="true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ENABLE_AKS_CONTAINER_INSIGHTS=true", result.stdout)
+        self.assertIn("START_AKS_IF_STOPPED=false", result.stdout)
         self.assertIn("ContainerLogV2", result.stdout)
         self.assertIn("ENABLE_MONITORING=false", result.stdout)
         self.assertIn("demo-aks-observability", result.stdout)
         self.assertIn("1 to 2", result.stdout)
         self.assertIn("RBAC Cluster Admin", result.stdout)
         self.assertEqual(commands, [])
-        result, commands = self.run_setup("--plan", ENABLE_AKS="true", PROVISION_AKS="false", AKS_CLUSTER="existing")
+        result, commands = self.run_setup("--plan", ENABLE_AKS="true", PROVISION_AKS="false", AKS_CLUSTER="existing",
+                                          START_AKS_IF_STOPPED="true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ENABLE_AKS_CONTAINER_INSIGHTS=false", result.stdout)
+        self.assertIn("compute charges", result.stdout)
         self.assertNotIn("ContainerLogV2", result.stdout)
         self.assertNotIn("1 to 2", result.stdout)
         self.assertIn("existing", result.stdout)
@@ -672,7 +681,7 @@ class SetupTests(unittest.TestCase):
 
     def test_standalone_check_probes_selected_dependencies_before_permissions_without_deployment_inputs(self):
         result, commands = self.run_setup("--check-permissions", ENABLE_APPS="true", ENABLE_MONITORING="true",
-                                          ENABLE_AKS="true", ENABLE_RUM="true", ENABLE_EVENT_HUBS="true",
+                                          ENABLE_AKS="true", START_AKS_IF_STOPPED="true", ENABLE_RUM="true", ENABLE_EVENT_HUBS="true",
                                           DEPLOY_GRAFANA="true", ENABLE_SRE_AGENT="true", ENABLE_SRE_GRANTS="true",
                                           RUN_DEMO="true")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -704,7 +713,7 @@ class SetupTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 result, commands = self.run_setup(
                     mode, ENABLE_AKS="true", AKS_ADMIN_PRINCIPAL_ID=CLIENT,
-                    answers=DEFAULT_TARGETS + ("",) * 18 + ("", "", "yes"),
+                    answers=DEFAULT_TARGETS + ("",) * 19 + ("", "", "yes"),
                     FAIL_TOOLS="kubectl helm", KUBELOGIN_HELP="--login string: other",
                 )
                 self.assertNotEqual(result.returncode, 0)
@@ -858,6 +867,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(commands, [])
         self.assertIn("ENABLE_RUM=false", result.stdout)
         self.assertNotIn("ENABLE_AKS_CONTAINER_INSIGHTS", result.stderr)
+        self.assertNotIn("START_AKS_IF_STOPPED", result.stderr)
         self.assertIn("RUN_DEMO=true", result.stdout)
         self.assertIn("ENABLE_MONITORING=true", result.stdout)
         self.assertIn("AIOPS_EMAIL", result.stderr)
@@ -1173,6 +1183,26 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(any(cmd[:4] == ["az", "grafana", "data-source", "create"] for cmd in commands))
         imports = [cmd for cmd in commands if cmd[:4] == ["az", "grafana", "dashboard", "import"]]
         self.assertEqual(len(imports), 3)
+
+    def test_aks_start_failure_stops_before_what_if_grants_and_final_catalog_rescan(self):
+        for options in (dict(AKS_ADMIN_PRINCIPAL_ID=CLIENT, ENABLE_AKS_CONTAINER_INSIGHTS="false"),
+                        dict(PROVISION_AKS="false", AKS_CLUSTER="existing",
+                             AKS_HELM_VALUES=bash_path(ROOT / "k8s/otel-demo/values.yaml"))):
+            with self.subTest(options=options):
+                result, commands = self.run_setup(
+                    ENABLE_AKS="true", START_AKS_IF_STOPPED="true", FAIL_AKS_START="1", ALREADY_REGISTERED="1",
+                    ENABLE_AZMON_CATALOG="true", FAKE_CATALOG_INITIAL="4", LOG_ANALYTICS_RESOURCE_GROUP="logs",
+                    LOG_ANALYTICS_WORKSPACE="source", AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT,
+                    AZMON_CATALOG_NAME="catalog", **options,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("AKS start failed", result.stderr)
+                self.assertIn("Initial Azure Monitor sync incomplete", result.stderr)
+                self.assertNotIn("Retrying Azure Monitor sync", result.stderr)
+                self.assertNotIn("Rescanning all available", result.stdout)
+                self.assertEqual([cmd[-1] for cmd in commands if "--setup-attempt" in cmd], ["initial"])
+                self.assertFalse(any("infra/optional/aks-demo.bicep" in cmd or "--aks" in cmd
+                                     or "get-credentials" in cmd for cmd in commands))
 
     def test_aks_provisions_only_demo_group_and_reuses_monitoring_identity(self):
         workspace = (f"/subscriptions/{CLIENT}/resourceGroups/source-logs"
