@@ -20,6 +20,11 @@ def enabled(name):
     return os.environ[name] == "true"
 
 
+def progress(stage):
+    # setup.sh captures stdout to extract the verified settings after preflight.
+    print(f"Checking {stage}...", file=sys.stderr, flush=True)
+
+
 class Checks:
     def __init__(self):
         self.blockers = []
@@ -107,20 +112,31 @@ def group_actions(checks):
     return {"RESOURCE_GROUP": monitoring, "DEMO_RESOURCE_GROUP": demo}
 
 
-def check_azure(checks, arm, providers, caller, principal):
-    subscription = set()
-    groups = {}
+def registration_actions(arm, providers):
+    progress("Azure provider registrations")
+    entries = arm.list(arm.root + "/providers", "2021-04-01")
+    actions = set()
     for provider in providers:
-        try:
-            state = arm.cli("provider", "show", "--namespace", provider, "--query", "registrationState")
-        except Error as exc:
-            raise Error(f"Cannot check registration of {provider}: {exc}") from exc
-        if not isinstance(state, str) or not state.strip():
-            raise Error(f"Azure CLI returned no valid registration state for {provider}.")
-        if state != "Registered":
-            subscription.add(provider + "/register/action")
-    if not subscription:
+        matches = [item for item in entries if isinstance(item.get("namespace"), str)
+                   and item["namespace"].casefold() == provider.casefold()]
+        if len(matches) != 1:
+            raise Error(f"ARM returned {len(matches)} matches for {provider}. "
+                        "Verify provider availability and access in the selected subscription.")
+        state = matches[0].get("registrationState")
+        if state == "Registered":
+            continue
+        if state not in ("NotRegistered", "Registering", "Unregistering"):
+            raise Error(f"ARM returned no valid registration state for {provider}.")
+        actions.add(provider + "/register/action")
+    if not actions:
         print("PASS: Required Azure providers are registered.")
+    return actions
+
+
+def check_azure(checks, arm, providers, caller, principal):
+    subscription = registration_actions(arm, providers)
+    progress("Azure resource groups and permissions")
+    groups = {}
     for key, actions in group_actions(checks).items():
         group = arm.group(os.environ[key])
         groups[key] = arm.get(group, "2022-09-01", optional=True) is not None
@@ -427,6 +443,7 @@ def check_ops_agent(checks, caller):
 def main(providers):
     checks = Checks()
     try:
+        progress("Azure login and deployment identity")
         arm = ArmReader()
         caller = account()
         print(f"Azure CLI profile: {caller['type']} in the configured tenant and subscription.")
@@ -449,14 +466,20 @@ def main(providers):
         principal = arm.deployment_principal()
         print("PASS: Microsoft Graph resolved the deployment service principal in Entra.")
         group_exists, vault_registered = check_azure(checks, arm, providers, caller, principal)
+        progress("Fabric workspace and database access")
         workspace_principal = check_workspace(checks, fabric_client(azmon=mode == azmon.WORKSPACE), principal, mode)
         reader = None
         if mode or os.environ.get("LOG_ANALYTICS_WORKSPACE"):
+            progress("Azure Monitor access")
             reader = check_monitor(checks, arm, principal, workspace_principal, mode)
         elif os.environ.get("PLATFORM_DCR_NAME"):
             check_platform_dcr(checks, arm, arm.group(os.environ["RESOURCE_GROUP"]), group_exists)
         if enabled("DEPLOY_KEY_VAULT"):
+            progress("private Key Vault prerequisites")
             check_vault(checks, arm, group_exists, vault_registered, reader)
+    except KeyboardInterrupt:
+        print("Permission check cancelled. No cloud resources changed.", file=sys.stderr)
+        return 130
     except Error as exc:
         checks.block(str(exc))
     except (argparse.ArgumentTypeError, OSError, KeyError, TypeError, ValueError) as exc:

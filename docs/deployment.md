@@ -298,11 +298,12 @@ and stops before cloud checks if installation or verification fails. If blocked,
 check download access and write permissions for the active CLI profile, then
 retry `bash setup.sh --check-permissions` in the same shell.
 
-Once the local checks pass,
-setup reads the selected profiles, provider and resource state, effective Azure actions,
+Once the local checks pass, setup shows each check stage on standard error
+as it reads the selected profiles, provider and resource state, effective Azure actions,
 Fabric roles, capacity or workspace, database administration and enabled
 integration prerequisites. It neither switches the active subscription nor
-reads secret values. On failure, setup sends the report to standard error.
+reads secret values. Ctrl+C cancels preflight with exit code 130 before any
+cloud changes. On failure, setup sends the report to standard error.
 Each `BLOCKED:` reason appears directly below the `Permission check:` count.
 Resolve those errors and rerun `bash setup.sh --check-permissions` with the
 same settings before deploying. `UNVERIFIED` items do not stop deployment,
@@ -337,16 +338,19 @@ instead of signing in as a user, then repeat the Graph lookup. If the
 challenge persists after sign-in, ask your Entra administrator to review
 the Azure CLI sign-in for Microsoft Graph and its Conditional Access results.
 
-Preflight uses the same read-only `az provider show` lookup as deployment.
-To check a provider in the current Bash session:
+Preflight reads the subscription's provider list from Azure Resource Manager
+(ARM) with a 60-second HTTP timeout per request, instead of starting Azure CLI
+for each provider. Missing, duplicate or invalid registration states block
+deployment. Apply still rechecks each provider before registering it.
+To check one provider in the current Bash session:
 
 ```bash
 az provider show --namespace Microsoft.ManagedIdentity \
   --subscription "$AZURE_SUBSCRIPTION_ID" --query registrationState -o tsv
 ```
 
-`Registered` means no registration is needed. If a later Azure Resource
-Manager (ARM) read fails, check the reported DNS, timeout, certificate or
+`Registered` means no registration is needed. If an ARM read fails,
+check the reported DNS, timeout, certificate or
 response error. The deployment Python interpreter also needs HTTPS access to
 `management.azure.com` and must trust the certificate chain presented to it.
 

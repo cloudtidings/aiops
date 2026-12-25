@@ -604,10 +604,12 @@ providers=(Microsoft.ManagedIdentity Microsoft.Dashboard Microsoft.App \
 if [[ "$ENABLE_AKS" == true ]]; then providers+=(Microsoft.ContainerService); fi
 if [[ "$ENABLE_EVENT_HUBS" == true || "$ENABLE_RUM" == true ]]; then providers+=(Microsoft.EventHub); fi
 if [[ "$DEPLOY_KEY_VAULT" == true ]]; then providers+=(Microsoft.KeyVault Microsoft.Network); fi
-if ! permission_report="$("$PYTHON" scripts/check-deployment-permissions.py "${providers[@]}" </dev/null)"; then
+permission_report="$("$PYTHON" scripts/check-deployment-permissions.py "${providers[@]}" </dev/null)" || {
+  permission_status=$?
+  if (( permission_status == 130 )); then exit 130; fi
   printf '%s\n' "$permission_report" >&2
   fail "Permission check failed. Resolve the reported errors and rerun 'bash setup.sh --check-permissions'."
-fi
+}
 printf '%s\n' "$permission_report"
 log_parameters=()
 if [[ -n "${LOG_ANALYTICS_WORKSPACE:-}" ]]; then
