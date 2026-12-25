@@ -417,6 +417,11 @@ def report_http_trigger(arm, agent_id, agent, unverified):
     if not isinstance(items, list) or not all(isinstance(t, dict) and isinstance(t.get('name'), str) for t in items):
         unverified(f'{label}: invalid response from the trigger list. Check Automation > HTTP triggers.')
         return
+    if not items:
+        unverified(f'{label}: no HTTP triggers visible. Confirm the tenant, agent and access in Automation > HTTP triggers. '
+                   'If none exists, test the Eventhouse connector and all six Kusto tools, then obtain approval '
+                   'for a first Review-mode trigger. Setup does not create it.')
+        return
     matches = [t for t in items if t['name'] == name]
     if len(matches) != 1:
         reason = 'not found' if not matches else 'multiple matches'

@@ -634,6 +634,12 @@ def print_plan(args):
     return print_results(offline_checks())
 
 
+def print_trigger_guidance():
+    print('# Test the Eventhouse connector and Kusto tools before configuring Automation > HTTP triggers.')
+    print('# Reuse the approved SRE_TRIGGER_NAME (default aiops-http-trigger). If none exists, obtain approval')
+    print('# for a first Review-mode trigger. Setup does not create it.')
+
+
 def print_azure(args):
     group = args.resource_group
     group_scope = f'/subscriptions/<SUBSCRIPTION_ID>/resourceGroups/{group}'
@@ -643,8 +649,8 @@ def print_azure(args):
     print(f'#      python scripts/provision-sre-agent.py --resource-group {group} --sre-agent {args.sre_agent}')
     print('#    Only a new agent gets SRE Agent Administrator for its verified human creator, scoped to that agent.')
     print('#    Follow its plan / what-if / apply / verify order. Do not create the HTTP trigger or the connector from a script;')
-    print('#    both are portal gates in docs/sre-agent.md. Under Automation > HTTP triggers, reuse the existing trigger')
-    print('#    (SRE_TRIGGER_NAME, default aiops-http-trigger). Test the Eventhouse connector and tools before editing it.')
+    print('#    both are portal gates in docs/sre-agent.md.')
+    print_trigger_guidance()
     print('#    If you created the agent in the portal instead, give its identity these roles yourself:')
     for role in ('Reader', 'Monitoring Reader', 'Log Analytics Reader'):
         print(f'az role assignment create --assignee-object-id <AGENT_IDENTITY_PRINCIPAL_ID> --assignee-principal-type ServicePrincipal --role "{role}" --scope {group_scope}')
@@ -683,7 +689,7 @@ def print_secrets(args):
     print('# Prefer the masked prompt; `--stdin` or `--env-file` also work. Never put a value in a command line.')
     print('# With apps and SRE grants enabled, setup fills missing tenant, ledger and Eventhouse settings.')
     print('# Use a separate trigger caller app for SRE_CALLER_CLIENT_ID and SRE_CALLER_CLIENT_SECRET, not the ledger app.')
-    print('# After testing the connector and tools, reuse the selected trigger in Automation > HTTP triggers.')
+    print_trigger_guidance()
     print('# Compare Trigger details with --stage trigger-prompt. If the name differs from aiops-http-trigger,')
     print('# set SRE_TRIGGER_NAME in Rayfin to the same display name used by setup for the ledger label only.')
     print('# Copy its Trigger URL to SRE_TRIGGER_URL. Set SRE_OPERATORS to approved emails or @domain suffixes.')

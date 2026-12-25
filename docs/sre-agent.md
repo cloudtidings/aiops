@@ -519,15 +519,17 @@ and six bounded tools below.
    to list the tables in the database and to show raw log text: it must have no
    tool for either. If it can, stop and review the connector visibility and tool
    attachments before going on.
-4. **Reuse the HTTP trigger.** In the [SRE Agent portal](https://sre.azure.com),
+4. **Check for an existing HTTP trigger.** In the [SRE Agent portal](https://sre.azure.com),
    open the selected agent, choose **Automation** in the sidebar and select the
    [**HTTP triggers** type filter](https://learn.microsoft.com/azure/sre-agent/create-http-trigger#open-http-triggers).
-   Open `aiops-http-trigger` (or the approved `SRE_TRIGGER_NAME`). If the list
-   looks empty, clear the search and status filters and check the agent and
-   tenant. Do not create a second trigger. For a new agent with no trigger,
-   obtain approval for a first trigger separately.
+   Reuse `aiops-http-trigger` (or the approved `SRE_TRIGGER_NAME`). If setup
+   reports **no HTTP triggers visible**, clear the search and status filters
+   and confirm the agent, tenant and your access. If other triggers are visible
+   but the name does not match, check `SRE_TRIGGER_NAME` before proceeding.
+   Do not create a duplicate. If the agent has no trigger, obtain approval
+   for a first Review-mode trigger separately. Setup never creates one.
 
-   **Do not edit the trigger until the connector is Connected and all six tools
+   **Do not create or edit a trigger until the connector is Connected and all six tools
    have passed their tests.** Check its execution history and other callers
    before replacing an existing prompt. Keep Rayfin investigations disabled
    during the change. Print just the prompt body from
@@ -537,7 +539,7 @@ and six bounded tools below.
    python scripts\setup-sre-agent.py --stage trigger-prompt
    ```
 
-   Compare the output with **Trigger details**. If an update is approved, paste
+   Compare the output with **Trigger details**. For an approved creation or update, paste
    only that output, use the default response agent, select **New chat thread
    for each run** and set **Agent autonomy level** to **Review**. Save and reopen
    the same trigger. Confirm it is **On** and **Review** yourself, independently

@@ -379,6 +379,7 @@ class VerifyTests(unittest.TestCase):
         other = dict(trigger, name='another-trigger', agentPrompt='private text')
         for items, expected in (
             ([other, trigger], 'PASS: SRE HTTP trigger aiops-http-trigger'),
+            ([], 'obtain approval for a first Review-mode trigger'),
             ([other], 'not found'),
             ([trigger, trigger], 'multiple'),
             ([dict(trigger, triggerEnabled=False)], 'Off'),

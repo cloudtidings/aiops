@@ -1084,7 +1084,7 @@ if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
     --ledger-client-id "$SRE_LEDGER_CLIENT_ID" --agent-identity-client-id "$SRE_AGENT_IDENTITY_CLIENT_ID"
   printf 'Test the Eventhouse connector and each Kusto tool first. Print the tool definitions with:\n  %q scripts/setup-sre-agent.py --stage tools --sre-agent %q --database %q\n' \
     "$PYTHON" "$SRE_AGENT_NAME" "$KUSTO_DATABASE"
-  printf 'In %s > Automation > HTTP triggers, reuse the existing trigger (SRE_TRIGGER_NAME, default aiops-http-trigger). Compare Trigger details with:\n  %q scripts/setup-sre-agent.py --stage trigger-prompt\n' \
+  printf 'In %s > Automation > HTTP triggers, reuse the approved trigger (SRE_TRIGGER_NAME, default aiops-http-trigger). If none exists, obtain approval for a first Review-mode trigger. Compare Trigger details with:\n  %q scripts/setup-sre-agent.py --stage trigger-prompt\n' \
     "$SRE_AGENT_NAME" "$PYTHON"
   if [[ "$ENABLE_APPS" == true ]]; then
     "$PYTHON" scripts/setup-sre-ledger.py --apply --with-eventhouse --workspace-id "$FABRIC_WORKSPACE_ID" \
