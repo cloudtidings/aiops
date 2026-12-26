@@ -1,6 +1,6 @@
 import { buildSeed, evaluateMonitors } from '@rti-mock/oncall';
-import type { SourceRow as SampleRow } from './evidence';
-import { matchLogs, proposalsFor } from './insights.ts';
+import type { SourceRow as SampleRow } from '../src/lib/evidence';
+import { matchLogs, proposalsFor } from '../src/lib/insights.ts';
 
 const at = (time: string) => `2026-06-18T14:${time}Z`;
 export const traceId = '7ca190e2b2644eebb985516f880f1340';

@@ -11,6 +11,7 @@ const TEAM = /^[a-z][a-z0-9-]{0,62}$/;
 const REQUEST = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INCIDENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 export const SNOOZE_MINUTES = [15, 30, 60, 120];
+export type PageTable = keyof typeof SCHEMAS;
 type Row = Record<string, unknown>;
 type StoredPage = Page & { requests: string[] };
 type Action =
@@ -27,6 +28,21 @@ export type PageWrite =
 function checkId(id: number) {
   if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid page number.');
   return id;
+}
+
+export async function checkPageWriteAccess(command: RosterClient['command'], table: PageTable) {
+  if (!Object.hasOwn(SCHEMAS, table)) throw new Error('Unknown page table.');
+  const roles = await command(`.show table ${table} principal roles
+| project Role=replace_string(Role, current_database(), '<current>')
+| take 32`);
+  const allowed = new Set([
+    'admin', 'ingestor', 'alldatabasesadmin', 'all databases admin',
+    ...['table', `table ${table.toLowerCase()}`, 'database', 'database <current>']
+      .flatMap((prefix) => [`${prefix} admin`, `${prefix} ingestor`]),
+  ]);
+  if (!roles.some(({ Role }) => typeof Role === 'string' && allowed.has(Role.toLowerCase()))) {
+    throw new Error(`Read only. Ask the database owner for Table Ingestor on ${table} to save changes.`);
+  }
 }
 
 // Creation is one atomic page append, not two writes that could leave a partial timeline.
@@ -108,7 +124,7 @@ function applyEvent(page: StoredPage, row: Row, at: number, actorId: string, det
         page.teamId = event.teamId = TeamId;
         page.responderIds = [];
       } else {
-        if (Users.length !== 1 || typeof Users[0] !== 'string' || !USER_ID.test(Users[0])) invalid();
+        if (Users.length !== 1 || typeof Users[0] !== 'string' || !USER_ID.test(Users[0]) || page.responderIds.includes(Users[0])) invalid();
         page.responderIds = event.userIds = [Users[0]];
       }
       page.status = 'triggered';
@@ -152,6 +168,7 @@ export function parsePages(rows: Row[]): StoredPage[] {
       if (Kind !== 'triggered') invalid();
       const event: PageEvent = { kind: Kind, at, actorId: Actor, text: Detail };
       page = newPage(row, event);
+      event.teamId = page.teamId;
       page.events.push(event);
       pages.set(PageId, page);
     } else {
@@ -180,7 +197,7 @@ function appendCommand(change: PageWrite, actor: string, id: number, revision: n
   const detail = 'text' in change ? change.text : '';
   const incident = change.kind === 'incident_declared' ? change.incidentId : '';
   if ((create || change.kind === 'reassigned') && !(team ? TEAM.test(team) : USER_ID.test(user))) throw new Error('Choose a saved team or roster member.');
-  if (change.kind === 'reassigned' && team === change.page.teamId) throw new Error('Choose a different team.');
+  if (change.kind === 'reassigned' && (team === change.page.teamId || change.page.responderIds.includes(user))) throw new Error('Choose a different team or person.');
   if (create && (!text(change.title, 200, true) || !['high', 'low'].includes(change.urgency))) throw new Error('Enter a title of up to 200 characters and select urgency.');
   if (!text(detail, 4000, change.kind === 'commented')) throw new Error('Enter valid text of up to 4,000 characters.');
   if (change.kind === 'incident_declared' && !INCIDENT.test(incident)) throw new Error('Enter an existing incident ID (up to 100 letters, digits, dots, hyphens or underscores).');
@@ -204,17 +221,29 @@ ${ROSTER_PRINCIPAL_KQL}
 | project PageId=long(${id}), ${columns}, RequestId=${literal(requestId)}`;
 }
 
+function confirmed(page: StoredPage | undefined, revision: number, requestId: string, actor: string, change: PageWrite) {
+  if (!page?.requests.includes(requestId)) return false;
+  const event = page.events[revision];
+  if (page.requests[revision] !== requestId || event.kind !== change.kind || event.actorId !== actor
+    || event.text !== ('text' in change ? change.text : '')
+    || (change.kind === 'triggered' && (page.source !== 'manual' || page.title !== change.title || page.urgency !== change.urgency || event.teamId !== change.teamId))
+    || (change.kind === 'reassigned' && (change.target === 'team' ? event.teamId : event.userIds?.[0]) !== change.id)
+    || (change.kind === 'incident_declared' && page.incidentId !== change.incidentId)
+    || (change.kind === 'snoozed' && event.until !== event.at + change.minutes * 60_000)) {
+    throw new Error('This request ID already belongs to a different page action. Refresh and review the timeline.');
+  }
+  return true;
+}
+
 export async function savePage(client: RosterClient, actor: string, change: PageWrite, requestId: string): Promise<number> {
   if (!USER_ID.test(actor) || !REQUEST.test(requestId)) throw new Error('Sign in with your registered Entra identity before saving a page.');
   const create = change.kind === 'triggered';
   const id = checkId(create ? parseInt(requestId.replaceAll('-', '').slice(0, 13), 16) : change.page.id);
   const revision = create ? 0 : change.page.events.length;
   const read = async () => (await loadPages(client, id)).records.find((page) => page.id === id);
-  const confirmed = (page?: StoredPage) => page?.requests[revision] === requestId
-    && page.events[revision].kind === change.kind && page.events[revision].actorId === actor;
   const current = await read();
-  if (confirmed(current)) return id;
-  if (create ? current : !current || current.events.length !== revision || !allowed(current, change.kind)) {
+  if (confirmed(current, revision, requestId, actor, change)) return id;
+  if (create ? current : !current || current.triggeredAt !== change.page.triggeredAt || current.events.length !== revision || !allowed(current, change.kind)) {
     throw new Error('This page changed, is outside the 30-day window, or no longer accepts this action. Refresh and review it.');
   }
   const command = appendCommand(change, actor, id, revision, requestId);
@@ -231,7 +260,7 @@ export async function savePage(client: RosterClient, actor: string, change: Page
   } catch (error) {
     throw new Error(`Could not confirm page #${id}. Refresh before retrying. ${error instanceof Error ? error.message : failure}`);
   }
-  if (!confirmed(saved)) {
+  if (!confirmed(saved, revision, requestId, actor, change)) {
     if (saved?.requests[revision]) throw new Error('Another writer changed this page. Refresh and review it before trying again.');
     throw new Error(`Eventhouse has not confirmed page #${id}. Refresh before retrying. ${failure || 'Check the signed-in user, target and table permissions.'}`);
   }

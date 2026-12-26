@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { analyzeTelemetry, eventhouse, findLogs, mirror, sample, traceId } from '../src/lib/preview.ts';
+import { analyzeTelemetry, eventhouse, findLogs, mirror, sample, traceId } from './telemetryFixture.ts';
 
-test('preview proposes pages and rules only for breached signals in the supplied buckets', () => {
+test('analysis proposes pages and rules only for breached signals in the supplied buckets', () => {
   const proposals = analyzeTelemetry(sample);
   assert.deepEqual(proposals.map(({ service, observed, source }) => [service, observed, source]), [
     ['checkout', '18.0%', 'AppRequests'],
@@ -13,7 +13,7 @@ test('preview proposes pages and rules only for breached signals in the supplied
   assert.deepEqual(analyzeTelemetry(sample.filter((row) => !('requests' in row))), []);
 });
 
-test('Data Agent matches log evidence across sources by trace, or narrows it by severity and service', () => {
+test('local log search matches evidence across sources by trace, or narrows it by severity and service', () => {
   assert.deepEqual(findLogs(`What happened on trace ${traceId.slice(0, 8)}?`).map((row) => row.source),
     ['OTELLogs', 'ContainerLogV2', 'AppTraces']);
   assert.deepEqual(findLogs('Show checkout errors').map((row) => row.body), ['POST /checkout returned 504']);

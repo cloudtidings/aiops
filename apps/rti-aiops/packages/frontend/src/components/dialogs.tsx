@@ -8,11 +8,12 @@ import { Button, Dialog, Field, Segmented } from './ui';
 function PageDialog({ title, description, label, change, disabled, children, onClose }: {
   title: string; description: string; label: string; change: PageWrite; disabled?: boolean; children: ReactNode; onClose: () => void;
 }) {
-  const { submit, busy, error } = usePageWrite();
-  const { pagesReady } = useOnCall();
+  const { submit, busy, canWrite, checking, error } = usePageWrite(change.kind === 'triggered' ? 'OnCallPages' : 'OnCallPageEvents');
+  const [revision] = useState(change.kind === 'triggered' ? 0 : change.page.events.length);
+  const changed = change.kind !== 'triggered' && change.page.events.length !== revision;
   const notify = useToast();
   const save = async () => {
-    if (disabled || busy) return;
+    if (disabled || busy || changed || !canWrite) return;
     const id = await submit(change);
     if (id === undefined) return;
     notify(`Page #${id} saved`, 'Eventhouse confirmed the record.');
@@ -23,9 +24,11 @@ function PageDialog({ title, description, label, change, disabled, children, onC
     <Dialog title={title} description={description} onClose={() => { if (!busy) onClose(); }} onSubmit={save}
       footer={<>
         <Button disabled={busy} onClick={onClose}>Cancel</Button>
-        <Button type="submit" variant="primary" disabled={!pagesReady || busy || disabled}>{busy ? 'Saving...' : label}</Button>
+        <Button type="submit" variant="primary" disabled={!canWrite || changed || busy || disabled}>{busy ? 'Saving...' : label}</Button>
       </>}>
       <fieldset disabled={busy} style={{ display: 'contents' }}>{children}</fieldset>
+      {checking && <p role="status">Checking Eventhouse write access...</p>}
+      {changed && <p role="alert">The page changed. Close this dialog and review the timeline before continuing.</p>}
       {error && <p role="alert" className="field__error">{error}</p>}
     </Dialog>
   );

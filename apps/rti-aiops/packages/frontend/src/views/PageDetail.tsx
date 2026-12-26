@@ -50,7 +50,8 @@ function TelemetryEvidence({ page }: { page: Page }) {
 export function PageDetail({ id }: { id: number }) {
   const { model, lk, now, me, pagesReady } = useOnCall();
   const { pageDirectory } = useData();
-  const { submit, busy, error } = usePageWrite();
+  const { submit, busy, canWrite, checking, error } = usePageWrite('OnCallPageEvents');
+  const readOnly = busy || !canWrite;
   const notify = useToast();
   const [dialog, setDialog] = useState<DialogKind>(null);
   if (!pagesReady) return <PageAvailability />;
@@ -99,17 +100,18 @@ export function PageDetail({ id }: { id: number }) {
       </ViewHeader>
 
       <CommandBar label="Page commands" end={<Command icon={CodeXml} label="Show KQL" onClick={openKql} />}>
-        <Command icon={UserCheck} label="Acknowledge" primary={page.status === 'triggered'} onClick={() => void act('acknowledged')} disabled={busy || page.status !== 'triggered'} title={`Acknowledge as ${me.name}`} />
-        <Command icon={CircleCheck} label="Resolve" primary={page.status === 'acknowledged'} onClick={() => void act('resolved')} disabled={busy || !open} />
+        <Command icon={UserCheck} label="Acknowledge" primary={page.status === 'triggered'} onClick={() => void act('acknowledged')} disabled={readOnly || page.status !== 'triggered'} title={`Acknowledge as ${me.name}`} />
+        <Command icon={CircleCheck} label="Resolve" primary={page.status === 'acknowledged'} onClick={() => void act('resolved')} disabled={readOnly || !open} />
         <CommandDivider />
-        <Command icon={UserPlus} label="Reassign" onClick={() => setDialog('reassign')} disabled={busy || !open} />
-        <Command icon={BellOff} label="Snooze" onClick={() => setDialog('snooze')} disabled={busy || page.status !== 'triggered'} />
-        <Command icon={Siren} label="Record incident ID" onClick={() => setDialog('incident')} disabled={busy || Boolean(page.incidentId)} />
-        <Command icon={MessageSquareText} label="Comment" disabled={busy} onClick={() => setDialog('comment')} />
+        <Command icon={UserPlus} label="Reassign" onClick={() => setDialog('reassign')} disabled={readOnly || !open} />
+        <Command icon={BellOff} label="Snooze" onClick={() => setDialog('snooze')} disabled={readOnly || page.status !== 'triggered'} />
+        <Command icon={Siren} label="Record incident ID" onClick={() => setDialog('incident')} disabled={readOnly || Boolean(page.incidentId)} />
+        <Command icon={MessageSquareText} label="Comment" disabled={readOnly} onClick={() => setDialog('comment')} />
         <Command icon={RefreshCw} label="Refresh" disabled={busy || pageDirectory.loading} onClick={pageDirectory.refresh} />
         <CommandDivider />
         <SreCommand />
       </CommandBar>
+      {checking && <p role="status">Checking Eventhouse write access...</p>}
       {busy && <p role="status">Saving to Eventhouse...</p>}
       {error && <p role="alert" className="field__error">{error}</p>}
       <p className="muted small">Page actions update shared records only. They do not notify responders, control an escalation flow or change Activator alerts.</p>

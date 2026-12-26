@@ -1,9 +1,9 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { getLiveClient, useTelemetry, type TelemetryState } from '@telemetry';
 import {
-  DAY, historyOf, liveOnCall, loadPages, loadPolicies, loadSchedules, lookup, savePage,
+  checkPageWriteAccess, DAY, historyOf, liveOnCall, loadPages, loadPolicies, loadSchedules, lookup, savePage,
   type EscalationPolicy, type History, type Lookup, type Monitor, type OnCallModel,
-  type Page, type PageWrite, type Schedule, type User,
+  type Page, type PageTable, type PageWrite, type Schedule, type User,
 } from '@oncall';
 import { useLiveAlerts } from './liveAlerts';
 import { useRoster } from './useRoster';
@@ -87,20 +87,36 @@ export function useOnCall(): OnCall {
   return value;
 }
 
-export function usePageWrite() {
+export function usePageWrite(table: PageTable) {
   const { me, pagesReady } = useOnCall();
   const { pageDirectory } = useData();
   const saving = useRef(false);
   const request = useRef<{ key: string; id: string; change: PageWrite } | null>(null);
+  const [access, setAccess] = useState<{ actor: string; table: PageTable; issue: string | null }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  useEffect(() => {
+    setAccess(undefined);
+    if (!pagesReady) return;
+    const controller = new AbortController();
+    const update = (issue: string | null) => {
+      if (!controller.signal.aborted) setAccess({ actor: me.id, table, issue });
+    };
+    void checkPageWriteAccess((kql) => getLiveClient().command(kql, controller.signal), table).then(
+      () => update(null),
+      (failure) => update(failure instanceof Error ? failure.message : `Cannot verify write access to ${table}. Refresh to retry.`),
+    );
+    return () => controller.abort();
+  }, [me.id, pagesReady, table]);
+  const checked = pagesReady && access?.actor === me.id && access.table === table;
+  const canWrite = checked && !access.issue;
   const submit = async (change: PageWrite) => {
     if (saving.current) return;
     saving.current = true;
     setBusy(true);
     setError('');
     try {
-      if (!pagesReady) throw new Error('Wait for the page history to load before saving.');
+      if (!canWrite || (change.kind === 'triggered') !== (table === 'OnCallPages')) throw new Error('Cannot verify page write access. Refresh before saving.');
       // Preserve the submitted revision and request ID across ambiguous failures and polling.
       const key = JSON.stringify([me.id, change.kind === 'triggered' ? change : { ...change, page: change.page.id }]);
       if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID(), change };
@@ -115,5 +131,5 @@ export function usePageWrite() {
       setBusy(false);
     }
   };
-  return { submit, busy, error };
+  return { submit, busy, canWrite, checking: !checked, error: access?.issue || error };
 }
