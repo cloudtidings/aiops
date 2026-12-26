@@ -45,11 +45,16 @@ test('REST requests are read-only and retry 401 once with silent token renewal',
   assert.deepEqual(renewals, [false, true]);
 });
 
-test('only the fixed external inventory read goes to management, still with write access disabled', async () => {
+test('only the read-only inventory of native shortcuts and OneLake registrations goes to management', async () => {
   const query = createBrowserQuery(async () => 'test-only', async (url, init) => {
     const body = JSON.parse(init.body);
     assert.equal(body.properties.Options.request_readonly, true);
     assert.equal(url, `${target.uri}/v1/rest/${body.csl === MIRROR_TABLES_KQL ? 'mgmt' : 'query'}`);
+    if (url.endsWith('/mgmt')) {
+      assert.match(body.csl, /metadata\.Shortcut.*endswith strcat\('\/Tables\/', TableName, ';impersonate'\)/);
+      assert.match(body.csl, /\bor .*onelake\.dfs\.fabric\.microsoft\.com\//);
+      assert.match(body.csl, /\| project TableName$/);
+    }
     return Response.json(response);
   });
   await query(MIRROR_TABLES_KQL, target);

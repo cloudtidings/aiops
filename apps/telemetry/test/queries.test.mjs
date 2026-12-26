@@ -129,7 +129,9 @@ test('mirror discovery failure is visible, not an empty registration list; cance
     if (csl.startsWith('.show external tables')) throw failure;
     return [];
   });
-  assert.deepEqual((await queries.fetchBundle({ target: combined })).mirrorInventory, { state: 'error' });
+  const { mirrorInventory, observations } = await queries.fetchBundle({ target: combined });
+  assert.deepEqual(mirrorInventory, { state: 'error' });
+  assert.deepEqual(observations, { requests: 'unavailable', logs: 'unavailable', metrics: 'unavailable', history: 'no-data' });
   failure = new DOMException('Cancelled', 'AbortError');
   await assert.rejects(queries.fetchBundle({ target: combined }), { name: 'AbortError' });
   assert.equal((await queries.fetchBundle({ target: combined, source: 'snapshot' })).mirrorInventory, undefined);
@@ -152,10 +154,25 @@ test('mirror metrics contribute one window count per table, independently of inc
       { ...sample, source: 'Custom_CL', metricRecords: null },
     ];
   });
-  const { mirrorInventory } = await queries.fetchBundle({ target: combined });
+  const { mirrorInventory, observations } = await queries.fetchBundle({ target: combined });
+  assert.equal(observations.metrics, 'observed');
   assert.deepEqual(mirrorInventory.failed, ['AppMetrics', 'InsightsMetrics']);
   assert.deepEqual(mirrorInventory.samples.map(({ source, metricRecords }) => [source, metricRecords]),
     [['AzureMetrics', 610], ['Custom_CL', null]]);
+});
+
+test('a failed table read does not invalidate unrelated signals or look like an empty metric window', async () => {
+  for (const failed of ['Heartbeat', 'AzureMetrics']) {
+    const queries = createTelemetryQueries(async (csl) => {
+      if (csl.startsWith('.show external tables')) return [{ TableName: 'Heartbeat' }, { TableName: 'AzureMetrics' }];
+      if (csl.includes(`external_table('${failed}')`)) throw Object.assign(new Error('Denied'), { status: 403 });
+      return [];
+    });
+    const { observations, mirrorInventory } = await queries.fetchBundle({ target: combined });
+    assert.deepEqual(mirrorInventory.failed, [failed]);
+    assert.equal(observations.metrics, failed === 'AzureMetrics' ? 'unavailable' : 'no-data');
+    assert.equal(observations.logs, 'no-data');
+  }
 });
 
 test('combined empty, incomplete and failed queries have distinct outcomes', async () => {
@@ -214,6 +231,7 @@ test('missing, duplicate or inconsistent signal measurements never produce dashb
   const log = { t, source: 'ContainerLogV2', records: 5, errors: 3, unclassified: 1 };
   for (const rows of [[otel], [log, log], [{ ...log, unclassified: 3 }],
     [{ t, source: 'OTELMetrics', records: -1 }],
+    [otel, { t, source: 'OTELTraces', records: 3, errors: 0, invalid: 0, synthetic: 2 }],
     [otel, { t, source: 'OTELTraces', records: 3, errors: 1, invalid: 0, synthetic: 4 }]]) {
     const queries = createTelemetryQueries(async (csl) => csl.startsWith('AiopsRequestSources') ? rows : []);
     await assert.rejects(queries.fetchBundle({ target: combined }), /Incomplete .*counts/);
