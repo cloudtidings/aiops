@@ -36,8 +36,8 @@ async function getJson(url: string, signal: AbortSignal): Promise<TelemetryBundl
 }
 
 /** Snapshot stays usable before sign-in. Only an explicit user gesture may open MSAL. */
-export function useTelemetry(options: { minutes?: number; refreshMs?: number } = {}): TelemetryState {
-  const { minutes = 60, refreshMs = 15_000 } = options;
+export function useTelemetry(options: { minutes?: number; refreshMs?: number; requireDelegated?: boolean } = {}): TelemetryState {
+  const { minutes = 60, refreshMs = 15_000, requireDelegated = false } = options;
   const [state, setState] = useState(initialRefreshState);
   const [connecting, setConnecting] = useState(false);
   const [session, setSession] = useState(0);
@@ -66,6 +66,10 @@ export function useTelemetry(options: { minutes?: number; refreshMs?: number } =
       apply({ ...stateRef.current, loading: true }, active);
       let liveError: string | null = transport === 'snapshot' ? setup.error : null;
       let needsConnect = false;
+      if (requireDelegated && transport !== 'browser') {
+        apply(refreshFailure(initialRefreshState, liveError ?? 'Configure delegated Eventhouse access. This app cannot use a snapshot or local proxy.', false), active);
+        return;
+      }
       if (transport !== 'snapshot') {
         try {
           const bundle = transport === 'browser'
@@ -80,7 +84,7 @@ export function useTelemetry(options: { minutes?: number; refreshMs?: number } =
             : error instanceof KustoHttpError ? error.message
               : 'Live telemetry refresh failed. Check your connection; automatic refresh will retry.';
           if (!active()) return;
-          if (stateRef.current.bundle) {
+          if (requireDelegated || stateRef.current.bundle) {
             apply(refreshFailure(stateRef.current, liveError, needsConnect), active);
             return;
           }
@@ -116,7 +120,7 @@ export function useTelemetry(options: { minutes?: number; refreshMs?: number } =
       window.removeEventListener('focus', visibleRefresh);
       document.removeEventListener('visibilitychange', visibleRefresh);
     };
-  }, [minutes, refreshMs, session]);
+  }, [minutes, refreshMs, session, requireDelegated]);
 
   const connect = useCallback(async () => {
     if (transport !== 'browser' || connectingRef.current) return;

@@ -152,8 +152,10 @@ def oncall_tables():
         name, schema = match.groups()
         fields = [tuple(part.strip() for part in field.split(':')) for field in schema.split(',')]
         tables.append((command, name, fields))
-    if not any(name == 'OnCallRoster' for _, name, _ in tables):
-        raise Error('Missing OnCallRoster definition in fabric/oncall.kql.')
+    expected = {'OnCallRoster', 'OnCallTeams', 'OnCallEscalationPolicies', 'OnCallSchedules',
+                'OnCallPages', 'OnCallPageEvents'}
+    if len(tables) != len(expected) or {name for _, name, _ in tables} != expected:
+        raise Error('Expected exactly one definition for each on-call table in fabric/oncall.kql.')
     return tables
 
 

@@ -151,10 +151,13 @@ class MonitoringTests(unittest.TestCase):
                 client = factory.return_value
                 check.assert_called_once_with(client, uri, 'DB-demo', ['apps'])
                 commands = [command for call in client.execute_schema_commands.call_args_list for command in call.args[2]]
-                self.assertEqual(len(commands), 6)
-                self.assertTrue(all(c.startswith('.create-merge table OnCall') for c in commands[:4]))
+                self.assertEqual([c.split(' (')[0] for c in commands[:-2]], [
+                    f'.create-merge table {name}' for name in (
+                        'OnCallRoster', 'OnCallTeams', 'OnCallEscalationPolicies', 'OnCallSchedules',
+                        'OnCallPages', 'OnCallPageEvents')
+                ])
                 identity = f"('{prefix}={principal};{tenant}')"
-                self.assertEqual(commands[4:], [
+                self.assertEqual(commands[-2:], [
                     f".add database ['DB-demo'] viewers {identity} skip-results",
                     f".add table OnCallRoster ingestors {identity} skip-results",
                 ])

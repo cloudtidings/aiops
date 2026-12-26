@@ -1,5 +1,4 @@
-// Run once as a database user/admin before enabling the RTI AIOps real-user roster.
-// Additional rows are profile revisions; consumers must select arg_max(UpdatedAt, *) by UserId.
+// Run as a database user/admin before enabling RTI AIOps. Configuration rows are revisions.
 .create-merge table OnCallRoster (UserId: string, Name: string, Email: string, TimeZone: string, Teams: dynamic, Preferences: dynamic, UpdatedAt: datetime)
 
 .create-merge table OnCallTeams (TeamId: string, Name: string, Handle: string, EscalationPolicyId: string, ChatChannel: string, Services: dynamic, MemberIds: dynamic, UpdatedAt: datetime)
@@ -7,3 +6,8 @@
 .create-merge table OnCallEscalationPolicies (PolicyId: string, Name: string, TeamId: string, Steps: dynamic, Repeat: int, ResolveAfterExhausted: bool, UpdatedAt: datetime)
 
 .create-merge table OnCallSchedules (ScheduleId: string, Name: string, TeamId: string, TimeZone: string, Layers: dynamic, Overrides: dynamic, UpdatedAt: datetime)
+
+// The page row is the creation record (revision 0). Actions start at revision 1.
+.create-merge table OnCallPages (PageId: long, Title: string, TeamId: string, Service: string, Urgency: string, MonitorId: long, TriggeredAt: datetime, Description: string, CreatedBy: string, AlertStatus: string, PolicyId: string, RequestId: string)
+
+.create-merge table OnCallPageEvents (PageId: long, Timestamp: datetime, Kind: string, Actor: string, Users: dynamic, Step: int, Detail: string, TeamId: string, Until: datetime, IncidentId: string, Revision: long, RequestId: string)
