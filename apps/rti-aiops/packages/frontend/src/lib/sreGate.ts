@@ -46,7 +46,7 @@ export function gateOf({ configured, connected, status, error }: { configured: b
   if (!status.configured) {
     const review = status.missing.includes('SRE_TRIGGER_REVIEW_VERIFIED');
     const message = review
-      ? 'Investigations stay off until a person verifies in the SRE Agent portal that this trigger on this agent host runs in Review mode and records it in SRE_TRIGGER_REVIEW_VERIFIED. A changed host or trigger needs a new verification.'
+      ? 'Investigations stay off until you verify Review mode in the SRE Agent portal and confirm it in setup. Setup records your confirmation automatically. Verify again if the agent host or trigger changes.'
       : 'The SRE Agent integration is not configured for this app.';
     return { kind: 'unconfigured', message, missing: status.missing };
   }

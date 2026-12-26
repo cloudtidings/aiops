@@ -18,13 +18,10 @@ settings = azure.load_script("configure-aiops-agents")
 provision = settings.provision
 rayfin = settings.rayfin
 setup = settings.setup
+Pending = settings.Pending
 THREADS = {"Microsoft.App/agents/threads/read", "Microsoft.App/agents/threads/write"}
 OWNERSHIP = {"sourcePluginInstallation", "workspacePath", "sourceCodeRepo", "isBuiltIn", "isSystem"}
 READ_ONLY = OWNERSHIP | {"createdAt", "updatedAt", "etag"}
-
-
-class Pending(Exception):
-    """A required check is incomplete. No dependent changes may proceed."""
 
 
 def require_confirmation(interactive, message, word):
@@ -76,8 +73,10 @@ class Extensions:
                         problem = json.load(exc)
                     except ValueError as invalid:
                         raise azure.Error(f"Unconfirmed {route} lookup. Refusing to create {name}.") from invalid
-                    if isinstance(problem, dict) and (problem.get("status") == 404 or
-                            (kind == "HttpTrigger" and problem.get("error") == f"HTTP trigger {name} not found")):
+                    if kind == "ExtendedAgentTool" and problem == {"status": 404}:
+                        return None
+                    if (kind == "HttpTrigger" and isinstance(problem, dict)
+                            and problem.get("error") == f"HTTP trigger {name} not found"):
                         return None
             raise azure.Error(f"SRE {request.get_method()} {route} failed (HTTP {exc.code}). Check access and persisted state.") from exc
         except (ValueError, OSError, http.client.HTTPException) as exc:

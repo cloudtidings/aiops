@@ -748,7 +748,8 @@ logs and requests, and actual database grants before offering these steps:
    `GRANT` separately authorizes [thread read/write](sre-agent.md#register-the-trigger-caller)
    on this agent only, not the resource group. Setup reads changes back
    before offering to save the verified `SRE_TRIGGER_URL` and the derived
-   `SRE_TRIGGER_REVIEW_VERIFIED` record, last. It never invokes the trigger.
+   `SRE_TRIGGER_REVIEW_VERIFIED` record, last. You do not enter a separate
+   verification value. Setup never invokes the trigger.
 4. **Runtime.** When prompted, sign in as an approved operator in the selected
    RTI AIOps app. Open **Settings > Agent setup > Check again** and enter
    the new five-minute **Installer check** code in the terminal. Secret
@@ -768,7 +769,8 @@ operator confirmations. A service-principal deployment also needs a user to
 finish the guided steps.
 
 **Resume:** exit `3` means SRE integration is incomplete, not that the
-deployment rolled back. Run the printed `--stage integrate --apply` command
+deployment rolled back. Pressing Enter at either `SAVE` prompt leaves that
+step pending and keeps earlier approved changes. Run the printed `--stage integrate --apply` command
 from the repository root. Replace `--apply` with `--live --interactive` to
 verify without writes. If only SRE infrastructure stages were selected,
 their successful exit does **not** mean the app is integrated. Setup omits

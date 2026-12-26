@@ -400,6 +400,7 @@ def trigger_inventory(arm, agent_id, agent):
         token = azure.bootstrap.azure_cli_token('https://azuresre.dev', subscription=arm.subscription, profile=arm.profile)
         request = urllib.request.Request(origin + '/api/v1/httptriggers', headers={'Authorization': 'Bearer ' + token})
         with arm.opener.open(request, timeout=30) as response:
+            status = response.status
             items = json.load(response)
     except urllib.error.HTTPError as exc:
         exc.close()
@@ -408,7 +409,7 @@ def trigger_inventory(arm, agent_id, agent):
         raise Error('cannot read the trigger list. Check Azure CLI sign-in and the SRE Agent data endpoint.') from exc
     except ValueError as exc:
         raise Error('invalid response from the trigger list. Expected JSON.') from exc
-    if not isinstance(items, list) or not all(isinstance(t, dict) and isinstance(t.get('name'), str) for t in items):
+    if status != 200 or not isinstance(items, list) or not all(isinstance(t, dict) and isinstance(t.get('name'), str) for t in items):
         raise Error('invalid response from the trigger list. Check Automation > HTTP triggers.')
     return items
 

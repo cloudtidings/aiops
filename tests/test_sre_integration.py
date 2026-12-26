@@ -168,6 +168,14 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(trigger["properties"]["agentMode"], "review")
         self.assertNotIn("threadId", trigger["properties"])
 
+    def test_declining_either_settings_save_leaves_integration_pending(self):
+        for missing, answers in (({settings.CALLER, settings.PASSWORD}, ("USE", "")),
+                                 ({settings.TRIGGER, settings.REVIEW}, ("CONNECTED", "TESTED", "REVIEW", ""))):
+            self.names = set(settings.required) - missing
+            with self.subTest(missing=missing), self.assertRaisesRegex(integration.Pending, "No Rayfin settings saved"):
+                self.verify(*answers, apply=True)
+            self.assertEqual((self.puts, self.saved), ([], {}))
+
     def test_read_only_checks_never_write_or_pass_without_fresh_operator_confirmation(self):
         self.assertFalse(self.verify())
         self.assertTrue(self.verify("CONNECTED", "TESTED", "REVIEW"))
@@ -244,14 +252,36 @@ class IntegrationTests(unittest.TestCase):
     def test_unrecognized_missing_response_cannot_authorize_creation(self):
         headers = Message()
         headers["Content-Type"] = "application/json"
-        self.arm.opener.open = Mock(side_effect=HTTPError(ORIGIN, 404, "missing", headers,
-                                   io.BytesIO(b'{"error":"unknown route"}')))
         with patch.object(azure.bootstrap, "azure_cli_token", return_value="fixture-token"):
             api = integration.Extensions(self.arm, AGENT, self.agent, before_write=Mock())
-        with self.assertRaisesRegex(azure.Error, "HTTP 404"):
-            api.save("HttpTrigger", TRIGGER, None, {"agentMode": "review"})
-        self.assertEqual(self.arm.opener.open.call_count, 1)
-        self.assertEqual(self.arm.opener.open.call_args.args[0].get_method(), "GET")
+        for kind, name, problem in (
+            ("HttpTrigger", TRIGGER, {"error": "unknown route"}),
+            ("HttpTrigger", TRIGGER, {"status": 404}),
+            ("HttpTrigger", TRIGGER, {"status": 404, "error": "HTTP trigger other not found"}),
+            ("ExtendedAgentTool", "AiopsFreshness", {"status": 404, "error": "unknown route"}),
+        ):
+            with self.subTest(kind=kind, problem=problem):
+                error = HTTPError(ORIGIN, 404, "missing", headers, io.BytesIO(json.dumps(problem).encode()))
+                self.arm.opener.open = Mock(side_effect=[error, AssertionError("Unexpected write after an ambiguous 404")])
+                with self.assertRaisesRegex(azure.Error, "HTTP 404"):
+                    api.save(kind, name, None, {})
+                self.assertEqual(self.arm.opener.open.call_count, 1)
+                self.assertEqual(self.arm.opener.open.call_args.args[0].get_method(), "GET")
+
+    def test_incomplete_trigger_inventory_cannot_authorize_creation(self):
+        self.names.difference_update({settings.TRIGGER, settings.REVIEW})
+        del self.items["httpTriggers", TRIGGER]
+
+        def incomplete(request, timeout):
+            response = self.open_sre(request, timeout)
+            if request.full_url == ORIGIN + "/api/v1/httptriggers":
+                response.status = 202
+            return response
+
+        self.arm.opener.open = incomplete
+        with self.assertRaisesRegex(azure.Error, "trigger list"):
+            self.verify("CONNECTED", "TESTED", "CREATE", "REVIEW", "SAVE", apply=True)
+        self.assertEqual((self.puts, self.saved), ([], {}))
 
     def test_inherited_conditional_or_excessive_caller_access_blocks_grants(self):
         for obj, change in ((self.assignment, {"scope": GROUP}), (self.assignment, {"condition": "restricted"}),

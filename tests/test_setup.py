@@ -629,6 +629,7 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(any("--setup-missing" in cmd for cmd in commands))
         self.assertIn("SRE Agent configuration checks passed", result.stdout)
         self.assertIn("Trigger execution was not tested", result.stdout)
+        self.assertIn("Deployment stages completed", result.stdout)
         self.assertIn("--apply", seed)
         self.assertIn("--with-eventhouse", seed)
         self.assertNotIn("--mirror-operators", seed)
@@ -1731,9 +1732,11 @@ class SetupTests(unittest.TestCase):
                 self.assertIn("AppTraces: not registered", result.stdout)
                 self.assertEqual(sum("--install-kql" in cmd for cmd in commands), 1)
                 if final == "0":
+                    self.assertIn("Deployment stages completed", result.stdout)
                     self.assertNotIn("sync pending", result.stderr)
                     self.assertNotIn("scripts/create-azmon-mirrored-catalog.py", result.stderr)
                 else:
+                    self.assertNotIn("Deployment stages completed", result.stdout)
                     self.assertIn("sync pending", result.stderr)
                     self.assertIn("materializing", result.stderr)
                     self.assertNotIn("No Log Analytics tables were discovered", result.stderr)

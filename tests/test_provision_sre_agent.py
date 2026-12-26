@@ -400,10 +400,12 @@ class VerifyTests(unittest.TestCase):
         ):
             fake = FakeAz(caller_type='user')
             fake.state['agent']['properties']['agentEndpoint'] = origin
+            response = io.BytesIO(json.dumps(items).encode())
+            response.status = 200
             with self.subTest(expected=expected), patch.dict('os.environ', {'SRE_TRIGGER_NAME': trigger['name']}), \
                     patch.object(azure.ArmReader, 'list', return_value=[{'dataActions': ['*']}]), \
                     patch.object(azure.bootstrap, 'azure_cli_token', return_value='private-token') as token, \
-                    patch('urllib.request.OpenerDirector.open', return_value=io.BytesIO(json.dumps(items).encode())) as get:
+                    patch('urllib.request.OpenerDirector.open', return_value=response) as get:
                 code, out, _ = run(*BASE, '--stage', 'verify', '--live', '--setup-values', runner=fake)
                 self.assertEqual(code, 0, out)
                 self.assertIn(expected, out)
@@ -435,6 +437,7 @@ class VerifyTests(unittest.TestCase):
             fake = FakeAz(caller_type='user')
             fake.state['agent']['properties']['agentEndpoint'] = origin
             error = HTTPError(origin, 403, 'private error', {}, io.BytesIO(b'private response'))
+            self.addCleanup(error.close)
             with self.subTest(expected=expected), patch.dict('os.environ', {'SRE_TRIGGER_NAME': name}), \
                     patch.object(azure.ArmReader, 'list', return_value=[{'dataActions': ['*']}]), \
                     patch.object(azure.bootstrap, 'azure_cli_token', return_value='private token') as token, \

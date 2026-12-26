@@ -27,6 +27,10 @@ REVIEW = "SRE_TRIGGER_REVIEW_VERIFIED"
 AGENT_SETTINGS = {CALLER, PASSWORD, OPERATORS, TRIGGER, REVIEW}
 
 
+class Pending(Error):
+    """An integration check or operator approval is still outstanding."""
+
+
 def masked(name, *, optional=False):
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
@@ -198,8 +202,8 @@ def seed_missing(tenant_id, check_target, interactive, *, integration=None):
 def save_missing(check_target, existing, values, interactive, caller=None):
     requested = set(values) | ({PASSWORD} if caller else set())
     print("Add missing settings:", ", ".join(sorted(requested)))
-    if interactive and input("Type SAVE to add these settings to the active item: ") != "SAVE":
-        raise Error("No Rayfin settings saved. Check any newly registered Entra app before retrying.")
+    if interactive and input("Type SAVE to add these settings to the active item, or Enter to leave pending: ") != "SAVE":
+        raise Pending("No Rayfin settings saved in this step. Check any newly registered Entra app before retrying.")
 
     def store(key, value):
         check_target()
@@ -291,6 +295,8 @@ def main(argv=None):
         configure(args.tenant_id, args.workspace_id, args.item_id, args.settings, setup_mode=args.setup_missing)
     except (EOFError, KeyboardInterrupt):
         parser.exit(1, "\nSetup interrupted. Check the active item before retrying.\n")
+    except Pending as exc:
+        parser.exit(3, f"Agent setup pending: {exc}\n")
     except Error as exc:
         parser.exit(1, f"Agent setup stopped: {exc}\n")
 
