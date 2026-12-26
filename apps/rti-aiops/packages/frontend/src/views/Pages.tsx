@@ -1,33 +1,17 @@
 import { useMemo, useState } from 'react';
-import { Download, Plus, Search, UserCheck } from 'lucide-react';
-import { dateTime, type Page, type PageStatus, type Urgency } from '@oncall';
+import { Download, Plus, RefreshCw, Search, UserCheck } from 'lucide-react';
+import { pagesQuery, type Page, type PageStatus, type Urgency } from '@oncall';
 import { NewPageDialog } from '../components/dialogs';
-import { PageTable } from '../components/oncall';
-import { Card, CodeBlock, Command, CommandBar, Disclosure, Segmented, SupportBadge, ViewHeader } from '../components/ui';
-import { capability, downloadFile } from '../lib/fabric';
-import { useOnCall } from '../lib/oncall';
+import { PageAvailability, PageTable } from '../components/oncall';
+import { Card, CodeBlock, Command, CommandBar, Disclosure, Segmented, ViewHeader } from '../components/ui';
+import { downloadCsv } from '../lib/fabric';
+import { useData, useOnCall } from '../lib/oncall';
+import { href, paths } from '../lib/router';
 
 type StatusFilter = 'all' | PageStatus;
 type UrgencyFilter = 'all' | Urgency;
 
-function listKql(status: StatusFilter, urgency: UrgencyFilter, teamId: string, mine: boolean, me: string) {
-  const where = [
-    status !== 'all' ? `Status == '${status}'` : null,
-    urgency !== 'all' ? `Urgency == '${urgency}'` : null,
-    teamId !== 'all' ? `TeamId == '${teamId}'` : null,
-    mine ? `Responders has '${me}'` : null,
-  ].filter(Boolean);
-  return `OnCallPages
-| join kind=inner (
-    OnCallPageEvents
-    | summarize Acked = countif(Kind == 'acknowledged'), Resolved = countif(Kind == 'resolved'),
-                Responders = make_set(Users) by PageId
-  ) on PageId
-| extend Status = iff(Resolved > 0, 'resolved', iff(Acked > 0, 'acknowledged', 'triggered'))${where.length ? `\n| where ${where.join(' and ')}` : ''}
-| order by TriggeredAt desc`;
-}
-
-function toCsv(pages: Page[]) {
+function exportPages(pages: Page[]) {
   const rows = [['PageId', 'Status', 'Urgency', 'Title', 'TeamId', 'Service', 'TriggeredAt', 'AcknowledgedAt', 'ResolvedAt', 'Responders']];
   for (const page of pages) {
     rows.push([
@@ -43,11 +27,12 @@ function toCsv(pages: Page[]) {
       page.responderIds.join(' '),
     ]);
   }
-  return rows.map((row) => row.map((cell) => (/[",\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell)).join(',')).join('\n');
+  downloadCsv('oncall-pages.csv', rows);
 }
 
 export function PagesList({ q }: { q: string }) {
-  const { model, lk, now } = useOnCall();
+  const { model, lk, pagesReady } = useOnCall();
+  const { pageDirectory, teamDirectory } = useData();
   const [status, setStatus] = useState<StatusFilter>('all');
   const [urgency, setUrgency] = useState<UrgencyFilter>('all');
   const [teamId, setTeamId] = useState('all');
@@ -61,7 +46,7 @@ export function PagesList({ q }: { q: string }) {
     return model.pages.filter((page) => {
       if (urgency !== 'all' && page.urgency !== urgency) return false;
       if (teamId !== 'all' && page.teamId !== teamId) return false;
-      if (mine && !page.responderIds.includes(me) && page.acknowledgedBy !== me) return false;
+      if (mine && !page.responderIds.includes(me) && page.acknowledgedBy !== me && page.events[0]?.actorId !== me) return false;
       if (!text) return true;
       const team = lk.teams.get(page.teamId);
       return String(page.id).includes(text) || page.title.toLowerCase().includes(text) || (page.service ?? '').includes(text) || (team?.name.toLowerCase().includes(text) ?? false);
@@ -69,17 +54,18 @@ export function PagesList({ q }: { q: string }) {
   }, [model.pages, urgency, teamId, mine, me, query, lk]);
   const pages = status === 'all' ? base : base.filter((page) => page.status === status);
   const count = (value: PageStatus) => base.filter((page) => page.status === value).length;
-  const cap = capability('timeline');
+  if (!pagesReady) return <PageAvailability />;
 
   return (
     <>
-      <ViewHeader eyebrow="Activator alerts" title="Pages">
-        Every page raised by an Activator rule or by hand, from {dateTime(model.dataFrom)} to {dateTime(now)} UTC.
+      <ViewHeader eyebrow="Eventhouse · last 30 days" title="Pages">
+        Pages created in OnCallPages and their recorded actions. Activator notifications do not automatically create pages.
       </ViewHeader>
-      <CommandBar label="Page commands" end={cap && <SupportBadge support={cap.support} />}>
-        <Command icon={Plus} label="New page" primary onClick={() => setCreating(true)} />
-        <Command icon={Download} label="Export CSV" onClick={() => downloadFile('oncall-pages.csv', toCsv(pages), 'text/csv')} />
+      <CommandBar label="Page commands" end={<Command icon={RefreshCw} label="Refresh" disabled={pageDirectory.loading} onClick={pageDirectory.refresh} />}>
+        <Command icon={Plus} label="New page" primary disabled={!model.teams.length || !!teamDirectory.error} onClick={() => setCreating(true)} />
+        <Command icon={Download} label="Export CSV" disabled={!pages.length} onClick={() => exportPages(pages)} />
       </CommandBar>
+      {!model.teams.length && !teamDirectory.error && !teamDirectory.loading && <p><a href={href(paths.teamSetup())}>Set up a team</a> to create a page.</p>}
 
       <div className="filters" role="search" aria-label="Filter pages">
         <Segmented
@@ -127,11 +113,11 @@ export function PagesList({ q }: { q: string }) {
         <div className="table-meta" aria-live="polite">
           {pages.length} of {model.pages.length} pages
         </div>
-        <PageTable pages={pages} caption="Pages" empty="No pages match these filters" />
+        <PageTable pages={pages} caption="Pages" empty={model.pages.length ? 'No pages match these filters' : 'No pages recorded in the last 30 days'} />
       </Card>
 
-      <Disclosure summary="The same list as KQL over the Eventhouse">
-        <CodeBlock code={listKql(status, urgency, teamId, mine, me)} title="KQL queryset · oncall" note="OnCallPages and OnCallPageEvents are written by the paging flow and by this app." />
+      <Disclosure summary="Page history query">
+        <CodeBlock code={pagesQuery()} title="Eventhouse · page and action records" note="The app checks both schemas, replays the saved actions in revision order and then applies the list filters." />
       </Disclosure>
       {creating && <NewPageDialog onClose={() => setCreating(false)} />}
     </>

@@ -12,7 +12,7 @@ export function LiveAlertsConnection() {
         <p className="small">
           {!liveAlerts.configured ? 'Deploy this app with Rayfin to configure its authenticated alert backend.' :
             liveAlerts.connected ? `Signed in as ${liveAlerts.email}. Alerts and their actions run in Activator even when this page is closed.` :
-              'Sign in to create, edit, start and stop real Activator alerts. Existing demo rules are separate.'}
+              'Sign in to list, create, edit, start and stop Activator alerts.'}
         </p>
         {liveAlerts.error && <p className="field__error" role="alert">{liveAlerts.error}</p>}
       </div>

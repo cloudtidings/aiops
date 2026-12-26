@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { CalendarClock, CalendarRange, ChevronLeft, ChevronRight, Download, Layers, RotateCcw, UserCog } from 'lucide-react';
-import { DAY, dateTime, HOUR, ONCALL_TABLES_KQL, scheduleView, shiftAround, toIcs, type Layer, type Lookup, type Schedule } from '@oncall';
+import { DAY, dateTime, HOUR, SCHEDULES_SCHEMA_KQL, scheduleView, shiftAround, toIcs, type Layer, type Lookup, type Schedule } from '@oncall';
 import { Gantt } from '../components/gantt';
 import { AvatarStack, Button, Card, CapabilityList, CodeBlock, Command, CommandBar, Crumbs, Disclosure, EmptyState, Person, Segmented, ViewHeader, toneOf } from '../components/ui';
 import { downloadFile, utc } from '../lib/fabric';
@@ -43,7 +43,7 @@ export function SchedulesList() {
         {firstSchedule && <Command icon={CalendarRange} label="Open first schedule" primary href={href(paths.schedule(firstSchedule.id))} />}
         <Command icon={UserCog} label="Teams" href={href(paths.teams())} />
       </CommandBar>
-      {!firstSchedule && <EmptyState icon={CalendarClock} title="No schedules configured">
+      {!firstSchedule && !scheduleDirectory.loading && !scheduleDirectory.error && <EmptyState icon={CalendarClock} title="No schedules configured">
         Open Create / edit schedules to initialize OnCallSchedules and save your team's rotations. Creating a team does not automatically assign people to shifts.
       </EmptyState>}
       {!scheduleDirectory.loading && !scheduleDirectory.initialized && !scheduleDirectory.error && <p className="muted">OnCallSchedules is not initialized. Open schedule setup to create the table.</p>}
@@ -235,7 +235,7 @@ export function ScheduleDetail({ id }: { id: string }) {
       <Card title="Saved schedule configuration" icon={CalendarClock} subtitle="Definitions persist in OnCallSchedules. Previews and calendar exports are computed locally; no OnCallShifts materialization or notification flow is deployed.">
         <CodeBlock code={shiftsKql} title="KQL queryset · saved schedule" />
         <Disclosure summary="Eventhouse table definitions">
-          <CodeBlock code={ONCALL_TABLES_KQL} title="KQL database · oncall" note="Run once in the KQL database to create the on-call tables." />
+          <CodeBlock code={SCHEDULES_SCHEMA_KQL} title="KQL database · schedule definitions" note="Only the schedule table is shown. See fabric/oncall.kql for the complete app schema." />
         </Disclosure>
       </Card>
     </>

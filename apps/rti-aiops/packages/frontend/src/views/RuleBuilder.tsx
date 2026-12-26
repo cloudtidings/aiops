@@ -177,7 +177,8 @@ export function RuleBuilder(props: BuilderProps) {
   const { editId } = props;
   const { model, rules, liveAlerts } = useOnCall();
   if (!model.teams.length) return <EmptyState title="Set up a team first"><a href={href(paths.teamSetup())}>Configure OnCallTeams</a> before authoring an alert.</EmptyState>;
-  if (editId !== undefined && !rules.some((rule) => rule.id === editId)) {
+  const requiredId = editId ?? props.fromId;
+  if (requiredId != null && !rules.some((rule) => rule.id === requiredId)) {
     return <><LiveAlertsConnection /><EmptyState title={liveAlerts.loading ? 'Loading the alert from Fabric' : 'Connect to load this alert'}>
       Sign in and refresh Fabric rules. <a href={href(paths.rules())}>Back to rules</a>
     </EmptyState></>;
@@ -259,21 +260,6 @@ function RuleBuilderForm({ editId, fromId, recommendation, onCancel }: BuilderPr
       setBusy(false);
     }
   };
-
-  if (editId !== undefined && !editing) {
-    return (
-      <>
-        <Crumbs items={[{ label: 'Activator rules', to: paths.rules() }, { label: String(editId) }]} />
-        <EmptyState icon={Zap} title={model.monitors.some((item) => item.id === editId) ? 'Seeded rules cannot be edited' : `Rule ${editId} does not exist`}>
-          {model.monitors.some((item) => item.id === editId) ? (
-            <a href={href(paths.ruleNew(editId))}>Duplicate it as a rule you can edit</a>
-          ) : (
-            <a href={href(paths.rules())}>Back to Activator rules</a>
-          )}
-        </EmptyState>
-      </>
-    );
-  }
 
   const title = editing ? `Edit ${editing.name}` : recommendation ? 'Review AI-recommended alert' : 'New alert rule';
   const members: User[] = [];
@@ -379,7 +365,7 @@ function RuleBuilderForm({ editId, fromId, recommendation, onCancel }: BuilderPr
                   <Recipients id="rb-email" label="Email recipients" value={form.emailTo} onChange={(emailTo) => update({ emailTo })} members={members} lookup={lk.users} error={shown('email')} />
                   <Button size="sm" onClick={() => update({ emailTo: [...new Set([...form.emailTo, me.email])] })}>Use my signed-in address</Button>
                 </ActionRow>
-                <p className="small muted">These actions send real notifications. The app's demo paging, SMS and escalation simulation is not part of this live alert.</p>
+                <p className="small muted">These actions send real notifications. They do not write pages or start escalation flows.</p>
                 {shown('actions') && (
                   <p className="field__error" id="rb-actions-error">
                     {errors.actions}
@@ -618,6 +604,7 @@ function PreviewLine({ monitor, history, now }: { monitor: Monitor | null; histo
   const { span } = useOnCall();
   const result = useEvaluation(monitor, history, now);
   if (!monitor || !result) return <p className="rb-line muted small">Enter valid thresholds to preview the rule.</p>;
+  if (!history.points.some((point) => !monitor.service || monitor.service === point.service)) return <p className="rb-line muted small">No request history for this selection.</p>;
   const status = result.status[0];
   return (
     <p className="rb-line small">
@@ -633,10 +620,10 @@ function Preview({ monitor, history, now }: { monitor: Monitor | null; history: 
   const status = result?.status[0];
   const episodes = [...(result?.episodes ?? [])].reverse();
   return (
-    <Card title="Historical preview (snapshot)" icon={Activity} subtitle={`Estimated activations over ${span} of OTELTraces; the chart shows the last 24 hours`}>
-      {!monitor || !result ? (
+    <Card title="Historical estimate" icon={Activity} subtitle={`Calculated over ${span} of Eventhouse request history, not Activator runs. The chart shows the last 24 hours.`}>
+      {!monitor || !result || !history.points.some((point) => !monitor.service || monitor.service === point.service) ? (
         <EmptyState icon={Activity} title="Nothing to preview yet">
-          Enter a service and valid thresholds.
+          Choose a service with request history and enter valid thresholds.
         </EmptyState>
       ) : (
         <div className="stack">
@@ -652,7 +639,7 @@ function Preview({ monitor, history, now }: { monitor: Monitor | null; history: 
                   <span className="rb-eps__when">{dateTime(episode.start)} UTC</span>
                   <StateBadge state={episode.upgradedAt !== null ? 'alert' : episode.status} />
                   <span className="small">
-                    {monitor.signal === 'no_data' ? 'Silent' : `${monitor.comparison === 'below' ? 'Low' : 'Peak'} ${formatMonitorValue(monitor, episode.peak)}`} · {episode.end === null ? 'still firing' : `recovered after ${duration(episode.end - episode.start)}`}
+                    {monitor.signal === 'no_data' ? 'Silent' : `${monitor.comparison === 'below' ? 'Low' : 'Peak'} ${formatMonitorValue(monitor, episode.peak)}`} · {episode.end === null ? 'open at end of preview' : `recovered after ${duration(episode.end - episode.start)}`}
                   </span>
                 </li>
               ))}
@@ -660,7 +647,7 @@ function Preview({ monitor, history, now }: { monitor: Monitor | null; history: 
             </ol>
           )}
           <p className="muted small rb-note">
-            Activator runs the same KQL every 5 minutes and fires when the value crosses a threshold, so counts can differ slightly at window edges.
+            The preview uses five-minute request buckets, not Activator execution history. Multi-bucket p95 values are estimates. The live rule evaluates OTELTraces directly.
             {monitor.signal === 'request_rate' && monitor.comparison === 'below' && ' When no service reports at all, the query returns zero, which can fire a drop rule the preview skips.'}
           </p>
         </div>

@@ -21,7 +21,7 @@ export function Analysis({ proposals, analyze, previewReview }: {
   const subtitle = previewReview
     ? proposals ? 'Simulated drafts. The 10-minute p95 is estimated from five-minute request buckets. No pages sent or rules published.'
       : 'Simulate a review of both sources to propose on-call Pages and Fabric Activator rules.'
-    : proposals ? 'Based on current monitor thresholds and deduplicated request history. No pages sent or rules published.'
+    : proposals ? 'Estimates from published thresholds and recorded request buckets, not Activator runs. Multi-bucket p95 values are approximate. No pages or alerts created.'
       : 'Check recent requests against on-call thresholds to propose Pages and draft Activator rules. This is a local, rule-based analysis.';
   return (
     <Card className="analysis" icon={Sparkles} title={previewReview ? 'AI analysis' : 'Telemetry analysis'} subtitle={subtitle}

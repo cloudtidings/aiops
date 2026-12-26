@@ -1,12 +1,11 @@
 import { useState } from 'react';
-import { CalendarClock, CircleAlert, Clock, Plus, Route as RouteIcon, ShieldCheck, Users, Workflow } from 'lucide-react';
-import { clock, shiftAround, type Lookup, type RoutingRule, type SupportHours, type Team } from '@oncall';
+import { CalendarClock, CircleAlert, Plus, Route as RouteIcon, ShieldCheck, Users, Workflow } from 'lucide-react';
+import { clock, shiftAround, type Lookup, type SupportHours, type Team } from '@oncall';
 import { NewPageDialog } from '../components/dialogs';
-import { PageTable } from '../components/oncall';
+import { PageAvailability, PageTable } from '../components/oncall';
 import { targetSummary } from '../components/flow';
-import { AvatarStack, Card, CapabilityList, CodeBlock, Command, CommandBar, Crumbs, Disclosure, EmptyState, Person, ViewHeader } from '../components/ui';
-import { conditionKql, conditionText, flowName, routingActionText } from '../lib/fabric';
-import { useOnCall } from '../lib/oncall';
+import { AvatarStack, Card, CapabilityList, Command, CommandBar, Crumbs, EmptyState, Person, ViewHeader } from '../components/ui';
+import { useData, useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -24,26 +23,33 @@ export function hoursText(hours: SupportHours): string {
 }
 
 function OnCallNow({ team, lk, now }: { team: Team; lk: Lookup; now: number }) {
-  const schedule = lk.schedules.get(team.scheduleIds[0]);
-  const current = schedule ? shiftAround(schedule, now).current : null;
-  const user = current ? lk.users.get(current.userId) : undefined;
-  return user && current ? <Person user={user} size={24} sub={`until ${clock(current.end)} UTC`} /> : <span className="muted">Nobody</span>;
+  const { scheduleDirectory } = useData();
+  if (scheduleDirectory.error || (scheduleDirectory.loading && !scheduleDirectory.initialized)) return <span className="muted">Unavailable</span>;
+  if (!team.scheduleIds.length) return <span className="muted">No schedule</span>;
+  return team.scheduleIds.map((id) => {
+    const schedule = lk.schedules.get(id);
+    const current = schedule ? shiftAround(schedule, now).current : null;
+    return current ? <Person key={id} user={lk.users.get(current.userId)} size={24} sub={`until ${clock(current.end)} UTC`} />
+      : <span key={id} className="muted">No current shift</span>;
+  });
 }
 
 export function TeamsList() {
-  const { model, lk, now } = useOnCall();
+  const { model, lk, now, pagesReady } = useOnCall();
+  const { teamDirectory } = useData();
   const [creating, setCreating] = useState(false);
   return (
     <>
       <ViewHeader eyebrow="OnCallTeams table" title="Teams">
-        Real teams, owned services and roster membership loaded from OnCallTeams. Schedule and escalation workflows remain simulations.
+        Teams and membership from OnCallTeams. Coverage is calculated from saved schedules. Page counts cover the last 30 days.
       </ViewHeader>
       <CommandBar label="Team commands">
         <Command icon={Plus} label="Set up teams" primary href={href(paths.teamSetup())} />
-        <Command icon={Plus} label="Page a team" disabled={!model.teams.length} onClick={() => setCreating(true)} />
-        <Command icon={Workflow} label="Escalation flows" href={href(paths.escalations())} />
+        <Command icon={Plus} label="New page" disabled={!pagesReady || !model.teams.length || !!teamDirectory.error} onClick={() => setCreating(true)} />
+        <Command icon={Workflow} label="Escalation policies" href={href(paths.escalations())} />
       </CommandBar>
-      {!model.teams.length && <p className="muted">No real teams are configured. Open Set up teams to initialize OnCallTeams and create your first team.</p>}
+      {!pagesReady && <PageAvailability />}
+      {!model.teams.length && !teamDirectory.error && !teamDirectory.loading && <p className="muted">No teams are configured. Open Set up teams to initialize OnCallTeams and create your first team.</p>}
       <Card flush>
         <div className="table-wrap">
           <table className="table table--cards">
@@ -54,9 +60,9 @@ export function TeamsList() {
                 <th scope="col">Members</th>
                 <th scope="col">Services</th>
                 <th scope="col">On call now</th>
-                <th scope="col">Escalation flow</th>
+                <th scope="col">Escalation policy</th>
                 <th scope="col" className="num">
-                  Open alerts
+                  Open pages
                 </th>
               </tr>
             </thead>
@@ -86,9 +92,9 @@ export function TeamsList() {
                     <td data-label="On call now">
                       <OnCallNow team={team} lk={lk} now={now} />
                     </td>
-                    <td data-label="Escalation flow">{policy ? <a href={href(paths.escalation(policy.id))}>{policy.name}</a> : '-'}</td>
-                    <td data-label="Open alerts" className="num">
-                      {open ? (
+                    <td data-label="Escalation policy">{policy ? <a href={href(paths.escalation(policy.id))}>{policy.name}</a> : '-'}</td>
+                    <td data-label="Open pages" className="num">
+                      {!pagesReady ? 'Unavailable' : open ? (
                         <span className="badge badge--danger">
                           <CircleAlert size={12} aria-hidden />
                           {open} open
@@ -119,59 +125,9 @@ export function TeamsList() {
   );
 }
 
-function RuleCard({ rule, index, lk }: { rule: RoutingRule; index: number; lk: Lookup }) {
-  return (
-    <li className="rrule">
-      <div className="rrule__head">
-        <span className="rrule__n" aria-hidden>
-          {index + 1}
-        </span>
-        <strong>Rule {index + 1}</strong>
-        <span className="muted small">{rule.conditions.length ? 'first match wins' : 'catch-all'}</span>
-      </div>
-      <div className="rrule__grid">
-        <div>
-          <div className="rrule__label">Condition</div>
-          {rule.conditions.length ? (
-            <ul className="chips">
-              {rule.conditions.map((condition) => (
-                <li key={condition.field} className="chip">
-                  {conditionText(condition)}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <span className="chip">Every alert</span>
-          )}
-          <code className="inline-code rrule__kql">| where {conditionKql(rule)}</code>
-        </div>
-        <div>
-          <div className="rrule__label">Then</div>
-          <ul className="rrule__actions">
-            {rule.actions.map((action, actionIndex) => (
-              <li key={actionIndex}>
-                {action.kind === 'escalation' ? <Workflow size={13} aria-hidden /> : <RouteIcon size={13} aria-hidden />}
-                <span>
-                  {routingActionText(action, lk)}
-                  {action.kind === 'escalation' && action.ackTimeoutMinutes ? `; re-escalate ${action.ackTimeoutMinutes} min after an unresolved acknowledgment` : ''}
-                </span>
-              </li>
-            ))}
-          </ul>
-          {rule.supportHours && (
-            <div className="rrule__hours">
-              <Clock size={13} aria-hidden />
-              Support hours: {hoursText(rule.supportHours)}. Outside them the flow waits with "Delay until".
-            </div>
-          )}
-        </div>
-      </div>
-    </li>
-  );
-}
-
 export function TeamDetail({ id }: { id: string }) {
-  const { model, lk, now } = useOnCall();
+  const { model, lk, now, pagesReady } = useOnCall();
+  const { teamDirectory, scheduleDirectory } = useData();
   const [creating, setCreating] = useState(false);
   const team = lk.teams.get(id);
   if (!team) {
@@ -187,9 +143,6 @@ export function TeamDetail({ id }: { id: string }) {
   const policy = lk.policies.get(team.escalationPolicyId);
   const open = model.pages.filter((page) => page.teamId === team.id && page.status !== 'resolved');
   const recent = model.pages.filter((page) => page.teamId === team.id).slice(0, 8);
-  const routingKql = `OnCallRouting
-| where TeamId == '${team.id}'
-| order by RuleOrder asc`;
 
   return (
     <>
@@ -198,30 +151,20 @@ export function TeamDetail({ id }: { id: string }) {
         {team.description}
       </ViewHeader>
       <CommandBar label="Team commands">
-        <Command icon={Plus} label={`Page ${team.name}`} primary onClick={() => setCreating(true)} />
-        {policy && <Command icon={Workflow} label="Open escalation flow" href={href(paths.escalation(policy.id))} />}
+        <Command icon={Plus} label="New page" primary disabled={!pagesReady || !!teamDirectory.error} onClick={() => setCreating(true)} />
+        {policy && <Command icon={Workflow} label="Open escalation policy" href={href(paths.escalation(policy.id))} />}
         <Command icon={Plus} label="Edit team setup" href={href(paths.teamSetup())} />
         {team.scheduleIds[0] && <Command icon={CalendarClock} label="Schedules" href={href(paths.schedule(team.scheduleIds[0]))} />}
       </CommandBar>
 
       <div className="grid grid--main">
         <div className="stack">
-          <Card title="Routing rules" icon={RouteIcon} subtitle={`Evaluated in order by the "${flowName(team)}" flow`}>
-            <ol className="rrules">
-              {team.routingRules.map((rule, index) => (
-                <RuleCard key={rule.id} rule={rule} index={index} lk={lk} />
-              ))}
-            </ol>
-            <Disclosure summary="OnCallRouting rows for this team">
-              <CodeBlock code={routingKql} title="KQL queryset · oncall" note="Conditions, support hours and actions are dynamic columns the flow reads on every alert." />
-            </Disclosure>
+          <Card title="Open pages" subtitle="Created in the last 30 days" icon={CircleAlert} flush>
+            <PageTable pages={open} caption={`Open pages for ${team.name}`} empty="No open pages for this team in the last 30 days" showTeam={false} />
           </Card>
-          <Card title="Active alerts" icon={CircleAlert} flush>
-            <PageTable pages={open} caption={`Active alerts for ${team.name}`} empty="No open alerts for this team" showTeam={false} />
-          </Card>
-          <Card title="Recent pages" flush actions={<a href={href(paths.pages(team.name))}>All {team.name} pages</a>}>
-            <PageTable pages={recent} caption={`Recent pages for ${team.name}`} empty="No pages yet" showTeam={false} />
-          </Card>
+          {pagesReady && <Card title="Recent pages" flush actions={<a href={href(paths.pages(team.name))}>All {team.name} pages</a>}>
+            <PageTable pages={recent} caption={`Recent pages for ${team.name}`} empty="No pages in the last 30 days" showTeam={false} />
+          </Card>}
         </div>
         <div className="stack">
           <Card title="Members" icon={Users} subtitle={`${team.memberIds.length} people`}>
@@ -238,6 +181,7 @@ export function TeamDetail({ id }: { id: string }) {
             </ul>
           </Card>
           <Card title="Schedules" icon={CalendarClock}>
+            {!team.scheduleIds.length && !scheduleDirectory.loading && !scheduleDirectory.error && <p>No schedules saved for this team.</p>}
             <ul className="people">
               {team.scheduleIds.map((scheduleId) => {
                 const schedule = lk.schedules.get(scheduleId);
@@ -256,7 +200,7 @@ export function TeamDetail({ id }: { id: string }) {
             </ul>
           </Card>
           {policy && (
-            <Card title="Escalation flow" icon={Workflow} actions={<a href={href(paths.escalation(policy.id))}>Open</a>}>
+            <Card title="Escalation policy" subtitle="Saved configuration, not a running flow" icon={Workflow} actions={<a href={href(paths.escalation(policy.id))}>Open</a>}>
               <ol className="mini-steps">
                 {policy.steps.map((step, index) => (
                   <li key={step.id}>
@@ -273,13 +217,9 @@ export function TeamDetail({ id }: { id: string }) {
               </p>
             </Card>
           )}
-          <Card title="Chat channel" icon={RouteIcon}>
-            <p>
-              <code className="inline-code">#{team.chatChannel}</code> in Microsoft Teams receives Activator messages for this team.
-            </p>
-          </Card>
-          <Card title="How this works in Fabric">
-            <CapabilityList ids={['routing', 'support-hours', 'urgency', 'chat-route']} />
+          <Card title="Saved team settings" icon={RouteIcon}>
+            <p>Services: {team.services.join(', ') || 'None assigned'}</p>
+            <p>Chat channel: {team.chatChannel || 'Not configured'}. Saving a team does not configure notification delivery.</p>
           </Card>
         </div>
       </div>

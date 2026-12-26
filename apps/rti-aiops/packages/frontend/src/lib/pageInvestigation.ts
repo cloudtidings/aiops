@@ -32,7 +32,6 @@ export function usePageInvestigation(page: Page): PageInvestigation {
   const traceKey = data.bundle ? pageEvidence(data.bundle, page).traces.map((trace) => trace.traceId).join(',') : '';
   const context = useMemo(
     () => buildInvestigationContext(page, monitor, traceKey ? traceKey.split(',') : [], Date.now()),
-    // `now` advances the demo clock, which moves the window end for open pages.
     [page, monitor, traceKey, now],
   );
   const connected = rayfinConfigured && liveAlerts.connected;

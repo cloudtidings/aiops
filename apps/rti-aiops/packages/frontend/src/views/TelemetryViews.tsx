@@ -9,7 +9,7 @@ import { Button, Card, EmptyState, ViewHeader } from '../components/ui';
 import { sourcePanels } from '../lib/evidence';
 import { liveLogs, liveProposals, sharedTrace } from '../lib/insights';
 import { useData, useOnCall } from '../lib/oncall';
-import { navigate, paths } from '../lib/router';
+import { href, navigate, paths } from '../lib/router';
 import { callSre } from '../lib/sreAgent';
 
 function NativeDataAgent() {
@@ -93,7 +93,9 @@ export function TelemetryViews({ page }: { page: 'telemetry' | 'dataAgent' }) {
           nativeLink={<NativeDataAgent key={liveAlerts.email} />} />
       ) : panels ? (
         <>
-          {!error && <Analysis proposals={proposals} analyze={() => setAnalyzed(true)} />}
+          {!error && (model.monitorStatus.length
+            ? <Analysis proposals={proposals} analyze={() => setAnalyzed(true)} />
+            : <p>No active alert thresholds loaded. <a href={href(paths.rules())}>Connect to Fabric and check saved rules</a> or <a href={href(paths.ruleRecommendations())}>analyze OTELTraces for recommendations</a>.</p>)}
           <WorkloadPanels panels={panels} />
           {trace && (
             <Card icon={Workflow} title={`Shared trace ${trace.slice(0, 8)}`} subtitle="This trace ID appears in both OpenTelemetry and mirrored logs."

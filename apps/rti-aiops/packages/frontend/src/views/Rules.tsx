@@ -1,29 +1,18 @@
 import { useMemo, useState } from 'react';
-import { Activity, Bell, CodeXml, Copy, Pause, Pencil, Play, Plus, Trash2, Upload, Users, Zap } from 'lucide-react';
-import { activatorRules, reflexDefinition, dateTime, duration, evaluateMonitors, formatMonitorValue, type AlertEpisode, type Monitor, type MonitorState, type MonitorStatus, type Page } from '@oncall';
-import { MonitorChart, Sparkline, StateStrip } from '../components/charts';
-import { NewPageDialog } from '../components/dialogs';
-import { ExportDialog } from '../components/export';
+import { Activity, Bell, CodeXml, Copy, Pause, Pencil, Play, Plus, Trash2, Upload, Zap } from 'lucide-react';
+import { dateTime, evaluateMonitors, formatMonitorValue, reflexDefinition, type Monitor } from '@oncall';
+import { MonitorChart, StateStrip } from '../components/charts';
+import { LiveAlertsConnection } from '../components/live-alerts';
 import { KeyValue, PageTable } from '../components/oncall';
-import { Button, Card, CapabilityList, CodeBlock, Command, CommandBar, CommandDivider, Crumbs, Dialog, Disclosure, EmptyState, Person, Segmented, StateBadge, TimeAgo, ViewHeader } from '../components/ui';
+import {
+  Button, Card, CodeBlock, Command, CommandBar, CommandDivider, Crumbs, Dialog, Disclosure,
+  EmptyState, Segmented, ViewHeader,
+} from '../components/ui';
 import { ruleKql, SIGNAL_LABEL } from '../lib/fabric';
+import { alertError } from '../lib/liveAlerts';
 import { useOnCall } from '../lib/oncall';
 import { href, navigate, paths } from '../lib/router';
 import { useToast } from '../lib/toast';
-import { alertError } from '../lib/liveAlerts';
-import { LiveAlertsConnection } from '../components/live-alerts';
-
-type StateFilter = 'all' | 'custom' | MonitorState;
-
-function RuleBadges({ monitor }: { monitor: Monitor }) {
-  if (!monitor.authored) return null;
-  return (
-    <>
-      <span className="badge badge--info">{monitor.authored.fabric ? 'Saved in Fabric' : 'Local demo'}</span>
-      {!monitor.authored.enabled && <span className="badge badge--neutral">Stopped</span>}
-    </>
-  );
-}
 
 function thresholds(monitor: Monitor) {
   if (monitor.signal === 'no_data') return `No data for ${monitor.alert} min`;
@@ -31,148 +20,83 @@ function thresholds(monitor: Monitor) {
   return `${monitor.warn !== null ? `Warn ${sign}${formatMonitorValue(monitor, monitor.warn)} · ` : ''}Alert ${sign}${formatMonitorValue(monitor, monitor.alert)}`;
 }
 
+function RuleState({ enabled }: { enabled: boolean }) {
+  return <span className={`badge ${enabled ? 'badge--info' : 'badge--neutral'}`}>{enabled ? 'Running in Fabric' : 'Stopped in Fabric'}</span>;
+}
+
 export function RulesList() {
-  const { model, lk, now } = useOnCall();
-  const [state, setState] = useState<StateFilter>('all');
-  const status = new Map(model.monitorStatus.map((item) => [item.monitorId, item]));
-  const count = (value: MonitorState) => model.monitorStatus.filter((item) => item.state === value).length;
-  const custom = model.monitors.filter((monitor) => monitor.authored).length;
-  const monitors = model.monitors.filter((monitor) => state === 'all' || (state === 'custom' ? Boolean(monitor.authored) : status.get(monitor.id)?.state === state));
-  const lastPage = (monitorId: number) => model.pages.find((page) => page.monitorId === monitorId);
+  const { rules, lk, liveAlerts } = useOnCall();
+  const [state, setState] = useState<'all' | 'running' | 'stopped'>('all');
+  const running = rules.filter((rule) => rule.authored?.enabled).length;
+  const monitors = rules.filter((rule) => state === 'all' || rule.authored?.enabled === (state === 'running'));
 
   return (
     <>
       <ViewHeader eyebrow="Activator" title="Activator rules">
-        Create real Activator alerts and native notification actions on OTELTraces. Seeded and browser-only rules below are demo simulations, separate from live Fabric alerts.
+        Alerts managed by this app in Fabric. Open Activator for actual run history and notification delivery.
       </ViewHeader>
       <LiveAlertsConnection />
       <CommandBar label="Rule commands">
         <Command icon={Plus} label="New alert rule" primary href={href(paths.ruleNew())} />
-        <Command icon={Zap} label={`Open ${model.monitors[0].name}`} href={href(paths.rule(model.monitors[0].id))} />
-        <Command icon={Bell} label="Pages from rules" href={href(paths.pages())} />
+        <Command icon={Zap} label="Review recommendations" href={href(paths.ruleRecommendations())} />
+        <Command icon={Bell} label="Pages" href={href(paths.pages())} />
       </CommandBar>
-      <div className="filters">
-        <Segmented
-          label="Rule state"
-          value={state}
-          onChange={setState}
-          options={[
-            { value: 'all', label: 'All', count: model.monitors.length },
-            { value: 'alert', label: 'Alert', count: count('alert') },
-            { value: 'warn', label: 'Warn', count: count('warn') },
-            { value: 'no_data', label: 'No data', count: count('no_data') },
-            { value: 'ok', label: 'OK', count: count('ok') },
-            { value: 'custom', label: 'Built here', count: custom },
-          ]}
-        />
-      </div>
-      <Card flush>
-        {monitors.length ? (
-          <div className="table-wrap">
-            <table className="table table--cards">
-              <caption className="sr-only">Activator rules</caption>
-              <thead>
-                <tr>
-                  <th scope="col">State</th>
-                  <th scope="col">Rule</th>
-                  <th scope="col">Team</th>
-                  <th scope="col">Thresholds</th>
-                  <th scope="col" className="num">
-                    Value
-                  </th>
-                  <th scope="col">Last 24 h</th>
-                  <th scope="col">Last alert</th>
-                </tr>
-              </thead>
-              <tbody>
-                {monitors.map((monitor) => {
-                  const item = status.get(monitor.id) as MonitorStatus | undefined;
-                  const team = lk.teams.get(monitor.teamId);
-                  const page = lastPage(monitor.id);
-                  return (
-                    <tr key={monitor.id} className="row-link" onClick={(event) => (event.target as HTMLElement).closest('a') || navigate(paths.rule(monitor.id))}>
-                      <td data-label="State">{monitor.authored?.fabric ? <span className={`badge ${monitor.authored.enabled ? 'badge--info' : 'badge--neutral'}`}>{monitor.authored.enabled ? 'Running in Fabric' : 'Stopped in Fabric'}</span> : item ? <StateBadge state={item.state} /> : monitor.authored ? <span className="badge badge--neutral">Stopped</span> : '-'}</td>
-                      <td data-label="Rule">
-                        <span className="rule-name">
-                          <a href={href(paths.rule(monitor.id))} className="strong-link">
-                            {monitor.name}
-                          </a>
-                          <span className="badge badge--info">{monitor.authored?.fabric ? 'Fabric alert' : 'Local demo'}</span>
-                        </span>
-                        <span className="cell-sub">
-                          {SIGNAL_LABEL[monitor.signal]} · {monitor.service ?? 'cluster'} · P{monitor.priority}
-                        </span>
-                      </td>
-                      <td data-label="Team">
-                        <span className="team-chip">
-                          <span className="team-chip__dot" style={{ background: team?.color }} aria-hidden />
-                          {team?.name}
-                        </span>
-                      </td>
-                      <td data-label="Thresholds" className="small">
-                        {thresholds(monitor)}
-                      </td>
-                      <td data-label="Value" className="num">
-                        {item ? formatMonitorValue(monitor, item.value) : '-'}
-                      </td>
-                      <td data-label="Last 24 h">{item && (monitor.signal === 'no_data' ? <StateStrip points={item.points} now={now} /> : <Sparkline points={item.points} monitor={monitor} />)}</td>
-                      <td data-label="Last alert">{monitor.authored?.fabric ? <a href={monitor.authored.fabric.url} target="_blank" rel="noreferrer">Fabric history</a> : page ? <a href={href(paths.page(page.id))}><TimeAgo at={page.triggeredAt} now={now} /></a> : <span className="muted">None</span>}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          state === 'custom' ? (
-            <EmptyState icon={Plus} title="No rules built here yet">
+      {liveAlerts.connected && liveAlerts.listed && !liveAlerts.error && <>
+        <div className="filters">
+          <Segmented label="Rule state" value={state} onChange={setState} options={[
+            { value: 'all', label: 'All', count: rules.length },
+            { value: 'running', label: 'Running', count: running },
+            { value: 'stopped', label: 'Stopped', count: rules.length - running },
+          ]} />
+        </div>
+        <Card flush>
+          {monitors.length ? (
+            <div className="table-wrap">
+              <table className="table table--cards">
+                <caption className="sr-only">Activator rules</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">State</th>
+                    <th scope="col">Rule</th>
+                    <th scope="col">Team</th>
+                    <th scope="col">Thresholds</th>
+                    <th scope="col">History</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {monitors.map((monitor) => {
+                    const authored = monitor.authored;
+                    const team = lk.teams.get(monitor.teamId);
+                    if (!authored?.fabric) return null;
+                    return (
+                      <tr key={monitor.id} className="row-link" onClick={(event) => (event.target as HTMLElement).closest('a') || navigate(paths.rule(monitor.id))}>
+                        <td data-label="State"><RuleState enabled={authored.enabled} /></td>
+                        <td data-label="Rule">
+                          <a href={href(paths.rule(monitor.id))} className="strong-link">{monitor.name}</a>
+                          <span className="cell-sub">{SIGNAL_LABEL[monitor.signal]} · {monitor.service ?? 'cluster'} · P{monitor.priority}</span>
+                        </td>
+                        <td data-label="Team">{team?.name ?? monitor.teamId}</td>
+                        <td data-label="Thresholds" className="small">{thresholds(monitor)}</td>
+                        <td data-label="History"><a href={authored.fabric.url} target="_blank" rel="noreferrer">Fabric history</a></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState icon={Plus} title={rules.length ? 'No rules in this state' : 'No saved alerts for this app'}>
               <a href={href(paths.ruleNew())}>Create an alert rule</a> and save it directly to your Fabric workspace.
             </EmptyState>
-          ) : (
-            <EmptyState title="No rules in this state" />
-          )
-        )}
-      </Card>
-      <Card title="How alerting works in Fabric" icon={Zap}>
-        <CapabilityList ids={['monitors', 'authoring', 'thresholds', 'no-data', 'auto-resolve']} />
-      </Card>
+          )}
+        </Card>
+      </>}
     </>
   );
 }
 
-function Activations({ monitor, episodes, pages, now }: { monitor: Monitor; episodes: AlertEpisode[]; pages: Page[]; now: number }) {
-  const { lk, span } = useOnCall();
-  const actions = monitor.authored?.actions;
-  const names = (addresses: string[]) => addresses.map((address) => [...lk.users.values()].find((user) => user.email.toLowerCase() === address.toLowerCase())?.name ?? address).join(', ');
-  const rows = [...episodes].reverse().slice(0, 8);
-  if (!rows.length) return <EmptyState title={`No activations in ${span}`} />;
-  return (
-    <ul className="acts">
-      {rows.map((episode) => {
-        const page = pages.find((item) => item.triggeredAt === episode.start);
-        return (
-          <li key={episode.start} className="acts__item">
-            <div className="acts__head">
-              <StateBadge state={episode.upgradedAt !== null ? 'alert' : episode.status} />
-              <span className="small">
-                <TimeAgo at={episode.start} now={now} /> · {monitor.signal === 'no_data' ? 'silent' : `${monitor.comparison === 'below' ? 'low' : 'peak'} ${formatMonitorValue(monitor, episode.peak)}`} · {episode.end === null ? 'still firing' : `recovered after ${duration(episode.end - episode.start)}`}
-              </span>
-            </div>
-            <ul className="acts__did small">
-              {actions?.page && <li>{page ? <a href={href(paths.page(page.id))}>Paged as #{page.id}</a> : <span className="muted">Paging skipped: no routing rule matched</span>}</li>}
-              {actions?.teams && <li>Teams message to {names(actions.teams.recipients)}</li>}
-              {actions?.email && <li>Email to {names(actions.email.to)}</li>}
-            </ul>
-          </li>
-        );
-      })}
-      {episodes.length > rows.length && <li className="acts__item muted small">and {episodes.length - rows.length} earlier</li>}
-    </ul>
-  );
-}
-
 function DeleteDialog({ monitor, onClose }: { monitor: Monitor; onClose: () => void }) {
-  const { deleteRule } = useOnCall();
+  const { liveAlerts } = useOnCall();
   const notify = useToast();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -185,8 +109,8 @@ function DeleteDialog({ monitor, onClose }: { monitor: Monitor; onClose: () => v
         setBusy(true);
         setError(null);
         try {
-          await deleteRule(monitor.id);
-          notify('Rule deleted', monitor.authored?.fabric ? 'The Activator item and its actions have been removed from Fabric.' : 'The local demo rule was removed.', 'info');
+          await liveAlerts.remove(monitor);
+          notify('Rule deleted', 'The Activator item and its actions have been removed from Fabric.', 'info');
           onClose();
           navigate(paths.rules());
         } catch (error) {
@@ -195,7 +119,7 @@ function DeleteDialog({ monitor, onClose }: { monitor: Monitor; onClose: () => v
           setBusy(false);
         }
       }}
-      description={monitor.authored?.fabric ? `Delete "${monitor.name}" from Fabric? Its live rules and actions will be removed for everyone.` : `Delete "${monitor.name}" from this browser? Fabric items are not affected.`}
+      description={`Delete "${monitor.name}" from Fabric? Its live rules and actions will be removed for everyone.`}
       footer={
         <>
           <Button onClick={onClose} disabled={busy}>Cancel</Button>
@@ -212,38 +136,30 @@ function DeleteDialog({ monitor, onClose }: { monitor: Monitor; onClose: () => v
 }
 
 export function RuleDetail({ id }: { id: number }) {
-  const { model, lk, now, saveRule, history, span } = useOnCall();
+  const { model, lk, now, saveRule, history } = useOnCall();
   const notify = useToast();
-  const [dialog, setDialog] = useState<'page' | 'export' | 'delete' | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const monitor = model.monitors.find((item) => item.id === id);
-  const fabric = monitor?.authored?.fabric;
-  const stopped = Boolean(monitor?.authored && !monitor.authored.enabled);
-  // A stopped rule is not part of the model's evaluation, so preview it locally.
-  const local = useMemo(() => (monitor && (stopped || fabric) ? evaluateMonitors([monitor], history, now) : null), [monitor, stopped, fabric, history, now]);
-  if (!monitor) {
+  const authored = monitor?.authored;
+  const status = useMemo(() => monitor && evaluateMonitors([monitor], history, model.now).status[0], [monitor, history, model.now]);
+  if (!monitor || !authored?.fabric) {
     return (
       <>
         <Crumbs items={[{ label: 'Activator rules', to: paths.rules() }, { label: String(id) }]} />
         <LiveAlertsConnection />
-        <EmptyState icon={Zap} title={`Rule ${id} does not exist`}>
-          Sign in and refresh Fabric rules to load a live alert. Legacy local demo rules are visible only in their original browser. <a href={href(paths.rules())}>Back to Activator rules</a>
+        <EmptyState icon={Zap} title={`Rule ${id} is not loaded`}>
+          Sign in and refresh Fabric rules. <a href={href(paths.rules())}>Back to Activator rules</a>
         </EmptyState>
       </>
     );
   }
-  const authored = monitor.authored;
-  const status = local ? local.status[0] : model.monitorStatus.find((item) => item.monitorId === monitor.id);
-  const episodes = local ? local.episodes : model.episodes.filter((episode) => episode.monitorId === monitor.id);
+  const fabric = authored.fabric;
   const team = lk.teams.get(monitor.teamId);
-  const rules = fabric ? reflexDefinition(monitor, { workspaceId: fabric.workspaceId, databaseItemId: '' }, team?.name ?? monitor.teamId, { start: authored?.enabled ?? false, placeholderRecipient: '', now }).rules.map((rule) => ({
-    name: rule.name, source: 'Eventhouse scheduled KQL', object: monitor.service ?? 'All services', property: SIGNAL_LABEL[monitor.signal],
-    condition: rule.condition, occurrence: 'Every 5 minutes, on threshold transition',
-    actions: [rule.action === 'Teams' ? `Teams: ${authored?.actions.teams?.recipients.join(', ')}` : `Email: ${authored?.actions.email?.to.join(', ')}`],
-  })) : activatorRules(monitor, team?.name ?? monitor.teamId, team?.chatChannel ?? 'oncall');
+  const rules = reflexDefinition(monitor, { workspaceId: fabric.workspaceId, databaseItemId: '' }, team?.name ?? monitor.teamId,
+    { start: authored.enabled, placeholderRecipient: '', now }).rules.filter((rule) => !rule.placeholder);
   const pages = model.pages.filter((page) => page.monitorId === monitor.id);
-  const author = authored ? lk.users.get(authored.createdBy) : undefined;
   const openKql = () => {
     const details = document.getElementById('rule-kql');
     if (details instanceof HTMLDetailsElement) {
@@ -253,12 +169,12 @@ export function RuleDetail({ id }: { id: number }) {
     }
   };
   const toggle = async () => {
-    if (!authored || !fabric || busy) return;
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      await saveRule({ ...monitor, authored: { ...authored, enabled: stopped, updatedAt: Date.now() } });
-      notify(stopped ? 'Alert started in Fabric' : 'Alert stopped in Fabric', stopped ? 'Activator will evaluate new data and run the configured actions.' : 'The native notification rules are now stopped.');
+      const saved = await saveRule({ ...monitor, authored: { ...authored, enabled: !authored.enabled, updatedAt: Date.now() } });
+      notify(saved.authored?.enabled ? 'Alert started in Fabric' : 'Alert stopped in Fabric', 'Fabric confirmed the updated configuration.');
     } catch (error) {
       setError(alertError(error));
     } finally {
@@ -269,132 +185,55 @@ export function RuleDetail({ id }: { id: number }) {
   return (
     <>
       <Crumbs items={[{ label: 'Activator rules', to: paths.rules() }, { label: monitor.name }]} />
-      <ViewHeader eyebrow={`Activator · ${authored ? 'built in this app' : 'rule set'} ${monitor.id}`} title={monitor.name}>
-        {fabric ? <span className="badge badge--info">{stopped ? 'Stopped in Fabric' : 'Running in Fabric'}</span> : status && !stopped && <StateBadge state={status.state} />}
-        <RuleBadges monitor={monitor} />
-        <a href={href(paths.team(monitor.teamId))} className="team-chip">
-          <span className="team-chip__dot" style={{ background: team?.color }} aria-hidden />
-          {team?.name}
-        </a>
-        <span className="muted">
-          {SIGNAL_LABEL[monitor.signal]} · {monitor.service ?? 'cluster-wide'} · {monitor.env} · P{monitor.priority}
-          {status && !stopped && !fabric && (
-            <>
-              {' '}
-              · {status.state === 'ok' ? 'OK' : 'In this state'} since <TimeAgo at={status.since} now={now} />
-            </>
-          )}
-        </span>
+      <ViewHeader eyebrow={`Activator · rule ${monitor.id}`} title={monitor.name}>
+        <RuleState enabled={authored.enabled} />
+        <a href={href(paths.team(monitor.teamId))} className="team-chip">{team?.name ?? monitor.teamId}</a>
+        <span className="muted">{SIGNAL_LABEL[monitor.signal]} · {monitor.service ?? 'cluster-wide'} · {monitor.env} · P{monitor.priority}</span>
       </ViewHeader>
       <LiveAlertsConnection />
       {error && <p className="field__error" role="alert">{error}</p>}
-      {authored ? (
-        <CommandBar label="Rule commands" end={<Command icon={Trash2} label="Delete" disabled={busy} onClick={() => setDialog('delete')} />}>
-          <Command icon={Pencil} label={fabric ? 'Edit' : 'Publish to Fabric'} primary href={href(paths.ruleEdit(monitor.id))} />
-          {fabric && <Command icon={stopped ? Play : Pause} label={busy ? 'Updating Fabric...' : stopped ? 'Start in Fabric' : 'Stop in Fabric'} disabled={busy} onClick={() => void toggle()} />}
-          <Command icon={Copy} label="Duplicate" href={href(paths.ruleNew(monitor.id))} />
-          <CommandDivider />
-          {fabric ? <Command icon={Upload} label="Open in Activator" href={fabric.url} external /> : <Command icon={Upload} label="Download definition" onClick={() => setDialog('export')} />}
-          <Command icon={CodeXml} label="KQL" onClick={openKql} />
-        </CommandBar>
-      ) : (
-        <CommandBar label="Rule commands" end={<Command icon={CodeXml} label="Open in KQL queryset" onClick={openKql} />}>
-          <Command icon={Plus} label={`Page ${team?.name ?? 'team'}`} primary onClick={() => setDialog('page')} />
-          <Command icon={Users} label="Team" href={href(paths.team(monitor.teamId))} />
-          <Command icon={Copy} label="Duplicate as a new rule" href={href(paths.ruleNew(monitor.id))} />
-        </CommandBar>
-      )}
-
+      <CommandBar label="Rule commands" end={<Command icon={Trash2} label="Delete" disabled={busy} onClick={() => setDeleting(true)} />}>
+        <Command icon={Pencil} label="Edit" primary href={href(paths.ruleEdit(monitor.id))} />
+        <Command icon={authored.enabled ? Pause : Play} label={busy ? 'Updating Fabric...' : authored.enabled ? 'Stop in Fabric' : 'Start in Fabric'} disabled={busy} onClick={() => void toggle()} />
+        <Command icon={Copy} label="Duplicate" href={href(paths.ruleNew(monitor.id))} />
+        <CommandDivider />
+        <Command icon={Upload} label="Open in Activator" href={fabric.url} external />
+        <Command icon={CodeXml} label="KQL" onClick={openKql} />
+      </CommandBar>
       <div className="grid grid--main">
         <div className="stack">
-          {stopped && (
-            <div className="callout">
-              <Pause size={16} aria-hidden />
-              <div>
-                <strong>Stopped.</strong> This rule is not evaluated and raises no pages or messages. The chart below previews what it would do.
-              </div>
-            </div>
-          )}
-          <Card title={fabric ? 'Historical preview (snapshot)' : 'Last 24 hours (demo)'} icon={Activity} subtitle={status ? `Preview value ${formatMonitorValue(monitor, status.value)} · ${thresholds(monitor)}` : undefined}>
-            {status ? monitor.signal === 'no_data' ? <StateStrip points={status.points} now={now} /> : <MonitorChart monitor={monitor} points={status.points} now={now} /> : <EmptyState title="No evaluations yet" />}
+          <Card title="Threshold preview" icon={Activity} subtitle={`Estimate from Eventhouse request history, not an execution record · ${thresholds(monitor)}`}>
+            {status?.points.length ? monitor.signal === 'no_data' ? <StateStrip points={status.points} now={model.now} /> : <MonitorChart monitor={monitor} points={status.points} now={model.now} /> : <EmptyState title="No measurements in the last 24 hours" />}
           </Card>
-          <Card title="Rules" icon={Zap} subtitle={`${rules.length} Activator rule${rules.length === 1 ? '' : 's'} run this alert`}>
+          <Card title="Configured rules" icon={Zap} subtitle="Scheduled KQL on OTELTraces · 5-minute evaluation interval">
             <ul className="arules">
               {rules.map((rule) => (
                 <li key={rule.name} className="arule">
-                  <div className="arule__head">
-                    <span className="arule__icon" aria-hidden>
-                      <Zap size={14} />
-                    </span>
-                    <strong>{rule.name}</strong>
-                  </div>
-                  <div className="arule__grid">
-                    <section>
-                      <h3>Monitor</h3>
-                      <KeyValue items={[['Source', rule.source], ['Object', rule.object], ['Property', rule.property]]} />
-                    </section>
-                    <section>
-                      <h3>Condition</h3>
-                      <p className="arule__cond">{rule.condition}</p>
-                      <p className="muted small">{rule.occurrence}</p>
-                    </section>
-                    <section>
-                      <h3>Action</h3>
-                      <ul className="arule__actions">
-                        {rule.actions.map((action) => (
-                          <li key={action}>{action}</li>
-                        ))}
-                      </ul>
-                    </section>
-                  </div>
+                  <strong>{rule.name}</strong>
+                  <p className="arule__cond">{rule.condition}</p>
+                  <p>{rule.action === 'Teams' ? `Teams: ${authored.actions.teams?.recipients.join(', ')}` : `Email: ${authored.actions.email?.to.join(', ')}`}</p>
                 </li>
               ))}
             </ul>
           </Card>
           <Disclosure summary="KQL behind the rule" id="rule-kql" defaultOpen>
-            <CodeBlock
-              code={ruleKql(monitor)}
-              title={authored ? `Activator KQL source · ${monitor.name}` : 'KQL queryset · oncall-monitors'}
-              note={authored ? 'Activator runs this every 5 minutes with startTime and endTime set to the window it reads.' : 'Runs as-is against the demo Eventhouse; Activator reads Value, WarnThreshold and AlertThreshold.'}
-            />
+            <CodeBlock code={ruleKql(monitor)} title={`Activator KQL source · ${monitor.name}`} />
           </Disclosure>
         </div>
         <div className="stack">
-          {fabric ? (
-            <Card title="Live actions" icon={Bell}>
-              <p className="small">Activator evaluates new Eventhouse data every 5 minutes and sends the configured Teams and email notifications. This page does not fabricate delivery results from the snapshot.</p>
-              <a href={fabric.url} target="_blank" rel="noreferrer">Open Activator for execution history and delivery errors</a>
-            </Card>
-          ) : authored ? (
-            <Card title="Activations" icon={Bell} subtitle={stopped ? `What it would have done in ${span}` : `${span[0].toUpperCase()}${span.slice(1)}, as if the rule had been running`}>
-              <Activations monitor={monitor} episodes={episodes} pages={pages} now={now} />
-            </Card>
-          ) : (
-            <Card title="Recent alerts" icon={Bell} flush>
-              <PageTable pages={pages.slice(0, 6)} caption={`Recent alerts from ${monitor.name}`} empty="This rule has not raised a page" showTeam={false} />
-            </Card>
-          )}
-          {authored && (
-            <Card title="Built in this app">
-              <KeyValue
-                items={[
-                  ['Created by', fabric ? 'Authenticated Fabric app' : <Person user={author} size={20} />],
-                  ['Created', `${dateTime(authored.createdAt)} UTC`],
-                  ['Updated', `${dateTime(authored.updatedAt)} UTC`],
-                  ['Stored', fabric ? 'Fabric workspace (shared and persistent)' : 'This browser only (legacy demo)'],
-                ]}
-              />
-              <p className="muted small rb-made__note">{fabric ? 'The source, thresholds and actions are saved in Activator. Closing this page does not stop evaluation.' : 'Use Publish to Fabric to create a persistent alert with native notification actions.'}</p>
-            </Card>
-          )}
-          <Card title="How this works in Fabric">
-            <CapabilityList ids={authored ? ['authoring', 'monitors', 'thresholds'] : monitor.signal === 'no_data' ? ['no-data', 'monitors'] : ['monitors', 'thresholds', 'auto-resolve']} />
+          <Card title="Native actions" icon={Bell}>
+            <p>Native Teams and email actions do not write pages in Eventhouse.</p>
+            <a href={fabric.url} target="_blank" rel="noreferrer">Open Activator for execution history and delivery errors</a>
+          </Card>
+          <Card title="Saved in Fabric">
+            <KeyValue items={[['Created', `${dateTime(authored.createdAt)} UTC`], ['Updated', `${dateTime(authored.updatedAt)} UTC`]]} />
+          </Card>
+          <Card title="Pages referencing this rule" subtitle="Last 30 days" flush>
+            <PageTable pages={pages} caption={`Pages referencing ${monitor.name}`} empty="No recorded pages for this rule" />
           </Card>
         </div>
       </div>
-      {dialog === 'page' && <NewPageDialog teamId={monitor.teamId} onClose={() => setDialog(null)} />}
-      {dialog === 'export' && <ExportDialog monitor={monitor} onClose={() => setDialog(null)} />}
-      {dialog === 'delete' && <DeleteDialog monitor={monitor} onClose={() => setDialog(null)} />}
+      {deleting && <DeleteDialog monitor={monitor} onClose={() => setDeleting(false)} />}
     </>
   );
 }

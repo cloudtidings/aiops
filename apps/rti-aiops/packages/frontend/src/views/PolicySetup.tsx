@@ -105,9 +105,9 @@ function PolicyEditor({ initial }: { initial?: EscalationPolicy }) {
           <Field label="Additional repeat cycles" htmlFor="ps-repeat" hint="0 runs the ordered steps once. Repeats are additional passes.">
             <input id="ps-repeat" className="input" type="number" min={0} max={2147483647} step={1} required value={form.repeat} disabled={busy} onChange={(event) => update({ repeat: Number(event.target.value) })} />
           </Field>
-          <label><input type="checkbox" checked={form.resolveAfterExhausted} disabled={busy} onChange={(event) => update({ resolveAfterExhausted: event.target.checked })} /> Resolve when all steps and repeats are exhausted (simulation behavior)</label>
+          <label><input type="checkbox" checked={form.resolveAfterExhausted} disabled={busy} onChange={(event) => update({ resolveAfterExhausted: event.target.checked })} /> Resolve when all steps and repeats are exhausted (policy setting only)</label>
           <h3>Ordered escalation steps</h3>
-          <p className="muted small">Each step starts immediately when reached, then waits before escalating. Schedule targets use saved OnCallSchedules definitions and explicit assignments; external policy execution remains simulated.</p>
+          <p className="muted small">Schedule targets use saved OnCallSchedules definitions and explicit assignments. This app saves the policy but does not execute it.</p>
           <a href={href(paths.scheduleSetup())}>Create or edit schedule targets</a>
           {form.steps.map((step, index) => <fieldset key={step.id} disabled={busy} className="stack">
             <legend>Step {index + 1}</legend>
