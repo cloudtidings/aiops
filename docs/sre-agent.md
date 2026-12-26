@@ -19,7 +19,7 @@ an action. Automatic remediation is out of scope.
 | Eventhouse and KQL database | `AIops` and `AIops` | Existing; [`fabric/sre-agent.kql`](../fabric/sre-agent.kql) adds the ledger and read-only functions |
 | App | `rti-aiops-app` ([`apps/rti-aiops`](../apps/rti-aiops)) | Rayfin: gated button on the page detail, live **SRE Agent** page, `sreAgent` function |
 | Azure resource group | `rg-aiops` | Azure |
-| Azure SRE Agent | `sre-aiops` | [`scripts/provision-sre-agent.py`](../scripts/provision-sre-agent.py) (ARM, Review mode), then the Azure portal (<https://sre.azure.com>) |
+| Azure SRE Agent | `sre-aiops` | [`scripts/provision-sre-agent.py`](../scripts/provision-sre-agent.py) (ARM, Review mode), then [guided integration](#guided-integration) and the [SRE Agent portal](https://sre.azure.com) |
 | Fabric Data Agent | `aiops-dataagent` | [`scripts/setup-sre-agent.py`](../scripts/setup-sre-agent.py) |
 | Fabric Operations Agent | `aiops-opsagent` | Same script, then a portal gate |
 
@@ -147,7 +147,7 @@ flowchart LR
 | Identity | Grants | Never grant |
 | --- | --- | --- |
 | Agent user-assigned identity (new) | `Reader`, `Monitoring Reader`, `Log Analytics Reader` on `rg-aiops`; database **Viewer** on the `AIops` KQL database | Ingestor, admin, Contributor |
-| Trigger caller application (new, secret only in Rayfin) | [Thread write and read](#register-the-trigger-caller) on the agent resource only: custom role plus `SRE Agent Reader`, or `SRE Agent Standard User` if approved | `SRE Agent Administrator`, Contributor, Owner |
+| Trigger caller application (secret only in Rayfin) | [Thread write and read](#register-the-trigger-caller) on the agent resource only; guided setup offers a thread-only custom role | `SRE Agent Administrator`, Contributor, Owner |
 | Ledger application (new, secret only in Rayfin) | **Table ingestor** on `SreAgentInvestigations` plus database **Viewer** | Database admin. Viewer can read the whole database, so keep its secret in Rayfin only |
 | Operators | Existing live connection (database Viewer) so the browser can read the ledger; listed in `SRE_OPERATORS` | Admin or ingestor on telemetry tables |
 | Collector identity (existing) | Database ingestor, unchanged | Do not reuse it for any agent |
@@ -169,8 +169,8 @@ Boundaries enforced in code:
   data-plane metadata, but that check is not an attestation. The function posts to a
   trigger only when the secret `SRE_TRIGGER_REVIEW_VERIFIED` equals
   `review-verified:<agent host>:<trigger id>`, built from the lowercase host and the
-  last path segment of the validated `SRE_TRIGGER_URL`. You set it after confirming
-  in the portal that this exact trigger is in Review. There is no id-only form: a
+  last path segment of the validated `SRE_TRIGGER_URL`. Guided setup derives and
+  saves it after you confirm this exact trigger in the portal. There is no id-only form: a
   different host with the same trigger id, a different trigger id, or an older
   id-only value is rejected, and every investigate, refresh and
   record call returns `not_configured` before any token or network call. The value
@@ -257,8 +257,8 @@ write needs its own approval; no step approves the next.
 ## Setup, in order
 
 Run every stage once as a dry run first (the default, offline), then with
-`--apply` where allowed. Stages are idempotent and refuse to overwrite items they
-did not create unless `--adopt` is given.
+`--apply` where allowed. `--adopt` applies to Fabric agent items, not to the
+Azure SRE Agent's tools, trigger or app settings.
 
 ```powershell
 python scripts\setup-sre-agent.py                 # plan and offline consistency checks
@@ -268,6 +268,60 @@ python scripts\setup-sre-agent.py --stage smoke   # same checks, no network
 The plan checks that the KQL ledger matches the Functions contract column by
 column, that the Rayfin secret names match the code, that every prompt carries
 the same version, and that the generated definitions are review only.
+
+### Guided integration
+
+With both apps and SRE grants enabled, the [main installer](deployment.md#sre-agent-settings)
+runs `--stage integrate` after deployment. For an existing deployment, use the
+printed retry command or substitute your selected targets below. This stage
+does not redeploy the app, provision the agent or repair Eventhouse grants.
+It needs the [ledger settings](deployment.md#sre-ledger-credentials) and an
+active RTI AIOps Rayfin deployment that matches the workspace, tenant, item
+name and ID. Use the actual item name, including any workspace suffix.
+
+From the repository root, sign in to Azure CLI in the selected subscription
+and tenant, and to Rayfin. Set `AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID` and
+`AZURE_DEPLOYMENT_APP_ID`. Supply `SRE_CALLER_CLIENT_ID` for an existing
+caller that needs a role. Keep any `SRE_TRIGGER_NAME` and `SRE_CONNECTOR_NAME`
+overrides consistent with the portal.
+
+```powershell
+$target = @(
+  '--subscription-id', $env:AZURE_SUBSCRIPTION_ID, '--tenant-id', $env:AZURE_TENANT_ID,
+  '--workspace', '<workspace-name>', '--workspace-id', '<workspace-id>',
+  '--eventhouse', '<eventhouse-name>', '--database', '<database-name>',
+  '--app', '<active-item-name>', '--item-id', '<active-item-id>',
+  '--resource-group', '<agent-resource-group>', '--sre-agent', '<agent-name>',
+  '--ledger-client-id', '<ledger-client-id>', '--agent-identity-client-id', '<reader-client-id>'
+)
+python scripts\setup-sre-agent.py --stage integrate @target          # offline preview
+python scripts\setup-sre-agent.py --stage integrate @target --live   # read-only inventory; no operator confirmations
+```
+
+Choose **one** follow-up in an interactive terminal:
+
+- **Configure:** `python scripts\setup-sre-agent.py --stage integrate @target --apply`.
+  Use a user login. Approvals are separate for the caller registration and
+  credential, missing settings, missing instructions and tools, trigger and
+  caller role. Existing credentials are never rotated. Only the named trigger's
+  prompt can be repaired; an existing Review record blocks definition edits.
+- **Verify only:** `python scripts\setup-sre-agent.py --stage integrate @target --live --interactive`.
+  The installer makes no writes. Confirm the [portal checks](#3-azure-sre-agent-portal-configuration-portal-gate)
+  and return the fresh **Installer check** from **Settings > Agent setup > Check again**.
+
+The code is valid for five minutes. Generate it **after** the terminal prompt.
+The signed-in app issues it only for an allowed operator after validating
+settings, reading the ledger schema and obtaining both caller tokens. The
+installer compares the tenant, workspace, app item, caller, ledger, trigger URL,
+Eventhouse query URI and database. The code is a consistency check, not a
+credential or proof of trigger execution. Never enter a token, URL or password
+at this prompt.
+
+For live integration, exit `0` means the configuration checks and operator
+confirmations passed. Exit `3` means **pending**, including missing evidence
+or skipped confirmations. Other errors stop verification; inspect persisted
+state before retrying. No setup stage starts an investigation. A real
+end-to-end test is a separate operator decision in [step 7](#7-smoke-checks).
 
 ### 1. Azure resources and roles (operator)
 
@@ -298,9 +352,10 @@ python scripts\provision-sre-agent.py --subscription-id $sub --stage verify --li
   A failed or timed out request is **never retried**: inspect the deployment and run
   `verify`. The script does not create the resource group, register providers or
   change the region.
-- `verify` reads the agent back and fails on a run mode other than Review, an access
-  level other than Low, a different identity, or a missing or unexpected role on
-  the managed identity in the resource group. Inherited access is not checked.
+- `verify` reads the agent back and requires successful provisioning, Running
+  power and runtime states, Review mode, Low access and the expected identity
+  for actions and the knowledge graph. Missing, conditional or unexpected
+  direct roles in the resource group fail verification. Inherited access is not checked.
   The [portal user and HTTP trigger checks](#sre-agent-portal-access) are advisory.
 - It prints the agent identity client id. That is not a secret, and it is the value
   for `--agent-identity-client-id` in step 2.
@@ -315,18 +370,15 @@ python scripts\provision-sre-agent.py --subscription-id $sub --stage verify --li
   The `what-if` and `apply` stages have not been run: the first one is your
   validation.
 
-Deliberately **not** created by the script, and so manual gates:
+The ARM provisioning script does **not** configure the integration:
 
 - **The Azure Data Explorer connector.** Its tool-access and meta-agent visibility
   settings have no documented ARM property, so a connector created from ARM could
   leave raw tables, including `AiopsLogs`, visible to the agent. Create it in the
   portal in step 3.
-- **The HTTP trigger** and its Review run mode (data plane, not ARM), the Kusto
-  tools, and the Application Insights log configuration of the agent (optional).
-- **The trigger caller role, the Entra applications and secrets.** The separate
-  [main installer](deployment.md#sre-agent-settings) can register a missing
-  caller and set caller and ledger credentials when deploying the apps and SRE
-  grants together. It never grants the caller a role.
+- **The HTTP trigger, instructions, tools, caller and Rayfin settings** are
+  handled separately by [guided integration](#guided-integration). Agent
+  Application Insights log configuration is optional and remains manual.
 
 Then print the remaining reviewed commands:
 
@@ -369,7 +421,19 @@ credential and store it directly. For manual setup, enter its value only at the
 
 The [HTTP trigger](https://learn.microsoft.com/azure/sre-agent/http-triggers)
 needs `Microsoft.App/agents/threads/write`; status refresh needs `threads/read`.
-Choose **one** option on the **agent resource**, not the resource group:
+Guided integration verifies the caller's assignments separately from the
+signed-in user's. It accepts only direct, unconditional agent assignments
+with the required data actions. Inherited, conditional, unrecognized or
+overprivileged custom assignments require manual review.
+
+With `GRANT`, setup checks both provider operations are data actions, then
+creates or reuses `RTI AIOps SRE threads <scope-hash>` with only these two
+permissions. The resource group is the *assignable* scope; the assignment is
+on the **agent resource** only. It re-reads the role and assignment. A name
+match alone never authorizes a grant. Creating the role requires role
+definition write permission; assigning it requires role assignment write.
+
+For manual installation instead, choose **one** of these agent-scoped options:
 
 - **Narrower access:** assign the printed `RTI AIOps SRE trigger caller` custom
   role plus `SRE Agent Reader`. The template puts `threads/write` under
@@ -469,10 +533,11 @@ python scripts\setup-sre-agent.py --stage grants --apply `
 `kql` installs [`fabric/sre-agent.kql`](../fabric/sre-agent.kql) after confirming
 the monitoring contract (all three functions, by column name and type). It creates
 the `SreAgentInvestigations` table, a 90 day retention policy and ten functions,
-and then verifies that the table matches the contract exactly, with no extra
-columns. `grants` runs three reviewed commands: ledger
-writer as table ingestor, ledger writer as database viewer, agent identity as
-database viewer. The ids are not secrets, but they are not committed; pass them
+and verifies the exact ordered schema and 90-day soft-delete period. `grants`
+reads the current assignments, adds only missing grants and checks them again:
+ledger writer as table ingestor, ledger writer as database viewer, agent identity
+as database viewer. Only `grants --apply` adds these roles; `integrate` and
+`smoke` never do. The ids are not secrets, but they are not committed; pass them
 as flags or as `SRE_TENANT_ID`, `SRE_LEDGER_CLIENT_ID` and
 `SRE_AGENT_IDENTITY_CLIENT_ID`. Service principals need the Fabric tenant setting
 that allows them to use Fabric APIs and Kusto before the grants can work.
@@ -489,6 +554,11 @@ AKS resource discovery is not Kubernetes data access, and GitHub repository
 access requires separate authorization. None replaces the Eventhouse connector
 and six bounded tools below.
 
+Guided integration uses the [Azure SRE Agent provider's configuration APIs](https://github.com/microsoft/terraform-provider-sreagent)
+for instructions, tools and HTTP triggers. It checks stored definitions after
+writes; an accepted request or trigger ID is not enough. The portal steps
+below also describe the manual path when an API is unavailable.
+
 1. **Connector (mandatory).** The Eventhouse is the only telemetry source for this
    agent, so there is no alternative path. In **Build + setup > Extensions >
    Connectors > Add connector > Telemetry**, add the **Azure Data Explorer** card
@@ -504,7 +574,16 @@ and six bounded tools below.
    (`.show database AIops principals`) and test again. Do not continue to the
    trigger, and do not switch to another telemetry path. If the Fabric query URI
    is never accepted, record the failure and leave the integration unconfigured.
-2. **Instructions.** Paste [`sre-agent-instructions.md`](../scripts/sre-agent-config/sre-agent-instructions.md).
+   Confirm `CONNECTED` only for a single cluster with that database and
+   identity. Setup also checks the named ARM connector's type, successful
+   provisioning, identity and endpoint. The [ARM readback](https://github.com/Azure/azure-rest-api-specs/blob/main/specification/app/resource-manager/Microsoft.App/SreAgent/stable/2026-07-01/examples/AgentsConnectors_Get.json)
+   can show only the cluster origin. It cannot prove group membership, visibility
+   or connectivity. Missing or mismatched metadata stays unverified; do not
+   substitute a legacy connector.
+2. **Instructions.** `INSTALL` fills empty custom instructions from the text
+   below the separator in [`sre-agent-instructions.md`](../scripts/sre-agent-config/sre-agent-instructions.md).
+   Different existing text requires manual review. For manual setup, paste only
+   the text below that separator.
 3. **Kusto tools.** Use the command printed by setup for the selected agent and
    database, or substitute their names in this example:
 
@@ -515,12 +594,13 @@ and six bounded tools below.
    The output is one `ExtendedAgentTool` YAML document per tool (Query mode, the
    documented `##parameter##` placeholders, string parameters, a fixed call of one
    `SreAgent*` function), from `kustoTools` in
-   [`agent-config.json`](../scripts/sre-agent-config/agent-config.json). Add any
-   missing tools in **Agent Canvas > Create > Tool > Kusto tool**, run **Test** with
+   [`agent-config.json`](../scripts/sre-agent-config/agent-config.json).
+   `INSTALL` adds missing definitions only. For manual setup use
+   **Agent Canvas > Create > Tool > Kusto tool**. Run **Test** with
    real values for all six, and attach **only these tools** to the agent. Then ask the agent
    to list the tables in the database and to show raw log text: it must have no
    tool for either. If it can, stop and review the connector visibility and tool
-   attachments before going on.
+   attachments before going on. Confirm `TESTED` only after all six pass.
 4. **Check for an existing HTTP trigger.** In the [SRE Agent portal](https://sre.azure.com),
    open the selected agent, choose **Automation** in the sidebar and select the
    [**HTTP triggers** type filter](https://learn.microsoft.com/azure/sre-agent/create-http-trigger#open-http-triggers).
@@ -528,8 +608,11 @@ and six bounded tools below.
    reports **no HTTP triggers visible**, clear the search and status filters
    and confirm the agent, tenant and your access. If other triggers are visible
    but the name does not match, check `SRE_TRIGGER_NAME` before proceeding.
-   Do not create a duplicate. If the agent has no trigger, obtain approval
-   for a first Review-mode trigger separately. Setup never creates one.
+   Do not create a duplicate. Guided setup offers `CREATE` only if the trigger
+   list is empty and the named configuration is confirmed absent. For a unique
+   enabled Review trigger with a different prompt, `UPDATE` repairs the prompt
+   without changing the URL. Unknown, disabled, externally managed or
+   non-Review triggers require manual review.
 
    **Do not create or edit a trigger until the connector is Connected and all six tools
    have passed their tests.** Check its execution history and other callers
@@ -545,10 +628,11 @@ and six bounded tools below.
    only that output, use the default response agent, select **New chat thread
    for each run** and set **Agent autonomy level** to **Review**. Save and reopen
    the same trigger. Confirm it is **On** and **Review** yourself, independently
-   of the agent's ARM mode. Repeat the read-only setup check. Copy **Trigger URL**
-   directly to the masked `SRE_TRIGGER_URL` prompt in step 4. Only after human
-   verification, record `review-verified:<agent host>:<trigger id>` in
-   `SRE_TRIGGER_REVIEW_VERIFIED`. Never paste the URL or attestation into logs.
+   of the agent's ARM mode. Only the portal can enable a disabled trigger in
+   this workflow. Confirm `REVIEW` when prompted. After verifying caller access,
+   guided setup offers to save the verified URL and Review record, last. For
+   manual repair, copy **Trigger URL** directly to the masked `SRE_TRIGGER_URL`
+   prompt in step 4. Never paste the URL or attestation into logs.
 5. **Notifications.** Teams or Outlook consent is a separate approval. Skip it
    until the destination is approved.
 
@@ -590,7 +674,7 @@ python scripts\setup-sre-agent.py --stage secrets     # prints the commands, nev
 | `SRE_LEDGER_CLIENT_ID`, `SRE_LEDGER_CLIENT_SECRET` | Yes | Ledger writer application |
 | `AIOPS_KQL_QUERY_URI` | Yes | Eventhouse query URI (`*.kusto.fabric.microsoft.com`) |
 | `AIOPS_KQL_DATABASE` | Yes | Selected KQL database name (`AIops` in this example) |
-| `SRE_TRIGGER_NAME` | No | Display name recorded in the ledger, default `aiops-http-trigger`. If using a different name, set the same name in the setup shell and Rayfin separately. It does not select the URL or replace Review verification. |
+| `SRE_TRIGGER_NAME` | No | Display name recorded in the ledger, default `aiops-http-trigger`. Guided setup adds a missing override when saving the Review record. Keep the same name in the setup shell and Rayfin. It does not select the URL or replace Review verification. |
 | `SRE_TRIGGER_TOKEN_SCOPE` | No | `https://management.azure.com/.default` (default) or the SRE Agent application scope |
 | `SRE_THREAD_LINK_TEMPLATE` | No | Portal link containing `{threadId}` once, on an SRE Agent host. Without it the page shows the thread id and no link |
 | `SRE_MAX_INVESTIGATIONS_PER_HOUR` | No | 1 to 200, default 20 |
@@ -662,12 +746,17 @@ Starting is a human decision that this script never makes.
 ### 7. Smoke checks
 
 ```powershell
-python scripts\setup-sre-agent.py --stage smoke --live          # read-only, needs sign-in
+python scripts\setup-sre-agent.py --stage smoke @target --live --interactive
 ```
 
-Offline checks plus the live monitoring contract, the exact ledger schema, the
-functions, source freshness (silent sources are warnings; absent data is not a
-healthy signal) and whether both agents exist. Then check by hand:
+Use the [guided integration targets](#guided-integration) and override
+`--data-agent` or `--ops-agent` if needed. Live smoke is read-only. It checks
+the repository contract, monitoring functions, ledger schema and retention,
+grants, source freshness, both Fabric agent items and SRE integration.
+At least one usable log source and one usable request source must have rows
+in the last 15 minutes. Individual silent sources are warnings, not healthy
+signals. Without `--interactive`, operator checks remain pending. After
+configuration checks pass, separately approve any real execution tests:
 
 1. In the Eventhouse, run `SreAgentFreshness(15m)` and
    `SreAgentInvestigationsEffective() | take 5`. Expect one row per source: a
