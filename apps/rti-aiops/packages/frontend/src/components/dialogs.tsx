@@ -1,263 +1,135 @@
-import { useState } from 'react';
-import { dateTime, MINUTE, type Page, type Urgency } from '@oncall';
-import { useOnCall } from '../lib/oncall';
-import { flowName } from '../lib/fabric';
+import { useState, type ReactNode } from 'react';
+import { SNOOZE_MINUTES, type Page, type PageWrite, type Urgency } from '@oncall';
+import { useOnCall, usePageWrite } from '../lib/oncall';
 import { navigate, paths } from '../lib/router';
 import { useToast } from '../lib/toast';
-import { ArtifactCallout, Button, Dialog, Field, Segmented } from './ui';
+import { Button, Dialog, Field, Segmented } from './ui';
+
+function PageDialog({ title, description, label, change, disabled, children, onClose }: {
+  title: string; description: string; label: string; change: PageWrite; disabled?: boolean; children: ReactNode; onClose: () => void;
+}) {
+  const { submit, busy, error } = usePageWrite();
+  const { pagesReady } = useOnCall();
+  const notify = useToast();
+  const save = async () => {
+    if (disabled || busy) return;
+    const id = await submit(change);
+    if (id === undefined) return;
+    notify(`Page #${id} saved`, 'Eventhouse confirmed the record.');
+    onClose();
+    if (change.kind === 'triggered') navigate(paths.page(id));
+  };
+  return (
+    <Dialog title={title} description={description} onClose={() => { if (!busy) onClose(); }} onSubmit={save}
+      footer={<>
+        <Button disabled={busy} onClick={onClose}>Cancel</Button>
+        <Button type="submit" variant="primary" disabled={!pagesReady || busy || disabled}>{busy ? 'Saving...' : label}</Button>
+      </>}>
+      <fieldset disabled={busy} style={{ display: 'contents' }}>{children}</fieldset>
+      {error && <p role="alert" className="field__error">{error}</p>}
+    </Dialog>
+  );
+}
 
 export function NewPageDialog({ onClose, teamId }: { onClose: () => void; teamId?: string }) {
-  const { model, createPage, lk } = useOnCall();
-  const notify = useToast();
+  const { model, lk } = useOnCall();
   const [team, setTeam] = useState(teamId ?? model.teams[0]?.id ?? '');
   const [urgency, setUrgency] = useState<Urgency>('high');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [error, setError] = useState('');
-  const submit = () => {
-    if (!lk.teams.has(team)) {
-      setError('Configure and select a real team before creating a page.');
-      return;
-    }
-    if (!title.trim()) {
-      setError('Add a title so responders know what is wrong.');
-      return;
-    }
-    const id = createPage({ teamId: team, title: title.trim(), description: description.trim(), urgency });
-    notify(`Page #${id} created`, `The "${flowName(lk.teams.get(team))}" flow is notifying the first escalation step.`);
-    onClose();
-    navigate(paths.page(id));
-  };
   return (
-    <Dialog
-      title="New page"
-      onClose={onClose}
-      onSubmit={submit}
-      description="Page a team by hand. The page is written to OnCallPages and starts the team's escalation flow, the same as an Activator alert."
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary">
-            Page team
-          </Button>
-        </>
-      }
-    >
+    <PageDialog title="New page" label="Create page" onClose={onClose}
+      description="Save a shared page in OnCallPages. Creating a page does not send notifications or start an escalation."
+      disabled={!lk.teams.has(team) || !title.trim()}
+      change={{ kind: 'triggered', teamId: team, title: title.trim(), text: description.trim(), urgency }}>
       <Field label="Team" htmlFor="np-team">
         <select id="np-team" className="select" value={team} onChange={(event) => setTeam(event.target.value)}>
-          {model.teams.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.name} (@{item.handle})
-            </option>
-          ))}
+          {model.teams.map((item) => <option key={item.id} value={item.id}>{item.name} (@{item.handle})</option>)}
         </select>
       </Field>
-      <Field label="Urgency" hint={urgency === 'high' ? 'Teams card, SMS and voice through Power Automate.' : 'Outlook email first, then a Teams notification.'}>
-        <Segmented
-          label="Urgency"
-          value={urgency}
-          onChange={setUrgency}
-          options={[
-            { value: 'high', label: 'High' },
-            { value: 'low', label: 'Low' },
-          ]}
-        />
+      <Field label="Urgency">
+        <Segmented label="Urgency" value={urgency} onChange={setUrgency} options={[{ value: 'high', label: 'High' }, { value: 'low', label: 'Low' }]} />
       </Field>
       <Field label="Title" htmlFor="np-title">
-        <input
-          id="np-title"
-          className="input"
-          value={title}
-          autoFocus
-          aria-invalid={Boolean(error)}
-          aria-describedby={error ? 'np-error' : undefined}
-          onChange={(event) => {
-            setTitle(event.target.value);
-            setError('');
-          }}
-          placeholder="What needs attention?"
-        />
+        <input id="np-title" className="input" autoFocus required maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="What needs attention?" />
       </Field>
-      {error && (
-        <p className="field__error" id="np-error" role="alert">
-          {error}
-        </p>
-      )}
       <Field label="Description" htmlFor="np-desc">
-        <textarea id="np-desc" className="textarea" rows={3} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Context for the responder" />
+        <textarea id="np-desc" className="textarea" rows={3} maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Context for the responder" />
       </Field>
-    </Dialog>
+    </PageDialog>
   );
 }
 
-export function ReassignDialog({ page, onClose }: { page: Page; onClose: () => void }) {
-  const { model, act, lk } = useOnCall();
-  const notify = useToast();
-  const [kind, setKind] = useState<'team' | 'user'>('team');
+type ActionProps = { page: Page; onClose: () => void };
+
+export function ReassignDialog({ page, onClose }: ActionProps) {
+  const { model } = useOnCall();
   const otherTeams = model.teams.filter((team) => team.id !== page.teamId);
-  const [teamId, setTeamId] = useState(otherTeams[0]?.id ?? page.teamId);
-  const [userId, setUserId] = useState(model.users.find((user) => !page.responderIds.includes(user.id))?.id ?? model.users[0].id);
+  const otherUsers = model.users.filter((user) => !page.responderIds.includes(user.id));
+  const [kind, setKind] = useState<'team' | 'user'>(otherTeams.length ? 'team' : 'user');
+  const [teamId, setTeamId] = useState(otherTeams[0]?.id ?? '');
+  const [userId, setUserId] = useState(otherUsers[0]?.id ?? '');
   const [comment, setComment] = useState('');
-  const submit = () => {
-    act(kind === 'team' ? { kind: 'reassign', pageId: page.id, toTeamId: teamId, comment: comment.trim() || undefined } : { kind: 'reassign', pageId: page.id, toUserId: userId, comment: comment.trim() || undefined });
-    notify(`Page #${page.id} reassigned`, `Now with ${kind === 'team' ? lk.teams.get(teamId)?.name : lk.users.get(userId)?.name}. The page is triggered again for the new owner.`);
-    onClose();
-  };
+  const targets = kind === 'team' ? otherTeams : otherUsers;
+  const id = kind === 'team' ? teamId : userId;
   return (
-    <Dialog
-      title={`Reassign #${page.id}`}
-      onClose={onClose}
-      onSubmit={submit}
-      description="Appends a reassigned event to OnCallPageEvents. The paging flow picks it up and notifies the new owner."
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary">
-            Reassign
-          </Button>
-        </>
-      }
-    >
+    <PageDialog title={`Reassign #${page.id}`} label="Reassign" onClose={onClose}
+      description="Reopen the page as triggered for the new owner. This records the assignment without notifying anyone."
+      disabled={!targets.some((target) => target.id === id)}
+      change={{ kind: 'reassigned', page, target: kind, id, text: comment.trim() }}>
       <Field label="Reassign to">
-        <Segmented
-          label="Reassign to"
-          value={kind}
-          onChange={setKind}
-          options={[
-            { value: 'team', label: 'Another team' },
-            { value: 'user', label: 'A person' },
-          ]}
-        />
+        <Segmented label="Reassign to" value={kind} onChange={setKind} options={[{ value: 'team', label: 'Another team' }, { value: 'user', label: 'A person' }]} />
       </Field>
-      {kind === 'team' ? (
-        <Field label="Team" htmlFor="ra-team" hint="The first step of that team's escalation flow is notified.">
-          <select id="ra-team" className="select" value={teamId} onChange={(event) => setTeamId(event.target.value)}>
-            {otherTeams.map((team) => (
-              <option key={team.id} value={team.id}>
-                {team.name}
-              </option>
-            ))}
-          </select>
-        </Field>
-      ) : (
-        <Field label="Person" htmlFor="ra-user">
-          <select id="ra-user" className="select" value={userId} onChange={(event) => setUserId(event.target.value)}>
-            {model.users.map((user) => (
-              <option key={user.id} value={user.id}>
-                {user.name} · {user.title}
-              </option>
-            ))}
-          </select>
-        </Field>
-      )}
+      <Field label={kind === 'team' ? 'Team' : 'Person'} htmlFor="ra-target">
+        <select id="ra-target" className="select" value={id} onChange={(event) => (kind === 'team' ? setTeamId : setUserId)(event.target.value)}>
+          {!targets.some((target) => target.id === id) && <option value="">Select another {kind}</option>}
+          {targets.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+        {!targets.length && <p className="muted">No other {kind === 'team' ? 'teams' : 'people'} available.</p>}
+      </Field>
       <Field label="Comment (optional)" htmlFor="ra-comment">
-        <textarea id="ra-comment" className="textarea" rows={2} value={comment} onChange={(event) => setComment(event.target.value)} placeholder="Why are you handing this over?" />
+        <textarea id="ra-comment" className="textarea" rows={2} maxLength={4000} value={comment} onChange={(event) => setComment(event.target.value)} />
       </Field>
-    </Dialog>
+    </PageDialog>
   );
 }
 
-const SNOOZE = [15, 30, 60, 120];
-
-export function SnoozeDialog({ page, onClose }: { page: Page; onClose: () => void }) {
-  const { act, clock } = useOnCall();
-  const notify = useToast();
-  const [minutes, setMinutes] = useState('30');
-  const until = clock() + Number(minutes) * MINUTE;
-  const submit = () => {
-    act({ kind: 'snooze', pageId: page.id, until });
-    notify(`Page #${page.id} snoozed`, `The flow holds its next escalation step until ${dateTime(until)} UTC.`);
-    onClose();
-  };
+export function SnoozeDialog({ page, onClose }: ActionProps) {
+  const [minutes, setMinutes] = useState(30);
   return (
-    <Dialog
-      title={`Snooze #${page.id}`}
-      onClose={onClose}
-      onSubmit={submit}
-      description="Pauses the escalation. The flow checks OnCallPageEvents before each step and waits until the snooze ends."
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary">
-            Snooze
-          </Button>
-        </>
-      }
-    >
-      <Field label="Snooze for" htmlFor="sn-minutes" hint={`Until ${dateTime(until)} UTC`}>
-        <select id="sn-minutes" className="select" value={minutes} onChange={(event) => setMinutes(event.target.value)} autoFocus>
-          {SNOOZE.map((value) => (
-            <option key={value} value={value}>
-              {value < 60 ? `${value} minutes` : `${value / 60} hour${value === 60 ? '' : 's'}`}
-            </option>
-          ))}
+    <PageDialog title={`Snooze #${page.id}`} label="Snooze" onClose={onClose}
+      description="Record a snooze from the time Eventhouse saves the event. External alerts are not paused."
+      change={{ kind: 'snoozed', page, minutes }}>
+      <Field label="Snooze for" htmlFor="sn-minutes">
+        <select id="sn-minutes" className="select" value={minutes} onChange={(event) => setMinutes(Number(event.target.value))} autoFocus>
+          {SNOOZE_MINUTES.map((value) => <option key={value} value={value}>{value} minutes</option>)}
         </select>
       </Field>
-    </Dialog>
+    </PageDialog>
   );
 }
 
-export function IncidentDialog({ page, onClose }: { page: Page; onClose: () => void }) {
-  const { act } = useOnCall();
-  const notify = useToast();
-  const [title, setTitle] = useState(page.title);
-  const incidentId = `INC-${page.id % 100_000}`;
-  const submit = () => {
-    act({ kind: 'incident', pageId: page.id, incidentId, title: title.trim() || page.title });
-    notify(`${incidentId} handed off`, 'A Power Automate flow would open the ServiceNow or Azure DevOps item.', 'info');
-    onClose();
-  };
+export function IncidentDialog({ page, onClose }: ActionProps) {
+  const [incident, setIncident] = useState('');
   return (
-    <Dialog
-      title="Declare incident"
-      onClose={onClose}
-      onSubmit={submit}
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary">
-            Hand off {incidentId}
-          </Button>
-        </>
-      }
-    >
-      <ArtifactCallout capabilityId="incident">
-        Fabric has no incident management. This records the hand-off on the page; in production a Power Automate flow opens the item in your ITSM tool and links it back.
-      </ArtifactCallout>
-      <Field label="Incident title" htmlFor="inc-title">
-        <input id="inc-title" className="input" value={title} onChange={(event) => setTitle(event.target.value)} autoFocus />
+    <PageDialog title="Record incident ID" label="Save reference" onClose={onClose}
+      description="Record an existing incident ID on this page. The app does not create or verify an external ticket."
+      disabled={!incident.trim()} change={{ kind: 'incident_declared', page, incidentId: incident.trim(), text: '' }}>
+      <Field label="Existing incident ID" htmlFor="inc-id">
+        <input id="inc-id" className="input" required maxLength={100} value={incident} onChange={(event) => setIncident(event.target.value)} autoFocus />
       </Field>
-    </Dialog>
+    </PageDialog>
   );
 }
 
-export function CommentDialog({ page, onClose }: { page: Page; onClose: () => void }) {
-  const { act } = useOnCall();
-  const notify = useToast();
+export function CommentDialog({ page, onClose }: ActionProps) {
   const [text, setText] = useState('');
-  const submit = () => {
-    if (!text.trim()) return;
-    act({ kind: 'comment', pageId: page.id, text: text.trim() });
-    notify('Comment added', `Appended to the timeline of #${page.id}.`);
-    onClose();
-  };
   return (
-    <Dialog
-      title={`Comment on #${page.id}`}
-      onClose={onClose}
-      onSubmit={submit}
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" disabled={!text.trim()}>
-            Add comment
-          </Button>
-        </>
-      }
-    >
-      <Field label="Comment" htmlFor="cm-text" hint="Stored as a commented event in OnCallPageEvents.">
-        <textarea id="cm-text" className="textarea" rows={4} value={text} onChange={(event) => setText(event.target.value)} autoFocus />
+    <PageDialog title={`Comment on #${page.id}`} label="Add comment" onClose={onClose}
+      description="Comments are shared in OnCallPageEvents." disabled={!text.trim()} change={{ kind: 'commented', page, text: text.trim() }}>
+      <Field label="Comment" htmlFor="cm-text">
+        <textarea id="cm-text" className="textarea" rows={4} maxLength={4000} value={text} onChange={(event) => setText(event.target.value)} autoFocus />
       </Field>
-    </Dialog>
+    </PageDialog>
   );
 }

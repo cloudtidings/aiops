@@ -11,10 +11,8 @@ import {
   Menu,
   Monitor,
   Radio,
-  RotateCcw,
   Search,
   Settings,
-  Sparkles,
   X,
   Zap,
   type LucideIcon,
@@ -22,11 +20,10 @@ import {
 import { TelemetryStatus } from '@telemetry';
 import { useData } from '../lib/oncall';
 import { href, navigate, paths, type Route, type Section, sectionOf } from '../lib/router';
-import { useToast } from '../lib/toast';
-import { Avatar, LinkButton } from './ui';
+import { Avatar } from './ui';
 
 /** Display label only. Set VITE_FABRIC_WORKSPACE_NAME to match the deployed workspace. */
-const WORKSPACE_NAME = (import.meta.env.VITE_FABRIC_WORKSPACE_NAME as string | undefined)?.trim() || 'AIops Workspace';
+const WORKSPACE_NAME = (import.meta.env.VITE_FABRIC_WORKSPACE_NAME as string | undefined)?.trim() || 'Workspace';
 
 export const SECTIONS: { id: Section; label: string; to: string }[] = [
   { id: 'overview', label: 'Overview', to: paths.overview() },
@@ -58,7 +55,7 @@ function Rail({ onNavigate }: { onNavigate?: () => void }) {
       <ul>
         {RAIL.map(({ icon: Icon, label }) => (
           <li key={label}>
-            <span className="rail__item rail__item--static" title={`${label} (not part of this demo)`}>
+            <span className="rail__item rail__item--static" title={`${label} (not available here)`}>
               <Icon size={20} aria-hidden strokeWidth={1.6} />
               <span>{label}</span>
             </span>
@@ -90,7 +87,7 @@ function TopBar({ onMenu, menuOpen }: { onMenu: () => void; menuOpen: boolean })
   const telemetry = useData();
   const { onCall } = telemetry;
   const [query, setQuery] = useState('');
-  const open = onCall?.model.pages.filter((page) => page.status === 'triggered').length ?? 0;
+  const open = onCall?.pagesReady ? onCall.model.pages.filter((page) => page.status === 'triggered').length : null;
   const submit = (event: FormEvent) => {
     event.preventDefault();
     navigate(paths.pages(query.trim()));
@@ -135,9 +132,9 @@ function TopBar({ onMenu, menuOpen }: { onMenu: () => void; menuOpen: boolean })
       </form>
       <div className="topbar__end">
         <TelemetryStatus telemetry={telemetry} />
-        <a className="icon-btn topbar__bell" href={href(paths.pages())} aria-label={`${open} triggered pages`}>
+        <a className="icon-btn topbar__bell" href={href(paths.pages())} aria-label={open === null ? 'Pages' : `${open} triggered pages in the last 30 days`}>
           <Bell size={18} />
-          {open > 0 && <span className="topbar__count" aria-hidden>{open}</span>}
+          {open !== null && open > 0 && <span className="topbar__count" aria-hidden>{open}</span>}
         </a>
         <a className="icon-btn topbar__settings" href={href(paths.settings())} aria-label="Settings">
           <Settings size={18} />
@@ -154,8 +151,6 @@ function TopBar({ onMenu, menuOpen }: { onMenu: () => void; menuOpen: boolean })
 
 function ItemHeader() {
   const { onCall, teamDirectory, policyDirectory, scheduleDirectory } = useData();
-  const notify = useToast();
-  const count = onCall?.actions.length ?? 0;
   return (
     <>
     <div className="item-head">
@@ -165,26 +160,8 @@ function ItemHeader() {
         </span>
         <div>
           <div className="item-head__name">On-Call</div>
-          <div className="item-head__type">Live Eventhouse profiles and published Activator alerts · page workflows simulated</div>
+          <div className="item-head__type">Eventhouse records · AKS demo telemetry is synthetic, not production traffic</div>
         </div>
-      </div>
-      <div className="item-head__actions">
-        {onCall && count > 0 && (
-          <button
-            type="button"
-            className="btn btn--subtle btn--sm"
-            onClick={() => {
-              onCall.reset();
-              notify('Demo actions cleared', 'Pages are back to the state computed from Eventhouse data.', 'info');
-            }}
-          >
-            <RotateCcw size={14} aria-hidden />
-            <span>Reset demo actions ({count})</span>
-          </button>
-        )}
-        <LinkButton href="./preview.html" size="sm" icon={<Sparkles size={14} aria-hidden />} title="Explore sample telemetry and simulated agents">
-          AIOps preview
-        </LinkButton>
       </div>
     </div>
     {teamDirectory.error && <p role="alert" className="field__error">Team configuration: {teamDirectory.error} <a href={href(paths.teamSetup())}>Open setup</a></p>}

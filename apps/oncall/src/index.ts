@@ -23,6 +23,7 @@ export { withViewerRecipients } from './rules.ts';
 export { activatorSourceKql, createCommand, reflexDefinition } from './activator.ts';
 export type { ExportedRule, ExportOptions, FabricTarget, ReflexExport } from './activator.ts';
 export type { AlertRequest, AlertResponse } from './live.ts';
+export { liveOnCall } from './live.ts';
 export { applyActions, createActionStore, createClock, nextManualPageId } from './actions.ts';
 export type { ActionStore } from './actions.ts';
 export { computeAnalytics } from './analytics.ts';

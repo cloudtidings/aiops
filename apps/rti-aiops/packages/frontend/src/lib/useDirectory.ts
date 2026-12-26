@@ -8,7 +8,11 @@ export function useDirectory<T>(telemetry: TelemetryState, loader: (client: Rost
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
-  const refresh = useCallback(() => setRevision((value) => value + 1), []);
+  const refresh = useCallback(() => {
+    setLoading(true);
+    setInitialized(false);
+    setRevision((value) => value + 1);
+  }, []);
   const available = telemetry.liveConfigured && telemetry.mode === 'live' && !telemetry.needsConnect;
   useEffect(() => {
     if (!available) {
