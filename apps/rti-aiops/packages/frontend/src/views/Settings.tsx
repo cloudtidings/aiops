@@ -40,13 +40,16 @@ function AgentSetup() {
   const { status, error, loading, refresh } = useSreStatus(session.connected);
   const gate = gateOf({ configured: session.configured, connected: session.connected, status, error });
   const missing = status?.missing ?? [];
-  const command = agentSetupCommand(missing, import.meta.env.VITE_FABRIC_TENANT_ID, rayfinOptions.workspaceId, rayfinOptions.projectId);
+  const command = agentSetupCommand(missing, import.meta.env.VITE_ENTRA_TENANT_ID, rayfinOptions.workspaceId, rayfinOptions.projectId);
   return (
     <Card title="Agent setup" icon={Bot} subtitle="Checks the SRE Agent function without calling the HTTP trigger."
       actions={session.connected && <Button disabled={loading} icon={<RefreshCw size={14} aria-hidden />} onClick={() => void refresh()}>Check again</Button>}>
       {gate.kind === 'unavailable' && <p>Deploy the app with Rayfin to check agent settings.</p>}
-      {gate.kind === 'signin' && <Button disabled={session.loading} onClick={() => void session.connect()}>Sign in to Fabric</Button>}
-      {loading && <p role="status">Checking the deployed function...</p>}
+      {gate.kind === 'signin' && <>
+        {session.error && <p role="alert" className="field__error">{session.error}</p>}
+        <Button disabled={session.loading} onClick={() => void session.connect()}>Sign in to Fabric</Button>
+      </>}
+      {(loading || gate.kind === 'loading') && <p role="status">Checking the deployed function...</p>}
       {'message' in gate && <p role="alert">{gate.message}</p>}
       {gate.kind === 'unconfigured' && (
         <>
