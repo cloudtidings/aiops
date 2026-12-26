@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildInvestigationContext } from '../src/lib/sreContext.ts';
-import { gateOf, readinessChecks } from '../src/lib/sreGate.ts';
+import { agentSetupCommand, gateOf, readinessChecks } from '../src/lib/sreGate.ts';
 import { ledgerQuery, parseLedgerRows } from '../src/lib/sreLedger.ts';
 import { describeResponse, detailText, newest, STATUS_LABEL } from '../src/lib/sreNotice.ts';
 import { effectiveRecords, safeThreadLink, validateContext } from '../../functions/src/sre-contract.ts';
@@ -136,6 +136,18 @@ const status = (overrides = {}) => ({
   contract: 'v1', configured: true, missing: [], operatorAllowed: true, agentHost: 'h.azuresre.ai', database: 'AIops', ledger: 'ready', canRefresh: true,
   callerCredential: true, threadLinkTemplate: null, maxPerHour: 20, dataAgent: { name: 'd', state: 'found', url: null }, operationsAgent: { name: 'o', state: 'missing', url: null },
   ...overrides,
+});
+
+test('masked setup targets only validated deployment IDs and selected agent names, with review for URL changes', () => {
+  const tenant = '11111111-1111-4111-8111-111111111111';
+  const workspace = '22222222-2222-4222-8222-222222222222';
+  const item = '33333333-3333-4333-8333-333333333333';
+  const command = agentSetupCommand(['SRE_TRIGGER_URL', 'SRE_OPERATORS', 'SRE_OPERATORS'], tenant, workspace, item);
+  assert.equal(command, `python scripts\\configure-aiops-agents.py --tenant-id ${tenant} --workspace-id ${workspace} --item-id ${item} --settings SRE_TRIGGER_URL SRE_TRIGGER_REVIEW_VERIFIED SRE_OPERATORS --apply`);
+  assert.equal(agentSetupCommand(['SRE_OPERATORS'], tenant, workspace, ''), null);
+  for (const names of [[], ['SRE_OPERATORS;echo'], ['AIOPS_MIRROR_REFRESH_OPERATORS']]) {
+    assert.equal(agentSetupCommand(names, tenant, workspace, item), null);
+  }
 });
 
 test('incomplete settings and denied operators do not report checks the function skipped', () => {

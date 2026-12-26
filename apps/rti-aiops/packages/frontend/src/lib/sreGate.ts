@@ -1,3 +1,5 @@
+import { GUID } from '../../../functions/src/fabric.ts';
+import { OPTIONAL_SECRETS, REQUIRED_SECRETS } from '../../../functions/src/sre-config.ts';
 import type { SreStatus } from '../../../functions/src/sre-contract.ts';
 
 export type Gate =
@@ -8,6 +10,15 @@ export interface ReadinessCheck {
   label: string;
   ok: boolean | null;
   detail?: string;
+}
+
+export function agentSetupCommand(missing: string[], tenantId: string, workspaceId: string, itemId: string) {
+  // Only locally declared names and validated deployment IDs may enter a shell command.
+  const names = new Set(missing);
+  if (names.has('SRE_TRIGGER_URL')) names.add('SRE_TRIGGER_REVIEW_VERIFIED');
+  const settings = [...REQUIRED_SECRETS, ...OPTIONAL_SECRETS].filter((key) => !key.startsWith('AIOPS_MIRROR_') && names.has(key));
+  if (!settings.length || settings.length !== names.size || ![tenantId, workspaceId, itemId].every((id) => GUID.test(id))) return null;
+  return `python scripts\\configure-aiops-agents.py --tenant-id ${tenantId} --workspace-id ${workspaceId} --item-id ${itemId} --settings ${settings.join(' ')} --apply`;
 }
 
 export function readinessChecks(status: SreStatus): ReadinessCheck[] {

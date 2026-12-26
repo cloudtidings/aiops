@@ -45,7 +45,8 @@ export function SreAgent({ id }: { id: string | null }) {
   const ledger = useSreLedger(data, undefined, 30_000);
   const actions = useSreActions(ledger.refresh);
   const gate = gateOf({ configured: rayfinConfigured, connected, status: sre.status, error: sre.error });
-  const records = ledger.view.state === 'disabled' ? [] : ledger.view.records;
+  const records = ledger.view.state === 'ready' || ledger.view.state === 'loading' ? ledger.view.records : [];
+  const hasLedger = ledger.view.state === 'ready' || records.length > 0;
   const selected = id ? newest(records.find((item) => item.investigationId === id), actions.notice?.record?.investigationId === id ? actions.notice.record : null) : null;
   const template = sre.status?.threadLinkTemplate ?? null;
   const canRefresh = gate.kind === 'ready' && Boolean(sre.status?.canRefresh);
@@ -62,13 +63,13 @@ export function SreAgent({ id }: { id: string | null }) {
 
       {gate.kind !== 'ready' && <GateNotice gate={gate} onRetry={() => void sre.refresh()} />}
 
-      <section className="kpis" aria-label="Investigation counts">
+      {hasLedger && <section className="kpis" aria-label="Investigation counts">
         <Kpi label="Investigations" value={records.length} hint="Last 30 days" icon={Bot} />
         <Kpi label="Accepted or running" value={count('Accepted', 'Running')} hint="Not complete yet" />
         <Kpi label="Completed" value={count('Completed')} />
         <Kpi label="Failed or not started" value={count('Failed', 'Rejected')} tone={count('Failed', 'Rejected') ? 'danger' : undefined} />
         <Kpi label="Needs a person" value={count('Requested', 'Ambiguous', 'Unrecognized')} hint="Outcome unknown or unrecognized" tone={count('Requested', 'Ambiguous', 'Unrecognized') ? 'warning' : undefined} />
-      </section>
+      </section>}
 
       {selected && (
         <Card title={`Investigation ${selected.investigationId.slice(0, 8)}`} icon={Bot} subtitle="Deep link. Share this address to open the same record.">
@@ -81,7 +82,7 @@ export function SreAgent({ id }: { id: string | null }) {
           <NoticeBox notice={actions.notice} />
         </Card>
       )}
-      {id && !selected && !loading && (
+      {id && !selected && ledger.view.state === 'ready' && (
         <EmptyState icon={Bot} title="Investigation not found">
           It is older than 30 days, belongs to another database, or was not recorded. <a href={href(paths.sreAgent())}>Show all investigations</a>
         </EmptyState>
@@ -95,7 +96,7 @@ export function SreAgent({ id }: { id: string | null }) {
             {ledger.view.state === 'error' && <NoticeBox notice={{ tone: 'warning', text: ledger.view.message }} />}
             {loading && <p role="status" aria-busy="true" className="muted">Reading the investigation ledger...</p>}
             {ledger.view.state === 'ready' && !records.length && (
-              <EmptyState icon={Bot} title="No investigations yet">Open a page and choose Investigate with SRE Agent. Each request is recorded here, including refused and unconfirmed ones.</EmptyState>
+              <EmptyState icon={Bot} title="No investigations recorded in the last 30 days">Investigations require a saved page linked to a loaded alert rule. Manual pages are not eligible.</EmptyState>
             )}
             {records.length > 0 && (
               <div className="table-wrap">

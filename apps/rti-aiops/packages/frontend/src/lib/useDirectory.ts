@@ -50,6 +50,6 @@ export function useDirectory<T>(telemetry: TelemetryState, loader: (client: Rost
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 30_000);
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [available, revision, loader]);
-  const visibleRecords = useMemo(() => available ? records : [], [available, records]);
+  const visibleRecords = useMemo(() => available && initialized && !error ? records : [], [available, initialized, error, records]);
   return { records: visibleRecords, initialized, loading, error, refresh };
 }

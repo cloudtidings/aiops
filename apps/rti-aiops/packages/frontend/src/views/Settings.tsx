@@ -1,14 +1,18 @@
-import { AlarmClock, Bell, Contact, Mail, MessageSquare, Phone, Smartphone, Sparkles, UserCog } from 'lucide-react';
+import { AlarmClock, Bell, Bot, Contact, Mail, MessageSquare, Phone, RefreshCw, Smartphone, Sparkles, UserCog } from 'lucide-react';
 import { DAY, dateTime, duration, shiftsFor, type Channel, type NotificationRule, type Urgency } from '@oncall';
 import { MirrorTroubleshooting } from '../components/MirrorTroubleshooting';
-import { Card, CapabilityList, CodeBlock, Disclosure, LinkButton, Person, SupportBadge, ViewHeader } from '../components/ui';
-import { capability, CHANNEL_FABRIC, CHANNEL_ROUTE } from '../lib/fabric';
+import { Button, Card, CodeBlock, Disclosure, LinkButton, Person, ViewHeader } from '../components/ui';
+import { CHANNEL_FABRIC } from '../lib/fabric';
 import { useData, useOnCall } from '../lib/oncall';
+import { rayfinOptions } from '../lib/rayfin';
 import { href, paths } from '../lib/router';
+import { useSreStatus } from '../lib/sreAgent';
+import { agentSetupCommand, gateOf, readinessChecks } from '../lib/sreGate';
 
 const CHANNEL_ICON: Record<Channel, typeof Bell> = { push: Bell, chat: MessageSquare, email: Mail, sms: Smartphone, voice: Phone };
 
 function RuleList({ rules, urgency }: { rules: NotificationRule[]; urgency: Urgency }) {
+  if (!rules.length) return <p className="muted">No saved preferences.</p>;
   return (
     <ol className="prefs" aria-label={`${urgency === 'high' ? 'High' : 'Low'} urgency notification rules`}>
       {[...rules]
@@ -23,7 +27,6 @@ function RuleList({ rules, urgency }: { rules: NotificationRule[]; urgency: Urge
               </span>
               <span className="prefs__what">
                 <strong>{CHANNEL_FABRIC[rule.channel]}</strong>
-                <span className="muted small">{CHANNEL_ROUTE[rule.channel]}</span>
               </span>
             </li>
           );
@@ -32,12 +35,39 @@ function RuleList({ rules, urgency }: { rules: NotificationRule[]; urgency: Urge
   );
 }
 
+function AgentSetup() {
+  const { liveAlerts: session } = useOnCall();
+  const { status, error, loading, refresh } = useSreStatus(session.connected);
+  const gate = gateOf({ configured: session.configured, connected: session.connected, status, error });
+  const missing = status?.missing ?? [];
+  const command = agentSetupCommand(missing, import.meta.env.VITE_FABRIC_TENANT_ID, rayfinOptions.workspaceId, rayfinOptions.projectId);
+  return (
+    <Card title="Agent setup" icon={Bot} subtitle="Checks the SRE Agent function without calling the HTTP trigger."
+      actions={session.connected && <Button disabled={loading} icon={<RefreshCw size={14} aria-hidden />} onClick={() => void refresh()}>Check again</Button>}>
+      {gate.kind === 'unavailable' && <p>Deploy the app with Rayfin to check agent settings.</p>}
+      {gate.kind === 'signin' && <Button disabled={session.loading} onClick={() => void session.connect()}>Sign in to Fabric</Button>}
+      {loading && <p role="status">Checking the deployed function...</p>}
+      {'message' in gate && <p role="alert">{gate.message}</p>}
+      {gate.kind === 'unconfigured' && (
+        <>
+          <p>Missing or invalid settings: <code className="wrap">{missing.join(', ')}</code>.</p>
+          <p>Use a dedicated caller with SRE Agent Standard User on the agent. Enable the HTTP trigger in Review mode and choose the allowed operator emails or @domains.</p>
+          {command ? <CodeBlock title="App owner: run from the repository root" language="PowerShell" code={command}
+            note="Values are requested in a masked terminal, never in the browser. Verify the target item and exact trigger before confirming. Allow a few minutes after saving, then check again." />
+            : <p role="alert">Cannot verify the deployment IDs or setting names. Check the active Rayfin item and follow docs/sre-agent.md.</p>}
+        </>
+      )}
+      {status && <ul className="sre-checks">{readinessChecks(status).filter((check) => check.ok !== null).map((check) =>
+        <li key={check.label}><strong>{check.label}</strong> {check.detail}</li>)}</ul>}
+      <p className="small"><a href={href(paths.sreAgent())}>SRE Agent investigations</a> require a recorded alert page. These checks do not confirm trigger permissions or execution.</p>
+    </Card>
+  );
+}
+
 export function Settings() {
   const { me, model, lk, now, liveAlerts } = useOnCall();
-  const { bundle } = useData();
+  const { bundle, scheduleDirectory, teamDirectory } = useData();
   const shifts = shiftsFor(me.id, model.schedules, now, now + 14 * DAY).slice(0, 6);
-  const channels = capability('channels');
-  const badge = channels ? <SupportBadge support={channels.support} /> : undefined;
   const prefsKql = `OnCallRoster
 | where UserId == '${me.id}'
 | summarize arg_max(UpdatedAt, *) by UserId
@@ -55,17 +85,20 @@ export function Settings() {
       </ViewHeader>
 
       <MirrorTroubleshooting key={liveAlerts.connected ? liveAlerts.email : 'signed-out'} session={liveAlerts} inventory={bundle?.mirrorInventory} />
+      <AgentSetup key={liveAlerts.connected ? liveAlerts.email : 'signed-out'} />
 
       <div className="grid grid--main">
         <div className="stack">
-          <Card title="High urgency" icon={Bell} subtitle="Pages that need someone now" actions={badge}>
+          <Card title="High urgency" icon={Bell} subtitle="Saved roster preferences, not active notification actions">
             <RuleList rules={me.preferences.high} urgency="high" />
           </Card>
-          <Card title="Low urgency" icon={Bell} subtitle="Pages that can wait for working hours" actions={badge}>
+          <Card title="Low urgency" icon={Bell} subtitle="Saved roster preferences, not active notification actions">
             <RuleList rules={me.preferences.low} urgency="low" />
           </Card>
-          <Card title="Shift reminders" icon={AlarmClock} subtitle="The recurrence flow that posts handovers also messages you in Teams an hour before each shift">
-            {shifts.length ? (
+          <Card title="Your shifts" icon={AlarmClock} subtitle="Calculated from saved schedules for the next 14 days (UTC). No reminders are sent.">
+            {scheduleDirectory.error || !scheduleDirectory.initialized ? (
+              <p className="muted">{scheduleDirectory.loading ? 'Loading schedules...' : 'Schedules are unavailable.'}</p>
+            ) : shifts.length ? (
               <ul className="shifts">
                 {shifts.map((shift) => {
                   const schedule = lk.schedules.get(shift.scheduleId);
@@ -77,7 +110,7 @@ export function Settings() {
                         <span className="muted small">for {duration(shift.end - shift.start)}</span>
                       </span>
                       <a href={href(paths.schedule(shift.scheduleId))}>{schedule?.name}</a>
-                      <span className={`badge ${live ? 'badge--success' : 'badge--outline'}`}>{live ? 'On call now' : `Reminder ${dateTime(shift.start - 3_600_000)}`}</span>
+                      <span className={`badge ${live ? 'badge--success' : 'badge--outline'}`}>{live ? 'On call now' : 'Upcoming'}</span>
                     </li>
                   );
                 })}
@@ -85,7 +118,6 @@ export function Settings() {
             ) : (
               <p className="muted">No shifts in the next 14 days.</p>
             )}
-            <CapabilityList ids={['handover']} />
           </Card>
         </div>
         <div className="stack">
@@ -110,12 +142,12 @@ export function Settings() {
                 <Contact size={14} aria-hidden />
                 <span>
                   <strong>{me.timezone}</strong>
-                  <span className="muted small">Used for off-hours and shift reminders</span>
+                  <span className="muted small">Roster time zone</span>
                 </span>
               </li>
             </ul>
             <p className="small">
-              {me.teamIds.length ? 'Member of ' : 'No team assigned. Signing in does not assign an on-call shift.'}
+              {teamDirectory.error || !teamDirectory.initialized ? 'Team membership unavailable.' : me.teamIds.length ? 'Member of ' : 'No team assigned. Signing in does not assign an on-call shift.'}
               {me.teamIds.map((teamId, index) => (
                 <span key={teamId}>
                   {index > 0 && ', '}
@@ -127,8 +159,8 @@ export function Settings() {
               <CodeBlock code={prefsKql} title="KQL queryset · oncall" />
             </Disclosure>
           </Card>
-          <Card title="How this works in Fabric">
-            <CapabilityList ids={['channels', 'chat-actions', 'snooze-reassign', 'mobile']} />
+          <Card title="Notification delivery">
+            <p>Review native Teams and email actions in <a href={href(paths.rules())}>Activator rules</a>. Recording a page or changing a schedule does not send messages.</p>
           </Card>
         </div>
       </div>
