@@ -58,7 +58,10 @@ def validate(values):
 
 def confirm_review(trigger):
     validate({TRIGGER: trigger})
-    url = urlsplit(trigger)
+    try:
+        url = urlsplit(trigger)
+    except ValueError as exc:
+        raise Error("Invalid SRE_TRIGGER_URL. No changes made.") from exc
     print("In the SRE Agent portal, check Automation > HTTP triggers. Confirm that the exact agent host "
           "and trigger you entered are enabled and in Review mode.")
     if input("Type REVIEW only after verifying this in the portal: ") != "REVIEW":
@@ -69,7 +72,11 @@ def confirm_review(trigger):
 def reviewed_trigger(agent_name):
     arm = ArmReader()
     scope = arm.group(required_env("RESOURCE_GROUP")) + provision.AGENT_PATH + agent_name
-    agent = arm.get(scope, provision.API_AGENT)
+    try:
+        agent = arm.get(scope, provision.API_AGENT)
+    except Error as exc:
+        print(f"UNVERIFIED: Cannot check the selected SRE Agent. Trigger settings skipped. {exc}")
+        return {}
     expected = provision.report_http_trigger(arm, scope, agent, lambda message: print("UNVERIFIED: " + message))
     if not expected:
         return {}
@@ -84,6 +91,8 @@ def reviewed_trigger(agent_name):
 
 
 def select_caller(agent_name, interactive):
+    reserved = {required_env(key).lower() for key in
+                ("SRE_LEDGER_CLIENT_ID", "SRE_AGENT_IDENTITY_CLIENT_ID", "AZURE_DEPLOYMENT_APP_ID")}
     client_id = os.environ.get(CALLER, "").lower()
     if not client_id and interactive:
         name = agent_name + "-trigger-caller"
@@ -98,7 +107,8 @@ def select_caller(agent_name, interactive):
                 return None
             app = bootstrap.azure_json("ad", "app", "create", "--display-name", name,
                                        "--sign-in-audience", "AzureADMyOrg")
-            if not isinstance(app, dict) or not provision.GUID.fullmatch(str(app.get("appId"))):
+            if (not isinstance(app, dict) or app.get("displayName") != name
+                    or not provision.GUID.fullmatch(str(app.get("appId")))):
                 raise Error("Cannot confirm the new caller. Inspect Entra before retrying.")
             client_id = app["appId"].lower()
             print(f"Created caller {client_id}. Verify its agent-scoped thread permissions before use.")
@@ -107,9 +117,7 @@ def select_caller(agent_name, interactive):
             client_id = str(matches[0].get("appId")).lower()
     if not client_id:
         return None
-    if not provision.GUID.fullmatch(client_id) or client_id in {
-        required_env(key).lower() for key in ("SRE_LEDGER_CLIENT_ID", "SRE_AGENT_IDENTITY_CLIENT_ID", "AZURE_DEPLOYMENT_APP_ID")
-    }:
+    if not provision.GUID.fullmatch(client_id) or client_id in reserved:
         raise Error("SRE_CALLER_CLIENT_ID must be a dedicated application client ID, not the deployment, ledger or agent identity.")
     app = bootstrap.azure_json("ad", "app", "show", "--id", client_id, "--query",
                                "{id:id,appId:appId,audience:signInAudience,public:isFallbackPublicClient,"
@@ -131,6 +139,8 @@ def select_caller(agent_name, interactive):
 
 def seed_missing(tenant_id, check_target, interactive):
     operators = os.environ.pop(OPERATORS, "")
+    for key in (PASSWORD, TRIGGER, REVIEW):
+        os.environ.pop(key, None)
     existing = rayfin.secret_names()
     if AGENT_SETTINGS <= existing:
         print("All SRE Agent setting names are present. No credentials rotated. Verify values in Agent setup.")
@@ -155,13 +165,15 @@ def seed_missing(tenant_id, check_target, interactive):
         values.update(reviewed_trigger(agent))
         if TRIGGER in existing:
             values.pop(TRIGGER, None)
+    elif REVIEW in existing and TRIGGER not in existing:
+        print("Missing trigger URL: use Settings > Agent setup to replace the URL and confirm Review together.")
     caller = None
-    if not existing.intersection({CALLER, PASSWORD}):
+    if not existing.intersection({CALLER, PASSWORD}) and (interactive or os.environ.get(CALLER)):
         check_target()
         caller = select_caller(agent, interactive)
         if caller:
             values[CALLER] = caller[0]
-    elif not {CALLER, PASSWORD} <= existing:
+    elif len(existing.intersection({CALLER, PASSWORD})) == 1:
         print("Incomplete caller pair: use Settings > Agent setup to repair it. No credential issued.")
     requested = set(values) | ({PASSWORD} if caller else set())
     if requested:
@@ -175,6 +187,7 @@ def seed_missing(tenant_id, check_target, interactive):
                 raise Error(f"{key} appeared during setup. Refusing to overwrite it.")
             check_target()
             rayfin.set_secret(key, value)
+            check_target()
 
         check_target()
         if existing.intersection(AGENT_SETTINGS) != rayfin.secret_names().intersection(AGENT_SETTINGS):
@@ -182,15 +195,11 @@ def seed_missing(tenant_id, check_target, interactive):
         for key, value in values.items():
             if key != REVIEW:
                 store(key, value)
-        if caller:
-            rayfin.upload_credential(caller[1], PASSWORD, store)
-        check_target()
-        confirmed = rayfin.secret_names()
-        if not requested - {REVIEW} <= confirmed:
+        confirmed = rayfin.upload_credential(caller[1], PASSWORD, store) if caller else rayfin.secret_names()
+        if not (requested - {REVIEW}) <= confirmed or (REVIEW in values and TRIGGER not in confirmed):
             raise Error("Rayfin did not confirm the requested settings. Review the item before retrying.")
         if REVIEW in values:
             store(REVIEW, values[REVIEW])
-            check_target()
             confirmed = rayfin.secret_names()
             if REVIEW not in confirmed:
                 raise Error("Rayfin did not confirm the Review setting. Check the item before retrying.")

@@ -54,9 +54,12 @@ function AgentSetup() {
       {gate.kind === 'unconfigured' && (
         <>
           <p>Missing or invalid settings: <code className="wrap">{missing.join(', ')}</code>.</p>
-          <p>Use a dedicated caller with SRE Agent Standard User on the agent. Enable the HTTP trigger in Review mode and choose the allowed operator emails or @domains.</p>
+          <p>Interactive deployment can fill missing settings. To fix just this app, use the command below with a dedicated caller that can read and write threads on the agent.</p>
+          {missing.includes('SRE_OPERATORS') && <p>For <code>SRE_OPERATORS</code>, enter approved Fabric sign-in emails separated by commas. An @domain entry allows everyone in that domain.</p>}
+          {(missing.includes('SRE_TRIGGER_URL') || missing.includes('SRE_TRIGGER_REVIEW_VERIFIED')) &&
+            <p>In the <a href="https://sre.azure.com" target="_blank" rel="noreferrer">SRE Agent portal</a>, open Automation &gt; HTTP triggers. Copy the approved Trigger URL into the masked prompt. The helper records the host and trigger ID only after you confirm Review mode.</p>}
           {command ? <CodeBlock title="App owner: run from the repository root" language="PowerShell" code={command}
-            note="Values are requested in a masked terminal, never in the browser. Verify the target item and exact trigger before confirming. Allow a few minutes after saving, then check again." />
+            note="Enter values only in the masked terminal. Verify the target item before saving. Allow a few minutes, then check again." />
             : <p role="alert">Cannot verify the deployment IDs or setting names. Check the active Rayfin item and follow docs/sre-agent.md.</p>}
         </>
       )}

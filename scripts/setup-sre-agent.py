@@ -688,6 +688,7 @@ def print_secrets(args):
     print('# Run only the commands for missing or invalid settings. The script never reads or prints values.')
     print('# Prefer the masked prompt; `--stdin` or `--env-file` also work. Never put a value in a command line.')
     print('# With apps and SRE grants enabled, setup fills missing tenant, ledger and Eventhouse settings.')
+    print('# Interactive setup also offers missing caller and operator settings and a portal-verified trigger.')
     print('# Use a separate trigger caller app for SRE_CALLER_CLIENT_ID and SRE_CALLER_CLIENT_SECRET, not the ledger app.')
     print_trigger_guidance()
     print('# Compare Trigger details with --stage trigger-prompt. If the name differs from aiops-http-trigger,')
