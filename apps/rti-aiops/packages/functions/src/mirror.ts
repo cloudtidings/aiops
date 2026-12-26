@@ -47,7 +47,11 @@ function refreshIssue(ctx: SreInvocation): string | null {
   const operators = readSecret(ctx.Secrets, 'AIOPS_MIRROR_REFRESH_OPERATORS');
   if (!operators) return 'The app owner must set AIOPS_MIRROR_REFRESH_OPERATORS to enable metadata refresh.';
   try {
-    const email = ctx.getClaims().email;
+    const { sub, role, email } = ctx.getClaims();
+    if (sub !== ctx.user.id || typeof role !== 'string' || role.toLowerCase() !== 'authenticated') {
+      return 'Sign in to Fabric before refreshing catalog metadata.';
+    }
+    if (operators === 'authenticated') return null;
     return typeof email === 'string' && isOperator(parseOperators(operators), email)
       ? null : 'Your Fabric account is not authorized to refresh catalog metadata in this app.';
   } catch {
@@ -88,7 +92,7 @@ export async function runMirror(
   wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 ): Promise<MirrorResult> {
   try {
-    if (!ctx.user.id) throw new MirrorError('Sign in to Fabric to use troubleshooting.');
+    if (typeof ctx.user?.id !== 'string' || !ctx.user.id.trim()) throw new MirrorError('Sign in to Fabric to use troubleshooting.');
     const { workspaceId } = appCoordinates(ctx.baseUrl);
     const input: unknown = typeof request === 'string' && request.length <= 512 ? JSON.parse(request) : null;
     if (!record(input) || typeof input.workspaceId !== 'string' || input.workspaceId.toLowerCase() !== workspaceId.toLowerCase() || !isMirrorAction(input.action)

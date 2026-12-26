@@ -132,7 +132,7 @@ export function MirrorTroubleshooting({ session, inventory }: { session: OnCall[
         </div>
       </div>
       <p className="muted small">{!session.configured ? 'Rayfin is not configured. Use the Azure CLI commands below.'
-        : connected ? "Find catalogs or enter an item ID. In-app requests use the app owner's Fabric permissions. Only approved operators can refresh."
+        : connected ? "Find catalogs or enter an item ID. Refresh requires a signed-in account allowed by the app's refresh policy and uses the app owner's Fabric permissions."
           : 'Sign in to Fabric to find catalogs and run commands, or use the Azure CLI below.'}</p>
       {!connected && session.error && <p className="field__error" role="alert">{session.error}</p>}
       <div className="grid grid--split">

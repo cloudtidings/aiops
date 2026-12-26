@@ -17,7 +17,7 @@ const ctx = {
   baseUrl: `https://cluster.pbidedicated.windows.net/v1/workspaces/${workspaceId}/appbackends/${GUIDS.caller}/`,
   user: { id: 'fixture' }, Tokens: { Fabric: 'fixture-token' },
   Secrets: { AIOPS_MIRROR_REFRESH_OPERATORS: 'operator@fixture.test' },
-  getClaims: () => ({ email: 'Operator@fixture.test' }),
+  getClaims: () => ({ sub: 'fixture', role: 'Authenticated', email: 'Operator@fixture.test' }),
 };
 
 async function invoke(input, replies = [], overrides = {}) {
@@ -78,7 +78,7 @@ test('server requires a signed-in operator, explicit confirmation and the app wo
     [{ ...refresh, confirmed: 'true' }], [{ ...refresh, workspaceId: GUIDS.tenant }],
     [{ ...refresh, catalogId: `${catalogId}/other` }], [{ ...refresh, action: 'delete' }],
     [refresh, { user: { id: '' } }], [refresh, { Secrets: {} }], [refresh, { Secrets: { AIOPS_MIRROR_REFRESH_OPERATORS: '*' } }],
-    [refresh, { getClaims: () => ({ email: 'viewer@fixture.test' }) }],
+    [refresh, { getClaims: () => ({ ...ctx.getClaims(), email: 'viewer@fixture.test' }) }],
   ]) {
     const { result, calls } = await invoke(request, [], overrides);
     assert.equal(result.action, 'error');
@@ -89,6 +89,24 @@ test('server requires a signed-in operator, explicit confirmation and the app wo
     assert.deepEqual(calls, [`GET ${item}`]);
     assert.equal(result.action, 'error');
   }
+});
+
+test('authenticated refresh is opt-in, checks the platform role and subject, and still requires confirmation', async () => {
+  const policy = {
+    Secrets: { AIOPS_MIRROR_REFRESH_OPERATORS: 'authenticated' },
+    getClaims: () => ({ sub: 'fixture', role: 'Authenticated' }),
+  };
+  const request = { action: 'refresh', confirmed: true };
+  const allowed = await invoke(request, [json(catalog), new Response(null, { status: 200 })], policy);
+  assert.deepEqual(allowed.result, { action: 'refresh', state: 'completed' });
+  const discovery = await invoke({ action: 'catalogs', catalogId: '' }, [json({ value: [catalog] })], policy);
+  assert.equal(discovery.result.refreshIssue, null);
+  for (const claims of [{}, { sub: 'fixture', role: 'Anonymous' }, { sub: 'other', role: 'Authenticated' }]) {
+    const denied = await invoke({ ...request, role: 'Authenticated' }, [], { ...policy, getClaims: () => claims });
+    assert.equal(denied.result.action, 'error');
+    assert.deepEqual(denied.calls, []);
+  }
+  assert.deepEqual((await invoke({ action: 'refresh' }, [], policy)).calls, []);
 });
 
 test('refresh accepts empty 200 and polls a 202 using Retry-After without posting twice', async () => {

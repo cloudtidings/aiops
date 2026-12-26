@@ -150,6 +150,17 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
         self.assertEqual(self.requests, [])
 
+    def test_authenticated_policy_is_exclusive_to_metadata_refresh_and_create_only(self):
+        name = "AIOPS_MIRROR_REFRESH_OPERATORS"
+        for operators in ({"AIOPS_MIRROR_SHORTCUT_OPERATORS": "authenticated"},
+                          {name: "authenticated,one@fixture.test"}):
+            with self.assertRaises(azure.Error):
+                self.run_seed(client_id=None, operators=operators)
+        self.run_seed(client_id=None, operators={name: "authenticated"})
+        self.run_seed(client_id=None, operators={name: "other@fixture.test"})
+        self.assertEqual(self.writes, [(name, b"authenticated")])
+        self.assertEqual(self.requests, [])
+
     def test_agent_identity_cannot_be_seeded_as_the_ledger_writer(self):
         with patch.dict(self.eventhouse, {"SRE_AGENT_IDENTITY_CLIENT_ID": CLIENT}), \
                 self.assertRaisesRegex(azure.Error, "dedicated ledger"):

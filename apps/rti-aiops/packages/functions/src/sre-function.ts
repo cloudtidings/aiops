@@ -8,7 +8,7 @@ export interface SreInvocation {
   readonly user: { readonly id: string };
   readonly Tokens: { readonly Fabric: string };
   readonly Secrets: object;
-  getClaims(): { email?: unknown };
+  getClaims(): { sub?: unknown; role?: unknown; email?: unknown };
 }
 
 /** `ctx.Secrets` throws for a secret that was never set, so an unset secret is `undefined`. */

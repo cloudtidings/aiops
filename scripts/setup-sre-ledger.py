@@ -130,6 +130,9 @@ def mirror_settings():
         raw = os.environ.pop(key, "")
         if not raw:
             continue
+        if key == "AIOPS_MIRROR_REFRESH_OPERATORS" and raw == "authenticated":
+            settings[key] = raw
+            continue
         emails = [entry.strip().lower() for entry in raw.split(",")]
         if (len(emails) > 200 or "\r" in raw or "\n" in raw
                 or not all(len(email) <= 320 and EMAIL.fullmatch(email) for email in emails)):

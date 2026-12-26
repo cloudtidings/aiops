@@ -244,7 +244,7 @@ if [[ "$mode" == --interactive ]]; then
     printf 'Optional RTI AIOps access. Enter individual Fabric sign-in emails, comma-separated. Blank keeps the current setting. Existing lists are never overwritten.\n' >&2
     for name in AIOPS_MIRROR_REFRESH_OPERATORS AIOPS_MIRROR_SHORTCUT_OPERATORS; do
       if [[ -z "${!name:-}" ]]; then
-        label='refresh catalog metadata'
+        label='refresh metadata: emails or authenticated for all signed-in app users'
         if [[ "$name" == AIOPS_MIRROR_SHORTCUT_OPERATORS ]]; then label='create billable accelerated shortcuts after confirmation'; fi
         ask "$name ($label, hidden)" -s
         printf '\n' >&2
@@ -353,7 +353,11 @@ show_plan() {
       "$ONCALL_PRINCIPAL_TYPE" "${ONCALL_PRINCIPAL_ID:-<ONCALL_PRINCIPAL_ID>}" "$KUSTO_DATABASE"
     printf 'Rayfin: publish rti-oncall and rti-aiops-app. On a duplicate AppBackend name, try the workspace-suffixed name once and retain it on reruns.\n'
     if [[ -n "${AIOPS_MIRROR_REFRESH_OPERATORS:-}" ]]; then
-      printf 'RTI AIOps: seed AIOPS_MIRROR_REFRESH_OPERATORS only if missing. Allows in-app metadata refresh.\n'
+      if [[ "$AIOPS_MIRROR_REFRESH_OPERATORS" == authenticated ]]; then
+        printf 'RTI AIOps: allow all authenticated app users to refresh metadata if the refresh setting is missing.\n'
+      else
+        printf 'RTI AIOps: seed AIOPS_MIRROR_REFRESH_OPERATORS only if missing. Allows in-app metadata refresh.\n'
+      fi
     fi
     if [[ -n "${AIOPS_MIRROR_SHORTCUT_OPERATORS:-}" ]]; then
       printf 'RTI AIOps: seed AIOPS_MIRROR_SHORTCUT_OPERATORS and Eventhouse settings only if missing. Allows separately confirmed, billable shortcut creation. No permission grants.\n'
