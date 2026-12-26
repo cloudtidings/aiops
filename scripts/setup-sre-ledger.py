@@ -25,7 +25,7 @@ MIRROR_LISTS = ("AIOPS_MIRROR_REFRESH_OPERATORS", "AIOPS_MIRROR_SHORTCUT_OPERATO
 EMAIL = re.compile(r"[A-Za-z0-9._%+'#-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\.[A-Za-z]{2,}")
 
 
-def active_item(workspace_id, tenant_id, item_name):
+def active_deployment(workspace_id, tenant_id):
     # Rayfin secret commands use the active registry entry, not the workspace flag from `up`.
     try:
         registry = json.loads((APP / "rayfin/.deployments.json").read_text(encoding="utf-8"))
@@ -33,11 +33,17 @@ def active_item(workspace_id, tenant_id, item_name):
         item_id = str(uuid.UUID(entry["fabricItemId"]))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise Error("Cannot verify the active Rayfin deployment. Deploy RTI AIOps first.") from exc
-    if (item_name not in (DEFAULT_ITEM, f"{DEFAULT_ITEM}-{workspace_id[:8]}")
-            or entry.get("itemName") != item_name
+    if (entry.get("itemName") not in (DEFAULT_ITEM, f"{DEFAULT_ITEM}-{workspace_id[:8]}")
             or str(entry.get("fabricWorkspaceId")).lower() != workspace_id
             or str(entry.get("fabricTenantId")).lower() != tenant_id):
         raise Error("The active Rayfin item is not the expected RTI AIOps app in the selected workspace and tenant.")
+    return entry["itemName"], item_id
+
+
+def active_item(workspace_id, tenant_id, item_name):
+    name, item_id = active_deployment(workspace_id, tenant_id)
+    if name != item_name:
+        raise Error("The active RTI AIOps item name does not match the selected deployment.")
     return item_id
 
 

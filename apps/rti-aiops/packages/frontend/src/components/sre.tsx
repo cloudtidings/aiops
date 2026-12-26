@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
-import { Bot, CircleAlert, CircleCheck, ExternalLink, Link2, RefreshCw, ShieldCheck } from 'lucide-react';
-import { validateThreadId, safeThreadLink, type InvestigationRecord } from '../../../functions/src/sre-contract.ts';
+import { Bot, CircleAlert, CircleCheck, ExternalLink, Link2, RefreshCw, ShieldCheck, Workflow } from 'lucide-react';
+import { validateThreadId, safeThreadLink, type AgentLink, type InvestigationRecord } from '../../../functions/src/sre-contract.ts';
 import { KeyValue } from './oncall';
 import { Button, Card, Command, Dialog, EmptyState, Field } from './ui';
 import { useOnCall } from '../lib/oncall';
@@ -12,6 +12,22 @@ import { utcText } from '../lib/sreContext';
 import { href, paths } from '../lib/router';
 
 export const Badge = ({ tone, children }: { tone: Tone; children: ReactNode }) => <span className={`badge badge--${tone}`}>{children}</span>;
+
+export function AgentRow({ title, description, link }: { title: string; description: string; link: AgentLink | undefined }) {
+  return (
+    <li>
+      <Workflow size={16} aria-hidden />
+      <span>
+        <strong>{title}</strong> <code>{link?.name ?? ''}</code>
+        <span className="muted small"> {description}</span>
+        <br />
+        {link?.state === 'found' && link.url ? <a href={link.url} target="_blank" rel="noreferrer">Open in Fabric <ExternalLink size={12} aria-hidden /></a>
+          : link?.state === 'missing' ? <span className="muted small">Not found in this workspace. Run the agent setup script, then confirm it in Fabric.</span>
+            : <span className="muted small">Link unavailable until the function can read the workspace items.</span>}
+      </span>
+    </li>
+  );
+}
 
 export function RecordBadge({ record }: { record: InvestigationRecord }) {
   const view = STATUS_LABEL[record.status];

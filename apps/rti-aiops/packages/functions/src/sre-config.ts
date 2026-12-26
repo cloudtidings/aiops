@@ -1,5 +1,5 @@
 import { validateKustoUri } from '../../../../telemetry/client/live-config.ts';
-import { GUID } from './fabric.js';
+import { GUID } from './fabric.ts';
 
 export { validateKustoUri };
 

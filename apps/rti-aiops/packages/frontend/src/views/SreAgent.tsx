@@ -1,6 +1,6 @@
-import { Bot, CircleAlert, CircleCheck, Database, ExternalLink, Minus, RefreshCw, Workflow } from 'lucide-react';
+import { Bot, CircleAlert, CircleCheck, Database, Minus, RefreshCw, Workflow } from 'lucide-react';
 import { Button, Card, CodeBlock, Disclosure, EmptyState, Kpi, TimeAgo, ViewHeader } from '../components/ui';
-import { Badge, GateNotice, NoticeBox, RecordBadge, RecordDetails, ThreadRef } from '../components/sre';
+import { AgentRow, Badge, GateNotice, NoticeBox, RecordBadge, RecordDetails, ThreadRef } from '../components/sre';
 import { useData, useOnCall } from '../lib/oncall';
 import { rayfinConfigured } from '../lib/rayfin';
 import { href, paths } from '../lib/router';
@@ -9,7 +9,7 @@ import { gateOf, readinessChecks, type ReadinessCheck } from '../lib/sreGate';
 import { ledgerQuery } from '../lib/sreLedger';
 import { newest, STATUS_LABEL } from '../lib/sreNotice';
 import { utcText } from '../lib/sreContext';
-import type { AgentLink, SreStatus } from '../../../functions/src/sre-contract.ts';
+import type { SreStatus } from '../../../functions/src/sre-contract.ts';
 
 function Check({ ok, label, detail }: ReadinessCheck) {
   const Icon = ok === null ? Minus : ok ? CircleCheck : CircleAlert;
@@ -20,22 +20,6 @@ function Check({ ok, label, detail }: ReadinessCheck) {
         <strong>{label}</strong>
         {ok !== null && <span className="sr-only"> {ok ? 'ready' : 'needs attention'}.</span>}
         {detail && <span className="muted small"> {detail}</span>}
-      </span>
-    </li>
-  );
-}
-
-function AgentRow({ title, description, link }: { title: string; description: string; link: AgentLink | undefined }) {
-  return (
-    <li>
-      <Workflow size={16} aria-hidden />
-      <span>
-        <strong>{title}</strong> <code>{link?.name ?? ''}</code>
-        <span className="muted small"> {description}</span>
-        <br />
-        {link?.state === 'found' && link.url ? <a href={link.url} target="_blank" rel="noreferrer">Open in Fabric <ExternalLink size={12} aria-hidden /></a>
-          : link?.state === 'missing' ? <span className="muted small">Not found in this workspace. Run the agent setup script, then confirm it in Fabric.</span>
-            : <span className="muted small">Link unavailable until the function can read the workspace items.</span>}
       </span>
     </li>
   );
