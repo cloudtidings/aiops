@@ -52,6 +52,7 @@ GUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-
 NIL_GUID = str(uuid.UUID(int=0))
 NAMESPACE = uuid.UUID('6f0f3a54-8a3c-4c63-9b49-5f2b2a0d7a11')
 ROLE_NAME = 'RTI AIOps SRE trigger caller'
+TOOL_NAMES = {'AiopsFreshness', 'AiopsServiceHealth', 'AiopsErrorHotspots', 'AiopsRequestWindow', 'AiopsLogWindow', 'AiopsTrace'}
 
 
 class Error(RuntimeError):
@@ -108,11 +109,15 @@ def instructions(name):
     return read_prompt(name) + f'\nPrompt version: {PROMPT_VERSION}\n'
 
 
-def trigger_prompt():
-    body = read_prompt('trigger-prompt.md').partition('\n---\n')[2].strip()
+def prompt_body(name):
+    body = read_prompt(name).partition('\n---\n')[2].strip()
     if not body:
-        raise Error('trigger-prompt.md must contain the trigger details below the --- separator.')
+        raise Error(f'{name} must contain the prompt below the --- separator.')
     return body
+
+
+def trigger_prompt():
+    return prompt_body('trigger-prompt.md')
 
 
 def agent_config():
@@ -154,6 +159,8 @@ def check_agent_exposure(config, known_functions):
         reached = sorted(name for name in never if re.search(rf'\b{name}\b', text))
         if reached:
             raise Error('An example or tool query reads ' + ', '.join(reached) + '.')
+    if len(config['kustoTools']) != len(TOOL_NAMES) or {t['name'] for t in config['kustoTools']} != TOOL_NAMES:
+        raise Error('Expected exactly the six reviewed RTI AIOps Kusto tools.')
     for tool in config['kustoTools']:
         names = {p['name'] for p in tool['parameters']}
         if set(PLACEHOLDER.findall(tool['query'])) != names:
@@ -162,9 +169,10 @@ def check_agent_exposure(config, known_functions):
             raise Error(f'Tool {tool["name"]} uses a legacy placeholder; use ##name##.')
         if any(p['type'] != 'string' for p in tool['parameters']):
             raise Error(f'Tool {tool["name"]} parameters must be strings, the documented portal type.')
-        called = set(re.findall(r'\b((?:SreAgent|OpsAgent)\w+)\(', tool['query']))
-        if not called or called - known_functions:
-            raise Error(f'Tool {tool["name"]} must call installed SreAgent or OpsAgent functions only.')
+        function = 'SreAgent' + tool['name'].removeprefix('Aiops')
+        if (function not in known_functions or len(names) != len(tool['parameters'])
+                or not re.fullmatch(function + r'\((?:##\w+##|"##\w+##"|datetime\(##\w+##\)|24h|, )+\)', tool['query'])):
+            raise Error(f'Tool {tool["name"]} must call only its installed SreAgent function.')
     texts = {name: read_prompt(name) for name in sorted(p.name for p in CONFIG.glob('*.md'))}
     texts['data source text'] = '\n'.join(datasource_text(config))
     for name, text in texts.items():
@@ -178,13 +186,23 @@ def datasource_text(config):
     return [DATASOURCE_DESCRIPTION, DATASOURCE_INSTRUCTIONS]
 
 
+def kusto_tools(config, connector, database):
+    check_agent_exposure(config, set(function_names()))
+    return [{'name': tool['name'], 'type': 'ExtendedAgentTool',
+             'properties': {'type': 'KustoTool', 'connector': connector, 'mode': 'Query', 'database': database,
+                            'description': tool['description'], 'toolMode': 'Auto', 'query': tool['query'],
+                            'parameters': [{key: p[key] for key in ('name', 'type', 'description')} for p in tool['parameters']]}}
+            for tool in config['kustoTools']]
+
+
 def kusto_tools_yaml(config, connector, database):
     """Renders the documented ExtendedAgentTool YAML (Query mode, ##parameter## placeholders)."""
     documents = []
-    for tool in config['kustoTools']:
-        lines = ['api_version: azuresre.ai/v2', 'kind: ExtendedAgentTool', 'metadata:', f'  name: {tool["name"]}', 'spec:',
-                 '  type: KustoTool', f'  connector: {connector}', '  mode: Query', f'  database: {json.dumps(database)}',
-                 f'  description: {json.dumps(tool["description"])}', '  toolMode: Auto', '  query: |-', f'    {tool["query"]}',
+    for entry in kusto_tools(config, connector, database):
+        tool = entry['properties']
+        lines = ['api_version: azuresre.ai/v2', 'kind: ExtendedAgentTool', 'metadata:', f'  name: {entry["name"]}', 'spec:',
+                 f'  type: {tool["type"]}', f'  connector: {connector}', f'  mode: {tool["mode"]}', f'  database: {json.dumps(database)}',
+                 f'  description: {json.dumps(tool["description"])}', f'  toolMode: {tool["toolMode"]}', '  query: |-', f'    {tool["query"]}',
                  '  parameters:']
         for item in tool['parameters']:
             lines += [f'    - name: {item["name"]}', f'      type: {item["type"]}', f'      description: {json.dumps(item["description"])}']
@@ -405,26 +423,74 @@ def verify_kql(client, uri, database, commands):
     missing = sorted(set(function_names(commands)) - installed)
     if missing:
         raise Error('Functions were not installed: ' + ', '.join(missing))
+    retention = kusto(client, uri, database, f'.show table {LEDGER} policy retention\n'
+                      '| project Expected = totimespan(tostring(parse_json(Policy).SoftDeletePeriod)) == 90d', mgmt=True)
+    if len(retention) != 1 or retention[0].get('Expected') is not True:
+        raise Error(f'Cannot verify 90-day retention for {LEDGER}.')
     kusto(client, uri, database, 'SreAgentFreshness(15m)')
-    kusto(client, uri, database, f'{LEDGER} | take 1')
 
 
-def grant_commands(args, drop=False):
+def grant_plan(args, drop=False):
     tenant = guid(args.tenant_id or '', 'tenant id') if (args.tenant_id or args.apply) else '<TENANT_ID>'
     writer = guid(args.ledger_client_id or '', 'ledger client id') if (args.ledger_client_id or args.apply) else '<LEDGER_CLIENT_ID>'
     reader = guid(args.agent_identity_client_id or '', 'agent identity client id') if (args.agent_identity_client_id or args.apply) else '<AGENT_IDENTITY_CLIENT_ID>'
     if not drop and writer in (reader, os.environ.get('AZURE_DEPLOYMENT_APP_ID', '').lower(),
                                os.environ.get('SRE_CALLER_CLIENT_ID', '').lower()):
         raise Error('The ledger writer must be separate from the read-only SRE Agent identity, deployment app and trigger caller.')
-    verb = '.drop' if drop else '.add'
-    database = kql_name(args.database)
-    principal = lambda client: f"('aadapp={client};{tenant}')"
-    note = lambda text: '' if drop else f" '{text}'"
-    commands = [f'{verb} table {LEDGER} ingestors {principal(writer)}{note("RTI AIOps ledger writer")}',
-                f'{verb} database {database} viewers {principal(writer)}{note("RTI AIOps ledger reader")}']
+    database = 'database ' + kql_name(args.database)
+    plan = [('table ' + LEDGER, 'Ingestor', f'aadapp={writer};{tenant}', 'RTI AIOps ledger writer'),
+            (database, 'Viewer', f'aadapp={writer};{tenant}', 'RTI AIOps ledger reader')]
     if reader != writer:
-        commands.append(f'{verb} database {database} viewers {principal(reader)}{note("Azure SRE Agent (read-only)")}')
-    return commands
+        plan.append((database, 'Viewer', f'aadapp={reader};{tenant}', 'Azure SRE Agent (read-only)'))
+    return plan
+
+
+def grant_commands(args, drop=False):
+    verb = '.drop' if drop else '.add'
+    return [f"{verb} {scope} {role.lower()}s ('{principal}')" + ('' if drop else f" '{note}'")
+            for scope, role, principal, note in grant_plan(args, drop)]
+
+
+def ensure_grants(client, uri, args):
+    if not bootstrap.valid_kusto_name(args.database):
+        raise Error('Invalid database for SRE grant verification.')
+    plan = grant_plan(args)
+    principals = {principal for _, _, principal, _ in plan}
+
+    def missing():
+        absent = set(range(len(plan)))
+        for scope in dict.fromkeys(entry[0] for entry in plan):
+            table = scope.startswith('table ')
+            expression = 'Role' if table else bootstrap.database_role_expression('Viewer')
+            query = (f'.show {scope} principals\n'
+                     f'| where PrincipalFQN in~ ({", ".join(map(json.dumps, sorted(principals)))})\n'
+                     f'| project PrincipalFQN, Role = {expression}')
+            for row in kusto(client, uri, args.database, query, mgmt=True):
+                principal = str(row.get('PrincipalFQN')).lower()
+                role = str(row.get('Role')).lower()
+                if principal not in principals:
+                    raise Error('Unexpected principal in the SRE grant readback.')
+                if table and role in ('table viewer', f'table {LEDGER} viewer'.lower()):
+                    continue
+                for i, (target, kind, identity, _) in enumerate(plan):
+                    prefix, name = ('Table', LEDGER) if table else ('Database', args.database)
+                    if (target == scope and principal == identity
+                            and role in (f'{prefix} {kind}'.lower(), f'{prefix} {name} {kind}'.lower())):
+                        absent.discard(i)
+                        break
+                else:
+                    raise Error('Unexpected SRE identity privileges. Review the database and ledger roles before continuing.')
+        return absent
+
+    pending = missing()
+    if pending and args.apply:
+        for index, command in enumerate(grant_commands(args)):
+            if index in pending:
+                client.execute_schema_commands(uri, args.database, [command])
+        pending = missing()
+    if pending:
+        raise Error('Unconfirmed Eventhouse grants: ' + ', '.join(plan[i][3] for i in sorted(pending)) + '.')
+    print('Verified database Viewer for the agent and ledger writer, and ledger Table Ingestor for the writer.')
 
 
 # ---------------------------------------------------------------- items
@@ -648,8 +714,7 @@ def print_azure(args):
     print('# 1. The agent, its user-assigned identity and the three read roles are created by a separate, dry-run-by-default script (ARM, Review mode):')
     print(f'#      python scripts/provision-sre-agent.py --resource-group {group} --sre-agent {args.sre_agent}')
     print('#    Only a new agent gets SRE Agent Administrator for its verified human creator, scoped to that agent.')
-    print('#    Follow its plan / what-if / apply / verify order. Do not create the HTTP trigger or the connector from a script;')
-    print('#    both are portal gates in docs/sre-agent.md.')
+    print('#    Follow its plan / what-if / apply / verify order. The main installer guides the separate integration checks.')
     print_trigger_guidance()
     print('#    If you created the agent in the portal instead, give its identity these roles yourself:')
     for role in ('Reader', 'Monitoring Reader', 'Log Analytics Reader'):
@@ -840,9 +905,7 @@ def main(argv=None, client=None):
     if args.stage == 'kql':
         stage_kql(client, target, uri, args)
     elif args.stage == 'grants':
-        for command in grant_commands(args):
-            client.execute_schema_commands(uri, args.database, [command])
-            print('grants: ran ' + command.split(' (')[0])
+        ensure_grants(client, uri, args)
     elif args.stage == 'data-agent':
         return 0 if stage_data_agent(client, target, args) else 3
     elif args.stage == 'ops-agent':
