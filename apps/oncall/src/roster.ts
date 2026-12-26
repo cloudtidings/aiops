@@ -3,7 +3,7 @@ import type { EscalationPolicy, NotificationRule, OnCallSeed, Schedule, Team, Us
 
 type Row = Record<string, unknown>;
 const GUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const USER_ID = new RegExp(`^${GUID}:${GUID}$`, 'i');
+export const USER_ID = new RegExp(`^${GUID}:${GUID}$`, 'i');
 const PRINCIPAL = `let principal = current_principal_details();
 let userId = strcat(tolower(tostring(principal.Authority)), ":", tolower(tostring(principal.ObjectId)));`;
 const NAME = 'replace_regex(tostring(principal.DisplayName), @" \\(upn: .+\\)$", "")';

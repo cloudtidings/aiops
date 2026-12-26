@@ -7,6 +7,7 @@
  *   gap       - no Fabric equivalent; a workaround is noted
  */
 import type { Monitor } from './types.ts';
+import { PAGE_TABLES_KQL } from './pages.ts';
 
 export type Support = 'native' | 'automate' | 'built' | 'gap';
 
@@ -290,8 +291,7 @@ export const ONCALL_TABLES_KQL = `.create-merge table OnCallTeams (TeamId: strin
 .create-merge table OnCallSchedules (ScheduleId: string, Name: string, TeamId: string, TimeZone: string, Layers: dynamic, Overrides: dynamic, UpdatedAt: datetime)
 .create-merge table OnCallShifts (ScheduleId: string, Layer: string, UserId: string, StartTime: datetime, EndTime: datetime, Precedence: int)
 .create-merge table OnCallRouting (TeamId: string, RuleOrder: int, Conditions: dynamic, SupportHours: dynamic, Actions: dynamic)
-.create-merge table OnCallPages (PageId: long, Title: string, TeamId: string, Service: string, Urgency: string, MonitorId: long, TriggeredAt: datetime)
-.create-merge table OnCallPageEvents (PageId: long, Timestamp: datetime, Kind: string, Actor: string, Users: dynamic, Step: int, Detail: string)`;
+${PAGE_TABLES_KQL}`;
 
 export const WHO_IS_ON_CALL_KQL = `OnCallShifts
 | where now() between (StartTime .. EndTime)
@@ -299,12 +299,13 @@ export const WHO_IS_ON_CALL_KQL = `OnCallShifts
 | join kind=leftouter (OnCallRoster | summarize arg_max(UpdatedAt, *) by UserId) on UserId
 | project ScheduleId, UserId, Name, Email`;
 
-export const ANALYTICS_KQL = `OnCallPageEvents
-| summarize Triggered = minif(Timestamp, Kind == 'triggered'),
-            Acknowledged = minif(Timestamp, Kind == 'acknowledged'),
-            Resolved = minif(Timestamp, Kind == 'resolved') by PageId
-| join kind=inner OnCallPages on PageId
-| extend TimeToAck = Acknowledged - Triggered, TimeToResolve = Resolved - Triggered
+export const ANALYTICS_KQL = `OnCallPages
+| where TriggeredAt between (ago(7d) .. now())
+| join kind=leftouter (OnCallPageEvents
+    | where Timestamp between (ago(7d) .. now())
+    | summarize Acknowledged = minif(Timestamp, Kind == 'acknowledged'),
+                Resolved = minif(Timestamp, Kind == 'resolved') by PageId) on PageId
+| extend TimeToAck = Acknowledged - TriggeredAt, TimeToResolve = Resolved - TriggeredAt
 | summarize Pages = count(), High = countif(Urgency == 'high'),
             MTTA = percentile(TimeToAck, 50), MTTR = percentile(TimeToResolve, 50) by TeamId`;
 
