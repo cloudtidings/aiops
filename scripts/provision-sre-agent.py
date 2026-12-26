@@ -449,6 +449,7 @@ def report_http_trigger(arm, agent_id, agent, unverified):
                f'RTI prompt {"matches" if same_prompt else "differs"}.')
     if enabled and review and same_prompt:
         print('PASS: ' + summary + ' Metadata only; a person must still confirm Review in the portal.')
+        return trigger['triggerUrl']
     else:
         unverified(summary + ' After testing the Eventhouse connector and all six Kusto tools, review the existing trigger in Automation > HTTP triggers. '
                    'Print the expected prompt with python scripts/setup-sre-agent.py --stage trigger-prompt.')

@@ -466,7 +466,8 @@ def main(providers):
                            "secret list/set access for optional mirror operators are not tested.")
             if enabled("ENABLE_SRE_GRANTS"):
                 checks.unknown("Rayfin secret list/set access and Microsoft Graph addPassword permission on the "
-                               "ledger registration if the client secret is missing.")
+                               "ledger and selected caller registrations if their client secrets are missing. "
+                               "Optional caller registration, service principal creation and agent roles are not tested.")
         checks.unknown("Tenant-level Fabric policies, Azure Policy, deny assignments and actual writes are not tested.")
         principal = arm.deployment_principal()
         print("PASS: Microsoft Graph resolved the deployment service principal in Entra.")

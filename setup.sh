@@ -4,7 +4,8 @@ set -Eeuo pipefail
 umask 077
 # Keep operator addresses out of tracing and unrelated child processes, including app builds.
 set +x
-export -n AIOPS_MIRROR_REFRESH_OPERATORS AIOPS_MIRROR_SHORTCUT_OPERATORS
+export -n AIOPS_MIRROR_REFRESH_OPERATORS AIOPS_MIRROR_SHORTCUT_OPERATORS SRE_OPERATORS
+export -n SRE_CALLER_CLIENT_SECRET SRE_TRIGGER_URL SRE_TRIGGER_REVIEW_VERIFIED
 # Git Bash must not reinterpret ARM IDs as local filesystem paths.
 export MSYS2_ARG_CONV_EXCL="${MSYS2_ARG_CONV_EXCL:+$MSYS2_ARG_CONV_EXCL;}collectorIdentityId=;environmentId=;logAnalyticsWorkspaceId=;/subscriptions/"
 # With errtrace, a failed subshell also triggers ERR in its parent.
@@ -366,7 +367,8 @@ show_plan() {
     if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
       printf 'SRE ledger: fill missing SRE_TENANT_ID, SRE_LEDGER_CLIENT_ID, AIOPS_KQL_QUERY_URI and AIOPS_KQL_DATABASE in the deployed RTI AIOps app. If SRE_LEDGER_CLIENT_SECRET is missing, add a 365-day credential to Entra app %s and store it in Rayfin. Keep existing values.\n' \
         "${SRE_LEDGER_CLIENT_ID:-<SRE_LEDGER_CLIENT_ID>}"
-      printf 'Manual SRE steps: test the connector and tools before reusing the approved trigger in Automation > HTTP triggers. Configure the caller, trigger URL and operators. A person must confirm Review mode for that host and trigger.\n'
+      printf 'SRE Agent: interactive setup offers a dedicated caller, a missing 365-day credential and SRE_OPERATORS. No caller roles granted. Unattended setup requires SRE_OPERATORS to opt in and SRE_CALLER_CLIENT_ID to seed the caller.\n'
+      printf 'Test the connector and tools first. Only interactive setup can add SRE_TRIGGER_URL and SRE_TRIGGER_REVIEW_VERIFIED, after matching the portal URL and a person confirming Review mode.\n'
     fi
   fi
   if [[ "$azmon_enabled" == true || -n "${LOG_ANALYTICS_WORKSPACE:-}" ]]; then
@@ -601,6 +603,10 @@ if [[ "$ENABLE_SRE_GRANTS" == true && "$mode" != --check-permissions ]]; then
     [[ "${SRE_LEDGER_CLIENT_ID,,}" != "${identity_id,,}" ]] \
       || fail "SRE_LEDGER_CLIENT_ID must be a dedicated ledger app, not $identity_setting."
   done
+  if [[ -n "${SRE_CALLER_CLIENT_ID:-}" && ( "${SRE_CALLER_CLIENT_ID,,}" == "${AZURE_DEPLOYMENT_APP_ID,,}" ||
+        ( -n "${SRE_AGENT_IDENTITY_CLIENT_ID:-}" && "${SRE_CALLER_CLIENT_ID,,}" == "${SRE_AGENT_IDENTITY_CLIENT_ID,,}" ) ) ]]; then
+    fail "SRE_CALLER_CLIENT_ID must not be the deployment app or SRE Agent identity."
+  fi
 fi
 if [[ "$ENABLE_MONITORING" == true && "$mode" != --check-permissions ]]; then
   require AIOPS_EMAIL
@@ -1075,7 +1081,9 @@ if str(entry.get("fabricTenantId")).lower() != tenant.lower() or entry.get("item
 if mode == "lookup":
     print(entry["itemName"])
 elif registry.get("active") != key:
-    sys.exit("The selected Rayfin deployment is not active.")' "$registry" "$FABRIC_WORKSPACE_ID" "$AZURE_TENANT_ID" "${@:2}"
+    sys.exit("The selected Rayfin deployment is not active.")
+elif mode == "item-id":
+    print(uuid.UUID(entry["fabricItemId"]))' "$registry" "$FABRIC_WORKSPACE_ID" "$AZURE_TENANT_ID" "${@:2}"
   }
   publish_initial_app() {
     local app=$1 item="${rayfin_items[$1]}" suffix="${FABRIC_WORKSPACE_ID:0:8}"
@@ -1152,8 +1160,19 @@ if [[ "$ENABLE_APPS" == true && ( "$ENABLE_SRE_GRANTS" == true || "$seed_mirror_
     printf 'Check mirror access on %s in Settings > Troubleshooting. Existing lists were not changed. See docs/mock-apps.md for required permissions.\n' "${rayfin_items[rti-aiops]}"
   fi
   if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
-    printf 'Check the trigger caller, URL and operators in RTI AIOps. Set SRE_TRIGGER_REVIEW_VERIFIED only after verifying the exact trigger in Review mode in the portal.\n'
-    printf 'Print the remaining Rayfin instructions (no writes):\n  %q scripts/setup-sre-agent.py --stage secrets --app %q\n' \
+    if [[ "$mode" == --interactive || -n "${SRE_OPERATORS:-}" ]]; then
+      aiops_id="$(rayfin_registry rti-aiops item-id "${rayfin_items[rti-aiops]}")" \
+        || fail "Cannot verify the active RTI AIOps item for SRE Agent setup."
+      (
+        export SRE_LEDGER_CLIENT_ID SRE_AGENT_IDENTITY_CLIENT_ID SRE_OPERATORS
+        agent_mode=interactive
+        if [[ "$mode" == --apply ]]; then agent_mode=unattended; exec </dev/null; fi
+        "$PYTHON" scripts/configure-aiops-agents.py --tenant-id "$AZURE_TENANT_ID" \
+          --workspace-id "$FABRIC_WORKSPACE_ID" --item-id "${aiops_id%$'\r'}" --setup-missing "$agent_mode" --apply
+      )
+    fi
+    printf 'In Settings > Agent setup, check the caller, URL and operators. Set SRE_TRIGGER_REVIEW_VERIFIED only after verifying the exact trigger in Review mode in the portal.\n'
+    printf 'For missing or invalid settings, print the manual Rayfin instructions (no writes):\n  %q scripts/setup-sre-agent.py --stage secrets --app %q\n' \
       "$PYTHON" "${rayfin_items[rti-aiops]}"
   fi
 fi

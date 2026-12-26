@@ -4,30 +4,38 @@
 import argparse
 import getpass
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 from urllib.parse import urlsplit
 import warnings
 
-from azure_deployment import Error, bootstrap, load_script
+from azure_deployment import ArmReader, Error, account, bootstrap, load_script, required_env
 
 
 rayfin = load_script("setup-sre-ledger")
 setup = load_script("setup-sre-agent")
+provision = load_script("provision-sre-agent")
 required, optional = setup.declared_secrets()
 SETTINGS = [name for name in required + optional if name not in rayfin.MIRROR_LISTS]
+CALLER = "SRE_CALLER_CLIENT_ID"
+PASSWORD = "SRE_CALLER_CLIENT_SECRET"
+OPERATORS = "SRE_OPERATORS"
 TRIGGER = "SRE_TRIGGER_URL"
 REVIEW = "SRE_TRIGGER_REVIEW_VERIFIED"
+AGENT_SETTINGS = {CALLER, PASSWORD, OPERATORS, TRIGGER, REVIEW}
 
 
-def masked(name):
+def masked(name, *, optional=False):
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         try:
-            value = getpass.getpass(f"{name} (hidden): ")
+            value = getpass.getpass(f"{name} (hidden{', Enter to skip' if optional else ''}): ")
         except (getpass.GetPassWarning, OSError) as exc:
             raise Error("Secure input unavailable. Run from an interactive terminal.") from exc
+    if optional and not value:
+        return None
     if not value.strip() or value != value.strip() or any(c in value for c in "\r\n\0"):
         raise Error(f"Enter a nonempty, single-line {name} without surrounding spaces. No changes made.")
     return value
@@ -48,18 +56,163 @@ def validate(values):
         raise Error(f"Invalid settings: {', '.join(invalid)}. Check the formats in Agent setup. No changes made.")
 
 
-def configure(tenant_id, workspace_id, item_id, settings):
+def confirm_review(trigger):
+    validate({TRIGGER: trigger})
+    url = urlsplit(trigger)
+    print("In the SRE Agent portal, check Automation > HTTP triggers. Confirm that the exact agent host "
+          "and trigger you entered are enabled and in Review mode.")
+    if input("Type REVIEW only after verifying this in the portal: ") != "REVIEW":
+        raise Error("Review not confirmed. No changes made.")
+    return f"review-verified:{url.hostname}:{url.path.rsplit('/', 1)[-1]}"
+
+
+def reviewed_trigger(agent_name):
+    arm = ArmReader()
+    scope = arm.group(required_env("RESOURCE_GROUP")) + provision.AGENT_PATH + agent_name
+    agent = arm.get(scope, provision.API_AGENT)
+    expected = provision.report_http_trigger(arm, scope, agent, lambda message: print("UNVERIFIED: " + message))
+    if not expected:
+        return {}
+    print("After testing the Eventhouse connector and all six Kusto tools, copy the exact Trigger URL "
+          "from the portal. Skip to leave investigations disabled.")
+    trigger = masked(TRIGGER, optional=True)
+    if not trigger:
+        return {}
+    if trigger != expected:
+        raise Error("The URL does not match the selected agent and named HTTP trigger. No changes made.")
+    return {TRIGGER: trigger, REVIEW: confirm_review(trigger)}
+
+
+def select_caller(agent_name, interactive):
+    client_id = os.environ.get(CALLER, "").lower()
+    if not client_id and interactive:
+        name = agent_name + "-trigger-caller"
+        matches = bootstrap.azure_json("ad", "app", "list", "--display-name", name, "--all",
+                                       "--query", "[].{name:displayName,appId:appId}")
+        if not isinstance(matches, list) or not all(isinstance(app, dict) and app.get("name") == name for app in matches):
+            raise Error("Cannot verify caller registration search. Specify SRE_CALLER_CLIENT_ID.")
+        if len(matches) > 1:
+            raise Error("Several caller registrations match. Specify SRE_CALLER_CLIENT_ID to select one.")
+        if not matches:
+            if input(f"Type CREATE to register {name} and its service principal, or Enter to skip: ") != "CREATE":
+                return None
+            app = bootstrap.azure_json("ad", "app", "create", "--display-name", name,
+                                       "--sign-in-audience", "AzureADMyOrg")
+            if not isinstance(app, dict) or not provision.GUID.fullmatch(str(app.get("appId"))):
+                raise Error("Cannot confirm the new caller. Inspect Entra before retrying.")
+            client_id = app["appId"].lower()
+            print(f"Created caller {client_id}. Verify its agent-scoped thread permissions before use.")
+            bootstrap.azure_json("ad", "sp", "create", "--id", client_id)
+        else:
+            client_id = str(matches[0].get("appId")).lower()
+    if not client_id:
+        return None
+    if not provision.GUID.fullmatch(client_id) or client_id in {
+        required_env(key).lower() for key in ("SRE_LEDGER_CLIENT_ID", "SRE_AGENT_IDENTITY_CLIENT_ID", "AZURE_DEPLOYMENT_APP_ID")
+    }:
+        raise Error("SRE_CALLER_CLIENT_ID must be a dedicated application client ID, not the deployment, ledger or agent identity.")
+    app = bootstrap.azure_json("ad", "app", "show", "--id", client_id, "--query",
+                               "{id:id,appId:appId,audience:signInAudience,public:isFallbackPublicClient,"
+                               "redirects:[web.redirectUris,spa.redirectUris,publicClient.redirectUris]}")
+    if (not isinstance(app, dict) or str(app.get("appId")).lower() != client_id
+            or not provision.GUID.fullmatch(str(app.get("id"))) or app.get("audience") != "AzureADMyOrg"
+            or app.get("public") or app.get("redirects") != [[], [], []]):
+        raise Error("Expected a single-tenant caller registration without interactive redirects.")
+    sp = bootstrap.azure_json("ad", "sp", "show", "--id", client_id,
+                              "--query", "{appId:appId,enabled:accountEnabled,type:servicePrincipalType}")
+    if (not isinstance(sp, dict) or str(sp.get("appId")).lower() != client_id
+            or sp.get("enabled") is not True or sp.get("type") != "Application"):
+        raise Error("Confirm an enabled application service principal for SRE_CALLER_CLIENT_ID in this tenant.")
+    if interactive and input(f"Verify dedicated caller {client_id} in Entra. Type USE to add a 365-day credential, "
+                             "or Enter to skip: ") != "USE":
+        return None
+    return client_id, app["id"]
+
+
+def seed_missing(tenant_id, check_target, interactive):
+    operators = os.environ.pop(OPERATORS, "")
+    existing = rayfin.secret_names()
+    if AGENT_SETTINGS <= existing:
+        print("All SRE Agent setting names are present. No credentials rotated. Verify values in Agent setup.")
+        return
+    if required_env("AZURE_TENANT_ID").lower() != tenant_id:
+        raise Error("The selected Azure tenant does not match the RTI AIOps item.")
+    user = account()
+    agent = required_env("SRE_AGENT_NAME")
+    if not provision.AGENT_NAME.fullmatch(agent):
+        raise Error("Invalid SRE_AGENT_NAME.")
+    values = {}
+    if OPERATORS not in existing:
+        if not operators and interactive:
+            print("Approved Fabric sign-in emails, comma-separated. An @domain entry allows its entire domain.")
+            operators = masked(OPERATORS, optional=True)
+        if operators:
+            if any(c in operators for c in "\r\n\0"):
+                raise Error("SRE_OPERATORS must be a single line.")
+            values[OPERATORS] = operators
+            validate(values)
+    if interactive and REVIEW not in existing and user.get("type") == "user":
+        values.update(reviewed_trigger(agent))
+        if TRIGGER in existing:
+            values.pop(TRIGGER, None)
+    caller = None
+    if not existing.intersection({CALLER, PASSWORD}):
+        check_target()
+        caller = select_caller(agent, interactive)
+        if caller:
+            values[CALLER] = caller[0]
+    elif not {CALLER, PASSWORD} <= existing:
+        print("Incomplete caller pair: use Settings > Agent setup to repair it. No credential issued.")
+    requested = set(values) | ({PASSWORD} if caller else set())
+    if requested:
+        print("Add missing settings:", ", ".join(sorted(requested)))
+        if interactive and input("Type SAVE to add these settings to the active item: ") != "SAVE":
+            raise Error("No Rayfin settings saved. Check any newly registered Entra app before retrying.")
+
+        def store(key, value):
+            check_target()
+            if key in rayfin.secret_names():
+                raise Error(f"{key} appeared during setup. Refusing to overwrite it.")
+            check_target()
+            rayfin.set_secret(key, value)
+
+        check_target()
+        if existing.intersection(AGENT_SETTINGS) != rayfin.secret_names().intersection(AGENT_SETTINGS):
+            raise Error("Agent settings changed during setup. Check again before retrying.")
+        for key, value in values.items():
+            if key != REVIEW:
+                store(key, value)
+        if caller:
+            rayfin.upload_credential(caller[1], PASSWORD, store)
+        check_target()
+        confirmed = rayfin.secret_names()
+        if not requested - {REVIEW} <= confirmed:
+            raise Error("Rayfin did not confirm the requested settings. Review the item before retrying.")
+        if REVIEW in values:
+            store(REVIEW, values[REVIEW])
+            check_target()
+            confirmed = rayfin.secret_names()
+            if REVIEW not in confirmed:
+                raise Error("Rayfin did not confirm the Review setting. Check the item before retrying.")
+        existing = confirmed
+    print("Remaining SRE Agent settings:", ", ".join(sorted(AGENT_SETTINGS - existing)) or "none missing by name")
+    print("Check caller thread read/write on the agent and use Settings > Agent setup > Check again. No roles granted.")
+
+
+def configure(tenant_id, workspace_id, item_id, settings, *, setup_mode=None):
     def check_target():
         name, active_id = rayfin.active_deployment(workspace_id, tenant_id)
         if active_id != item_id:
             raise Error("The active Rayfin item does not match the app that generated this command.")
         return name
 
-    if not sys.stdin.isatty():
+    if setup_mode != "unattended" and not sys.stdin.isatty():
         raise Error("Use an interactive terminal. Piped input is not accepted.")
     name = check_target()
-    existing = rayfin.secret_names()
     print(f"Target: {name} ({item_id}) in workspace {workspace_id}, tenant {tenant_id}.")
+    if setup_mode:
+        return seed_missing(tenant_id, check_target, setup_mode == "interactive")
+    existing = rayfin.secret_names()
     print("Add:", ", ".join(key for key in settings if key not in existing) or "none")
     print("Replace:", ", ".join(key for key in settings if key in existing) or "none")
     print("Use separate caller and ledger registrations. Ctrl+C cancels before saving.")
@@ -70,15 +223,7 @@ def configure(tenant_id, workspace_id, item_id, settings):
         if TRIGGER not in values:
             print("Re-enter the current trigger URL for verification only. The stored URL will not be replaced.")
             values[TRIGGER] = masked(TRIGGER)
-        try:
-            url = urlsplit(values[TRIGGER])
-        except ValueError as exc:
-            raise Error("Invalid SRE_TRIGGER_URL. No changes made.") from exc
-        print("In the SRE Agent portal, check Automation > HTTP triggers. Confirm that the exact agent host "
-              "and trigger you entered are enabled and in Review mode.")
-        if input("Type REVIEW only after verifying this in the portal: ") != "REVIEW":
-            raise Error("Review not confirmed. No changes made.")
-        values[REVIEW] = f"review-verified:{url.hostname}:{url.path.rsplit('/', 1)[-1]}"
+        values[REVIEW] = confirm_review(values[TRIGGER])
     validate(values)
     if input("Type SAVE to apply the listed changes to this Rayfin item: ") != "SAVE":
         raise Error("Cancelled. No changes made.")
@@ -101,7 +246,10 @@ def main(argv=None):
     parser.add_argument("--tenant-id", required=True, type=bootstrap.uuid_argument)
     parser.add_argument("--workspace-id", required=True, type=bootstrap.uuid_argument)
     parser.add_argument("--item-id", required=True, type=bootstrap.uuid_argument)
-    parser.add_argument("--settings", required=True, nargs="+", choices=SETTINGS, metavar="NAME")
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--settings", nargs="+", choices=SETTINGS, metavar="NAME", default=[])
+    selection.add_argument("--setup-missing", choices=("interactive", "unattended"),
+                           help="Installer only: add missing caller and operator settings; Review requires an interactive portal check.")
     parser.add_argument("--apply", action="store_true", help="Prompt for masked values and confirm before writing.")
     args = parser.parse_args(argv)
     if len(set(args.settings)) != len(args.settings):
@@ -109,10 +257,10 @@ def main(argv=None):
     if TRIGGER in args.settings and REVIEW not in args.settings:
         parser.error("A trigger URL change requires SRE_TRIGGER_REVIEW_VERIFIED and separate portal confirmation.")
     if not args.apply:
-        print("Offline preview only. Masked setup would request:", ", ".join(args.settings))
+        print("Offline preview only. Candidate settings:", ", ".join(args.settings or sorted(AGENT_SETTINGS)))
         return
     try:
-        configure(args.tenant_id, args.workspace_id, args.item_id, args.settings)
+        configure(args.tenant_id, args.workspace_id, args.item_id, args.settings, setup_mode=args.setup_missing)
     except (EOFError, KeyboardInterrupt):
         parser.exit(1, "\nSetup interrupted. Check the active item before retrying.\n")
     except Error as exc:

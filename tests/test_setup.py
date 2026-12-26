@@ -113,6 +113,9 @@ from pathlib import Path
 kind, *args = sys.argv[1:]
 if "--mirror-operators" not in args:
     assert not any(name.startswith("AIOPS_MIRROR_") for name in os.environ)
+if "--setup-missing" not in args:
+    assert "SRE_OPERATORS" not in os.environ
+assert not {"SRE_CALLER_CLIENT_SECRET", "SRE_TRIGGER_URL", "SRE_TRIGGER_REVIEW_VERIFIED"}.intersection(os.environ)
 with open(os.environ["COMMAND_LOG"], "a") as stream:
     stream.write(json.dumps([kind, *args]) + "\n")
 if os.environ.get("EXPECT_OPS_PROFILE"):
@@ -301,6 +304,11 @@ elif kind in ("python", "python3.15", "python3"):
         assert os.environ["FABRIC_WORKSPACE_ID"].lower() == target["workspaceId"].lower()
         assert os.environ["KUSTO_CLUSTER_URI"] == target["queryServiceUri"]
         assert os.environ["KUSTO_DATABASE"] == target["databaseName"]
+    elif args and args[0].endswith("configure-aiops-agents.py"):
+        assert os.environ["SRE_LEDGER_CLIENT_ID"] and os.environ["SRE_AGENT_IDENTITY_CLIENT_ID"]
+        assert args[args.index("--item-id") + 1] == "00000000-0000-0000-0000-00000000000d"
+        if "unattended" in args:
+            assert os.environ["SRE_OPERATORS"] and not sys.stdin.read()
     elif args and args[0].endswith("setup-demo-access.py"):
         if "--prepare-aks" in args:
             assert os.environ["ENABLE_AKS"] == "true" and os.environ["AKS_CLUSTER"] and "--apply" in args
@@ -601,6 +609,10 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(commands[publish][commands[publish].index("--tenant") + 1], TENANT)
         seed, = [cmd for cmd in commands if "scripts/setup-sre-ledger.py" in cmd]
         self.assertLess(max(publish, grants), commands.index(seed))
+        setup, = [cmd for cmd in commands if "scripts/configure-aiops-agents.py" in cmd]
+        self.assertLess(commands.index(seed), commands.index(setup))
+        self.assertIn("interactive", setup)
+        self.assertIn("--apply", setup)
         self.assertIn("--apply", seed)
         self.assertIn("--with-eventhouse", seed)
         self.assertNotIn("--mirror-operators", seed)
@@ -612,6 +624,22 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(seed[seed.index("--item-name") + 1], "rti-aiops-app")
         self.assertEqual(seed[seed.index("--ledger-client-id") + 1], LEDGER_APP)
         self.assertEqual(seed[seed.index("--workspace-id") + 1], "00000000-0000-0000-0000-000000000005")
+
+    def test_unattended_agent_setup_only_receives_approved_operators_after_grants(self):
+        options = dict(ENABLE_APPS="true", ENABLE_SRE_GRANTS="true", ONCALL_PRINCIPAL_ID=CLIENT,
+                       SRE_AGENT_IDENTITY_CLIENT_ID=SRE_IDENTITY, SRE_LEDGER_CLIENT_ID=LEDGER_APP,
+                       SRE_OPERATORS="secret@fixture.test", SRE_TRIGGER_URL="not-an-installer-input",
+                       SRE_TRIGGER_REVIEW_VERIFIED="never-forwarded", SRE_CALLER_CLIENT_SECRET="not-used")
+        plan, commands = self.run_setup("--plan", **options)
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertIn("SRE_OPERATORS", plan.stdout)
+        self.assertEqual(commands, [])
+        result, commands = self.run_setup(**options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        setup, = [cmd for cmd in commands if "--setup-missing" in cmd]
+        self.assertIn("unattended", setup)
+        self.assertLess(next(i for i, cmd in enumerate(commands) if "grants" in cmd), commands.index(setup))
+        self.assertNotIn(options["SRE_OPERATORS"], plan.stdout + result.stdout + result.stderr + repr(commands))
 
     def test_mirror_operators_are_masked_and_seeded_only_after_app_publication_without_sre(self):
         settings = dict(ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT)

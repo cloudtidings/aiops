@@ -106,11 +106,42 @@ def password_request(object_id, action, body):
                 return None
     except urllib.error.HTTPError as exc:
         exc.close()
-        raise Error(f"Graph {action} failed (HTTP {exc.code}). Check ledger app ownership, "
+        raise Error(f"Graph {action} failed (HTTP {exc.code}). Check app ownership, "
                     "credential permissions and the tenant's secret lifetime policy.") from exc
     except (OSError, http.client.HTTPException, ValueError) as exc:
-        raise Error(f"Graph {action} was not confirmed. Inspect SRE_LEDGER_RAYFIN in Entra before retrying.") from exc
-    raise Error(f"Unexpected Graph {action} status. Inspect SRE_LEDGER_RAYFIN in Entra before retrying.")
+        raise Error(f"Graph {action} was not confirmed. Inspect the Entra app before retrying.") from exc
+    raise Error(f"Unexpected Graph {action} status. Inspect the Entra app before retrying.")
+
+
+def upload_credential(object_id, setting, store):
+    label = {SECRET: "ledger", "SRE_CALLER_CLIENT_SECRET": "caller"}[setting]
+    display_name = f"SRE_{label.upper()}_RAYFIN"
+    start = datetime.now(timezone.utc).replace(microsecond=0)
+    end = start + timedelta(days=365)
+    credential = password_request(object_id, "addPassword", {"passwordCredential": {
+        "displayName": display_name, "startDateTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "endDateTime": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }})
+    try:
+        key_id = str(uuid.UUID(credential["keyId"]))
+    except (KeyError, ValueError, TypeError, AttributeError) as exc:
+        raise Error(f"No valid credential ID returned. Inspect {display_name} in Entra before retrying.") from exc
+    try:
+        value = credential.get("secretText")
+        if not isinstance(value, str) or not 8 <= len(value.strip()) <= 1024 or any(c in value for c in "\r\n\0"):
+            raise Error(f"Graph returned no usable {label} secret.")
+        store(setting, value)
+        confirmed = secret_names()
+        if setting not in confirmed:
+            raise Error(f"Rayfin did not list the new {label} secret after upload.")
+    except (Error, KeyboardInterrupt) as exc:
+        try:
+            password_request(object_id, "removePassword", {"keyId": key_id})
+        except Error as cleanup:
+            raise Error(f"Revoke the new Entra {label} credential {key_id} manually. {cleanup}") from exc
+        raise Error(f"New {label} credential revoked. Check Rayfin before retrying. {exc}") from exc
+    print(f"Created the {label} credential; rotate before {end.date()} UTC.")
+    return confirmed
 
 
 def eventhouse_settings(workspace_id):
@@ -174,35 +205,7 @@ def seed(workspace_id, client_id, item_name=DEFAULT_ITEM, *, with_eventhouse=Fal
         if name not in names:
             store(name, value)
 
-    if object_id:
-        start = datetime.now(timezone.utc).replace(microsecond=0)
-        end = start + timedelta(days=365)
-        credential = password_request(object_id, "addPassword", {"passwordCredential": {
-            "displayName": "SRE_LEDGER_RAYFIN", "startDateTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "endDateTime": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }})
-        try:
-            key_id = str(uuid.UUID(credential["keyId"]))
-        except (KeyError, ValueError, TypeError, AttributeError) as exc:
-            raise Error("No valid credential ID returned. Inspect SRE_LEDGER_RAYFIN in Entra before retrying.") from exc
-        try:
-            value = credential.get("secretText")
-            if not isinstance(value, str) or not 8 <= len(value.strip()) <= 1024 or any(c in value for c in "\r\n\0"):
-                raise Error("Graph returned no usable ledger secret.")
-            store(SECRET, value)
-            confirmed = secret_names()
-            if SECRET not in confirmed:
-                raise Error("Rayfin did not list the new ledger secret after upload.")
-        except (Error, KeyboardInterrupt) as exc:
-            try:
-                password_request(object_id, "removePassword", {"keyId": key_id})
-            except Error as cleanup:
-                raise Error(f"Ledger upload failed. Revoke the new Entra credential {key_id} manually. {cleanup}") from exc
-            raise Error(f"New ledger credential revoked. Check Rayfin before retrying. {exc}") from exc
-        print(f"Created the ledger credential; rotate before {end.date()} UTC.")
-    else:
-        confirmed = secret_names()
-
+    confirmed = upload_credential(object_id, SECRET, store) if object_id else secret_names()
     if not requested <= confirmed:
         raise Error("Rayfin did not confirm all requested settings. Check the item and Entra before retrying.")
     print(f"Verified the requested Rayfin setting names on {item_name}. Existing values were retained.")
