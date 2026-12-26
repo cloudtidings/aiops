@@ -298,14 +298,28 @@ AiopsRequestSources(1h)
 | summarize Requests=count(), Latest=max(Timestamp) by Source, Service
 ```
 
-The live **Azure Monitor mirror** and **OpenTelemetry Eventhouse** panels
-count requests independently over the full detail window. `AiopsRequestSources`
-keeps one observation per source and trace/span pair, even when the same
-request appears in both panels. Do not add the two totals. Combined trace
-detail and monitor history use `AiopsRequests`, which prefers the OTEL server
-span over its `AppRequests` copy. Siblings with distinct spans and requests
-without usable IDs remain separate. Check ID overlap, service mapping,
-sampling and clock skew. Rates describe observations, not extrapolated traffic.
+RTI AIOps **Telemetry** combines the Azure Monitor mirror and OpenTelemetry
+in one source breakdown and filterable UTC timeline. **Overview** shares the
+same full-window counts. The timeline is a sample, not the source of totals.
+
+- **Requests:** `AiopsRequestSources` retains one observation per source and
+  trace/span pair for service summaries. Both copies may appear in the timeline.
+  The counted requests, failures, trace detail and monitor history use
+  `AiopsRequests`, which prefers the OTEL server span over its `AppRequests`
+  copy. Siblings with distinct spans and requests without usable IDs remain
+  separate. Check ID overlap, service mapping, sampling and clock skew.
+- **Logs:** `AiopsLogs` counts records from `OTELLogs`, `AppTraces` and
+  `ContainerLogV2`. Severity 17 or higher counts as an error or fatal log.
+  Unknown severities are reported separately.
+- **Metrics:** count workload `OTELMetrics` records before one-minute grouping
+  and records in registered `AzureMetrics`, `InsightsMetrics` and `AppMetrics`.
+  The latest mirrored samples show `Total`, `Val` and `Sum`, respectively.
+  These values are not added together. A failed metric read limits coverage;
+  an unrelated external table failure does not invalidate metric counts.
+
+Log and metric records are counted independently across inputs. Rates describe
+observations, not extrapolated traffic. Check the synthetic request count
+before interpreting traffic as production activity.
 
 With `ENABLE_APPS=true`, setup installs the functions and configures RTI AIOps
 for `combined` inputs even if Activator or catalog deployment is disabled.
@@ -315,14 +329,15 @@ registered, without reinstalling KQL. Disabling catalog sync does not exclude ex
 After [syncing new tables](deployment.md#use-the-existing-eventhouse), repeat
 the preflight and verify access as each reader.
 
-The live **Overview** also checks all external Delta registrations matching
-the catalog helper's OneLake table paths and `;impersonate` access. It reuses
-normalized samples and reads up to two recent `TimeGenerated` rows per
-remaining table, including custom logs. A failed inventory or table read is
-shown separately from an empty window. These extra samples are not inputs to
-monitoring functions. **Overview > Refresh** repeats the reads, not the catalog
-sync. Use [Settings > Troubleshooting](mock-apps.md#troubleshoot-the-azure-monitor-mirror)
-to check catalog and per-table status separately from Eventhouse registration.
+The live inventory recognizes native KQL shortcuts with database-local
+`Tables/<name>` paths and external Delta registrations using OneLake table
+paths with impersonation. The app reuses normalized samples and reads up to
+two recent `TimeGenerated` rows from other tables. Unmapped samples appear as
+**External Delta** and do not change counts or alerts. Missing registrations,
+failed reads and empty windows are distinct. A name match alone does not prove
+catalog origin or acceleration. **Refresh telemetry** rereads Eventhouse; it
+does not sync the catalog. Use [Settings > Troubleshooting](mock-apps.md#troubleshoot-the-azure-monitor-mirror)
+to check catalog and per-table status separately.
 
 For [standalone deployment](mock-apps.md#rti-aiops-real-user-roster), set
 `VITE_AIOPS_SOURCES=combined` alongside the public Entra/Kusto settings.

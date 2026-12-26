@@ -1,7 +1,7 @@
 # RTI On-Call and RTI AIOps on Rayfin
 
 Use **RTI On-Call** to explore simulated paging and schedules with a fictional
-roster. Use **RTI AIOps** for a [real-user roster](#rti-aiops-real-user-roster)
+roster. Use **RTI AIOps** for [live telemetry, a real-user roster and shared pages](#rti-aiops-real-user-roster)
 with Entra sign-in. Both apps use telemetry from Fabric Eventhouse and can
 author [live Activator alerts](#alert-rules-built-in-the-app) through Fabric
 Functions. The simulated page workflow does not deliver notifications.
@@ -9,6 +9,7 @@ Functions. The simulated page workflow does not deliver notifications.
 ```mermaid
 flowchart LR
   E[(Fabric Eventhouse<br/>OTELTraces, OTELLogs, OTELMetrics)]
+  M[Azure Monitor mirror] -->|KQL table shortcuts| E
   E -->|read-only KQL, your az token| A[apps/telemetry<br/>loopback API 127.0.0.1:8787]
   E -->|read-only KQL, signed-in viewer| L[Shared browser client<br/>Entra SPA authentication + auto-refresh]
   E -->|npm run snapshot| S[telemetry.snapshot.json]
@@ -64,28 +65,8 @@ updating its source. To create the optional fallback snapshot from Eventhouse,
 run `npm run snapshot` from `apps`; without it, both a live-query failure and a
 missing snapshot leave the dashboard without data.
 
-## Try the RTI AIOps preview
-
-Open **AIOps preview** in the RTI AIOps header, or run the following from the
-repository root with Node.js 24+ and open
-[the local preview](http://localhost:5184/preview.html) directly:
-
-```powershell
-npm --prefix apps ci --ignore-scripts
-npm --prefix apps\rti-aiops\packages\frontend run dev
-```
-
-The preview uses fixed samples, not your workspace. Compare the **Azure Monitor
-mirror** and **OpenTelemetry Eventhouse** tables, then select **Analyze
-telemetry**. The simulated AI uses the on-call engine's sample thresholds to
-propose Pages and draft Activator rules. **Trace in Data Agent** searches the
-sample logs, and **Review with SRE** opens a simulated investigation for a
-proposed Page. **Reset** clears the preview session.
-
-The local preview needs no sign-in, API server, or cloud resources. It never
-publishes alerts, sends messages, or starts an agent thread. Hosted Rayfin
-assets retain their existing access controls. The separate
-[live app](#rti-aiops-real-user-roster) still requires sign-in.
+RTI AIOps requires [delegated Eventhouse access](#rti-aiops-real-user-roster).
+It does not use the loopback API, a snapshot or a sample preview.
 
 ## Deploy to Fabric with Rayfin
 
@@ -139,7 +120,7 @@ does not create secrets, grant database access, or grant tenant-wide consent.
 | `VITE_ENTRA_TENANT_ID` | The owning Microsoft Entra tenant. |
 | `VITE_KUSTO_CLUSTER_URI` | The trusted Fabric Eventhouse HTTPS query endpoint. |
 | `VITE_KUSTO_DATABASE` | The KQL database name. |
-| `VITE_TELEMETRY_MODE=live` | Enable automatic live updates; `snapshot` explicitly opts out. |
+| `VITE_TELEMETRY_MODE=live` | Enable automatic live updates. Only RTI On-Call supports `snapshot`. |
 | `VITE_AIOPS_SOURCES` | RTI AIOps: `otel` (standalone default) or `combined` for the Azure Monitor mirror and OpenTelemetry in one database. |
 
 Build and redeploy the selected apps after configuring them so their bundles include
@@ -225,13 +206,25 @@ The [extension guide](extending.md#existing-telemetry-inputs-for-rti-aiops)
 describes the telemetry inputs and their limits.
 
 With [combined inputs](aiops-monitoring.md#4-install-kql-pin-the-inventory-then-opt-in-the-app),
-the live **Overview** checks all mirror tables registered in Eventhouse, not
-just `AppRequests`, `AppTraces` and `ContainerLogV2`. It distinguishes missing
-registrations, tables with no records in the detail window and failed reads.
-Each panel shows up to two samples per input. Additional mirror samples are
-for inspection only; they do not change normalized log counts, alerts or
-request totals. Request and failure totals cover all services in the window.
-A matching request appears in both panels and once in monitor history.
+**Telemetry** (`#/telemetry`) and **Overview** show the same 60-minute totals
+and source breakdown for OpenTelemetry and the Azure Monitor mirror. Matching
+trace and span IDs count once, preferring the OpenTelemetry server span.
+Log and metric counts are records, not unique events or sums of metric values.
+The app identifies requests marked synthetic. Ingested demo traffic is not
+evidence of production health.
+
+**Telemetry** also shows a shared UTC timeline. Filter by requests, logs,
+metrics or other external tables. It shows up to two samples per table, not
+the full counts. Request rows summarize a service at its latest request time
+and can show both copies of a matched request. **Data Agent** (`#/data-agent`)
+searches the loaded logs locally; opening the native Fabric agent is separate.
+
+**Analytics** (`#/analytics`) measures `OTELTraces` server spans by service
+over 24 hours, 7 days or 30 days, subject to retention. It does not add
+mirrored requests. **On-call activity** requires both page tables below and
+actual recorded pages. Missing tables or access errors are shown separately
+from an empty time range. Failed requests and Activator notifications do not
+automatically create pages.
 
 **Overview > Refresh** rereads Eventhouse. It does not sync the Azure Monitor
 catalog or register new tables. Use [Settings > Troubleshooting](#troubleshoot-the-azure-monitor-mirror)
@@ -262,7 +255,8 @@ a hosting URL between the apps' configurations.
 
 1. As a database administrator, run [`fabric/oncall.kql`](../fabric/oncall.kql)
    in the same KQL database configured for the app. It creates or extends
-   `OnCallRoster`, `OnCallTeams`, `OnCallEscalationPolicies` and `OnCallSchedules`; it does not load fictional records.
+   `OnCallRoster`, `OnCallTeams`, `OnCallEscalationPolicies`, `OnCallSchedules`,
+   `OnCallPages` and `OnCallPageEvents`. It does not load sample records.
 2. Keep the existing public Entra/Kusto settings described above, and provide
    database read access plus **Table Ingestor on `OnCallRoster`** to the intended
    app users or an explicitly approved Entra group. Table Ingestor is sufficient
@@ -272,7 +266,7 @@ a hosting URL between the apps' configurations.
    When deploying both apps through [setup.sh](../setup.sh), supply the
    approved Entra object ID in `ONCALL_PRINCIPAL_ID` and set
    `ONCALL_PRINCIPAL_TYPE` to `Group` (default) or `User`. Setup prepares
-   and checks all four tables, then grants and verifies Database Viewer
+   and checks all six tables, then grants and verifies Database Viewer
    and Table Ingestor on `OnCallRoster` for that principal. Test delegated
    access as an app user separately. Grant Table Ingestor on the other
    tables only to users who edit those records.
@@ -471,11 +465,12 @@ organizational approval and set appropriate table access, retention, and
 deletion procedures. Profile revisions are append-only and must always be
 queried with `arg_max`; they are not hard upserts.
 
-Page actions are isolated in browser storage by the current tenant/object ID.
-They still **do not** persist `OnCallPages`/`OnCallPageEvents`, send
-notifications, or control a real Power Automate flow. Invented manual pages and
-simulated human acknowledgments are disabled in this standalone app. Published
-Activator alerts remain the separate execution path described below.
+**Pages** reads shared pages opened in the past 30 days. Creating a page for
+a saved team requires Table Ingestor on `OnCallPages`. Acknowledging,
+commenting, reassigning and resolving require Table Ingestor on
+`OnCallPageEvents`. The app checks the saved action by reading it back.
+Recording a page or action does not send notifications or run an escalation.
+Published Activator alerts remain the separate execution path described below.
 
 ### Troubleshoot the Azure Monitor mirror
 
@@ -514,8 +509,12 @@ emails at the masked prompt (comma-separated; `@domain` allows the whole domain)
 npx @microsoft/rayfin-cli@2.1.0 secret set AIOPS_MIRROR_REFRESH_OPERATORS
 ```
 
-This allow-list applies only to in-app refresh, not to CLI calls or SRE Agent
-access. The app does not need database administrator permissions.
+Use the literal `authenticated` only if **every authenticated caller with
+Execute access** is approved to refresh metadata using the owner's permissions.
+Setup accepts this value or a comma-separated list of individual emails and
+only seeds an absent setting. This policy applies only to in-app metadata
+refresh, not to shortcut creation, CLI calls or SRE Agent access. It is not
+needed to read existing telemetry.
 
 ### Alert rules built in the app
 

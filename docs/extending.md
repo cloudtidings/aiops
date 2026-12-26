@@ -33,7 +33,7 @@ Fabric Activator](aiops-monitoring.md). It adds Mirror Azure Monitor
 request history, and a separate collector self-metrics path. Standalone builds
 default to OTEL-only. [Main setup](deployment.md#integration-stages) publishes
 RTI AIOps with OpenTelemetry and any registered mirrors. The operational
-rules run in Fabric, not in the app's historical preview.
+rules run in Fabric, not in the browser.
 
 The standalone [`rti-aiops`](../apps/rti-aiops/) app uses the existing ingestion
 path rather than introducing a second producer or query identity:
@@ -43,10 +43,12 @@ path rather than introducing a second producer or query identity:
 | `OTELTraces` | Server spans with `StartTime`, `EndTime`, `SpanStatus`, stable `ResourceAttributes['service.name']`, and W3C trace/span IDs. Seven days of five-minute server-span history drive error-rate, p95-latency, request-rate, and missing-data monitors. |
 | `OTELLogs` | `Timestamp`, severity, body, service attributes, and trace/span IDs provide bounded page evidence. Matching trace IDs correlate logs across service boundaries. |
 | `OTELMetrics` | Timestamped scalar metric values, names, types, units, and bounded service dimensions provide supporting page evidence. The UI labels the latest sampled point; it does not treat arbitrary metrics as counters or histogram distributions. |
+| `AzureMetrics`, `InsightsMetrics`, `AppMetrics` | Registered mirror tables contribute full-window record counts and their latest sample to the [combined Telemetry view](mock-apps.md#rti-aiops-real-user-roster), not to alert thresholds. |
 | `OnCallRoster` | Signed-in Entra users, independently registered from telemetry. See [real-user roster setup](mock-apps.md#rti-aiops-real-user-roster). |
 | `OnCallTeams` | Persisted team configuration and real roster membership, maintained through **Teams > Set up teams**. This does not deploy flows or assign shifts. |
 | `OnCallEscalationPolicies` | Persisted policies and ordered escalation steps, maintained through **Escalations > Create / edit policies**. External escalation execution remains simulated. |
 | `OnCallSchedules` | Saved schedule definitions, ordered rotation layers and explicitly assigned real roster members/overrides, maintained through **Schedules > Create / edit schedules**. Shift previews are computed locally; this does not materialize `OnCallShifts` or deploy notification flows. |
+| `OnCallPages`, `OnCallPageEvents` | Shared page history and recorded actions drive on-call Analytics independently of measured server spans. |
 
 The overview exposes input counts and the query refresh time. Each page exposes
 bounded trace, log, and metric samples from the loaded 60-minute detail window,
@@ -60,8 +62,8 @@ configuration; standalone teams, policies and schedule definitions come from
 `OnCallTeams`, `OnCallEscalationPolicies` and `OnCallSchedules`.
 Before adding another workload, update the service/routing
 contract and validate its data semantics as described above. Registering a
-person does not enroll them in a team or shift, deploy a paging flow, or make
-the browser-local page timeline an operational audit log.
+person does not enroll them in a team or shift, deploy a paging flow, or
+verify notification delivery.
 
 ## Add capabilities when the scenario needs them
 
