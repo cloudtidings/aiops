@@ -37,6 +37,6 @@ export function useTraceAnalysis() {
   const busy = !error && !analysis;
   const status = !analysis ? 'Checking errors, p95 latency and request rates...'
     : !analysis.evaluated ? `Not enough recent OTELTraces data. Each signal needs at least ${MIN_TRAINING_BUCKETS} earlier five-minute samples and one in the last hour. Errors and latency require 40 requests per sample. Supported services: ${SERVICES.join(', ')}.`
-      : `Checked ${analysis.evaluated} service signals through ${formatStamp(new Date(analysis.asOf).toISOString(), false)} UTC.`;
+      : `Checked ${analysis.evaluated} service signal${analysis.evaluated === 1 ? '' : 's'} through ${formatStamp(new Date(analysis.asOf).toISOString(), false)} UTC.`;
   return { available, busy, error, status, analysis: error ? undefined : analysis, refresh: () => setRevision((value) => value + 1) };
 }

@@ -18,6 +18,11 @@ function evidence(item: Recommendation) {
   return `${finding(item)}: ${item.observed}${unit} vs ${Number(item.expected.toFixed(2))}${unit} expected at ${dateTime(item.time)} UTC.`;
 }
 
+export function relatedPage(pages: Directory['pages'], service: string, latest: number) {
+  return pages.find((page) => page.service === service && page.status !== 'resolved')
+    ?? pages.find((page) => page.service === service && (page.resolvedAt ?? 0) >= latest);
+}
+
 function policyDraft(team: Team, directory: Directory, now: number, urgent: boolean): EscalationPolicy | undefined {
   const roster = new Set(directory.users.map((user) => user.id));
   const schedules = directory.schedules.filter((schedule) => schedule.teamId === team.id && roster.has(onCallAt(schedule, now) ?? ''));
@@ -52,11 +57,10 @@ export function recommendOnCall(findings: Recommendation[], directory: Directory
     const owners = directory.teams.filter((team) => team.services.includes(service));
     const team = owners.length === 1 ? owners[0] : undefined;
     const latest = Math.max(...signals.map((item) => item.time));
-    const existing = directory.pages.find((page) => page.service === service
-      && (page.status !== 'resolved' || (page.resolvedAt ?? 0) >= latest));
+    const existing = relatedPage(directory.pages, service, latest);
     const urgency: Urgency = signals.some((item) => item.signal !== 'request_rate') ? 'high' : 'low';
     return {
-      team, service, existing, urgency, title: `${service}: ${signals.map(finding).join(', ')}`,
+      team, service, latest, existing, urgency, title: `${service}: ${signals.map(finding).join(', ')}`,
       description: `OTELTraces, five-minute server span samples:\n${signals.map(evidence).join('\n')}`,
     };
   });

@@ -628,6 +628,13 @@
   gap: 8px;
 }
 
+.view-header__actions .btn.wrap {
+  height: auto;
+  min-height: 32px;
+  padding-block: 7px;
+  line-height: 16px;
+}
+
 .crumbs {
   margin-bottom: -8px;
 }

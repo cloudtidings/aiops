@@ -338,7 +338,9 @@ previous 23 hours. No external AI service or Fabric Data Agent is required.
   saved page retains the service but is manual, not an Activator run.
 - **Escalations** checks each affected service's saved team and links existing
   policies. A suggested policy uses currently staffed team schedules and
-  registered team members, with editable waits and no automatic resolution.
+  registered team members, with no automatic resolution. Error or latency
+  findings default to high urgency and a five-minute wait; traffic changes
+  alone default to low urgency and ten minutes. These defaults are editable.
   Review and save it, then link it separately in team setup.
 
 Running the analysis does not write records, send notifications or start

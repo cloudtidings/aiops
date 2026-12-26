@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { SNOOZE_MINUTES, type Page, type PageWrite, type Urgency } from '@oncall';
 import { useOnCall, usePageWrite } from '../lib/oncall';
-import type { PageRecommendation } from '../lib/onCallRecommendations';
+import { relatedPage, type PageRecommendation } from '../lib/onCallRecommendations';
 import { navigate, paths } from '../lib/router';
 import { useToast } from '../lib/toast';
 import { Button, Dialog, Field, Segmented } from './ui';
@@ -41,13 +41,13 @@ export function NewPageDialog({ onClose, teamId, recommendation }: { onClose: ()
   const [urgency, setUrgency] = useState<Urgency>(recommendation?.urgency ?? 'high');
   const [title, setTitle] = useState(recommendation?.title ?? '');
   const [description, setDescription] = useState(recommendation?.description ?? '');
-  const existing = recommendation && model.pages.find((page) => page.service === recommendation.service && page.status !== 'resolved');
+  const existing = recommendation && relatedPage(model.pages, recommendation.service, recommendation.latest);
   return (
     <PageDialog title={recommendation ? `Review page for ${recommendation.service}` : 'New page'} label="Create page" onClose={onClose}
       description="Save a shared page in OnCallPages. Creating a page does not send notifications or start an escalation."
       disabled={!!existing || !lk.teams.has(team) || !title.trim()}
       change={{ kind: 'triggered', teamId: team, title: title.trim(), text: description.trim(), urgency, service: recommendation?.service }}>
-      {existing && <p role="alert">Page #{existing.id} is already open for this service. Close this draft and review the page.</p>}
+      {existing && <p role="alert">Page #{existing.id} already covers this finding. Close this draft and review the page.</p>}
       <Field label="Team" htmlFor="np-team">
         <select id="np-team" className="select" required value={team} onChange={(event) => setTeam(event.target.value)}>
           {!lk.teams.has(team) && <option value="">Choose a saved team</option>}

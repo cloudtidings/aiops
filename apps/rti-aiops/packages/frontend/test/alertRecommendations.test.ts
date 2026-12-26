@@ -114,6 +114,7 @@ test('page and policy recommendations link existing records instead of duplicati
   assert.equal(existing.escalations[0].draft, undefined);
   const resolved = { ...open, status: 'resolved' as const, resolvedAt: now };
   assert.equal(recommendOnCall(recommendations, { ...directory, pages: [resolved] }, now).pages[0].existing?.id, open.id);
+  assert.equal(recommendOnCall(recommendations, { ...directory, pages: [resolved, open] }, now).pages[0].existing?.status, 'acknowledged');
   assert.equal(recommendOnCall(recommendations, { ...directory, pages: [{ ...resolved, resolvedAt: now - 3_600_000 }] }, now).pages[0].existing, undefined);
 });
 
