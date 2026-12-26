@@ -72,13 +72,15 @@ export function createBrowserCommand(
   return createBrowserRequest(token, fetcher, signal, true);
 }
 
-// Match the OneLake Delta registrations made by catalog sync. Keep storage bindings in Kusto.
+// Native KQL shortcuts expose a database-local Tables/<name> path, not the original OneLake URL.
 export const MIRROR_TABLES_KQL = `.show external tables
 | where TableType =~ 'Delta'
-| extend location=coalesce(tostring(parse_json(Properties).StorageConnectionStrings[0]),
+| extend metadata=parse_json(Properties)
+| extend location=coalesce(tostring(metadata.StorageConnectionStrings[0]),
     tostring(parse_json(tostring(column_ifexists('ConnectionStrings', dynamic(null))))[0]))
-| where (location contains '@onelake.dfs.fabric.microsoft.com/' or location startswith 'https://onelake.dfs.fabric.microsoft.com/')
-    and location contains '/Tables/' and location endswith strcat('/', TableName, ';impersonate')
+| where (tobool(metadata.Shortcut) and location endswith strcat('/Tables/', TableName, ';impersonate'))
+    or ((location contains '@onelake.dfs.fabric.microsoft.com/' or location startswith 'https://onelake.dfs.fabric.microsoft.com/')
+        and location contains '/Tables/' and location endswith strcat('/', TableName, ';impersonate'))
 | project TableName`;
 
 export function readEndpoint(csl: string) {

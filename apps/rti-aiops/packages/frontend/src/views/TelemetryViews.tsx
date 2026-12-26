@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { MessagesSquare, RefreshCw, Workflow } from 'lucide-react';
 import { formatStamp } from '@telemetry';
 import type { AgentLink } from '../../../functions/src/sre-contract.ts';
-import { WorkloadPanels } from '../components/SourcePanel';
+import { SignalTimeline, SourceCoverage } from '../components/SourcePanel';
 import { AgentRow } from '../components/sre';
 import { Analysis, LogConversation } from '../components/TelemetryPanels';
 import { Button, Card, EmptyState, ViewHeader } from '../components/ui';
-import { sourcePanels } from '../lib/evidence';
+import { telemetryOverview } from '../lib/evidence';
 import { liveLogs, liveProposals, sharedTrace } from '../lib/insights';
 import { useData, useOnCall } from '../lib/oncall';
 import { href, navigate, paths } from '../lib/router';
@@ -66,7 +66,7 @@ export function TelemetryViews({ page }: { page: 'telemetry' | 'dataAgent' }) {
   const [questions, setQuestions] = useState<string[]>([]);
   const logs = useMemo(() => bundle ? liveLogs(bundle) : [], [bundle]);
   const trace = useMemo(() => sharedTrace(logs), [logs]);
-  const panels = useMemo(() => bundle && sourcePanels(bundle), [bundle]);
+  const overview = useMemo(() => bundle && telemetryOverview(bundle), [bundle]);
   const proposals = useMemo(() => analyzed && bundle && !error ? liveProposals(model, bundle) : null, [analyzed, model, bundle, error]);
 
   function ask(question: string) {
@@ -84,19 +84,19 @@ export function TelemetryViews({ page }: { page: 'telemetry' | 'dataAgent' }) {
         actions={<Button disabled={loading} icon={<RefreshCw size={14} aria-hidden />} onClick={refresh}>Refresh telemetry</Button>}>
         {bundle.windowMinutes}-minute window ending {formatStamp(bundle.generatedAt, false)} UTC.
         {page === 'dataAgent' ? ` ${logs.length.toLocaleString()} logs loaded.`
-          : panels?.mirror ? ' Each source counts its own requests. Monitor history counts matches once, preferring OpenTelemetry.'
-            : ' OpenTelemetry only. The Azure Monitor mirror was not queried.'}
+          : overview?.mirror ? ' OpenTelemetry and Azure Monitor mirror.' : ' OpenTelemetry only.'}
       </ViewHeader>
       {error && <p role="alert" className="field__error">Showing the last available telemetry. {error}</p>}
       {page === 'dataAgent' ? (
         <LogConversation logs={logs} questions={questions} ask={ask} clear={() => setQuestions([])}
           nativeLink={<NativeDataAgent key={liveAlerts.email} />} />
-      ) : panels ? (
+      ) : overview ? (
         <>
+          <SourceCoverage overview={overview} />
+          <SignalTimeline overview={overview} />
           {!error && (model.monitorStatus.length
             ? <Analysis proposals={proposals} analyze={() => setAnalyzed(true)} />
             : <p>No active alert thresholds loaded. <a href={href(paths.rules())}>Connect to Fabric and check saved rules</a> or <a href={href(paths.ruleRecommendations())}>analyze OTELTraces for recommendations</a>.</p>)}
-          <WorkloadPanels panels={panels} />
           {trace && (
             <Card icon={Workflow} title={`Shared trace ${trace.slice(0, 8)}`} subtitle="This trace ID appears in both OpenTelemetry and mirrored logs."
               actions={<Button icon={<MessagesSquare size={16} aria-hidden />} onClick={() => ask(`What happened on trace ${trace}?`)}>Trace in Data Agent</Button>}>

@@ -286,24 +286,16 @@
   white-space: nowrap;
 }
 
-.source-panel .stats {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  padding-bottom: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.source-panel .stats div { padding-inline: 16px; }
-.source-panel .stats div + div { border-left: 1px solid var(--border); }
-.source-panel dt, .source-panel .detail { color: var(--text-2); font-size: 12px; }
-.source-panel dd { font-size: 20px; line-height: 28px; font-weight: 600; }
+.source-panel .detail { display: block; color: var(--text-2); font-size: 12px; }
+.source-panel .table th { position: sticky; top: 0; background: var(--surface); }
+.source-panel .table td:first-child { font-variant-numeric: tabular-nums; }
+.source-panel .stack-sm { overflow-wrap: anywhere; }
 .mirror-tools { overflow-wrap: anywhere; }
 .mirror-tools .code__title { white-space: normal; }
 .mirror-tools .code pre { white-space: pre-wrap; }
 .mirror-tools .table-wrap, .source-panel .table-wrap { max-height: 28rem; }
 .source-panel td, .source-panel .table-meta { overflow-wrap: anywhere; }
-.source-panel time, .source-panel code { white-space: nowrap; }
-.source-panel .detail { display: block; }
+.source-panel time { white-space: nowrap; }
 .source-panel .level { font-weight: 600; }
 .source-panel .WARN { color: var(--warning); }
 .source-panel .ERROR, .source-panel .FATAL { color: var(--danger); }

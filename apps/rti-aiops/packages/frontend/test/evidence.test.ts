@@ -3,12 +3,12 @@ import test from 'node:test';
 import type { Page } from '@oncall';
 import type { TelemetryBundle } from '@telemetry';
 import { buildBundle } from '../../../../telemetry/bundle.mjs';
-import { pageEvidence, sourcePanels } from '../src/lib/evidence.ts';
+import { pageEvidence, telemetryOverview } from '../src/lib/evidence.ts';
 
 const time = (minute: number) => `2026-11-04T08:0${minute}:00.000Z`;
 const window = { windowMinutes: 60, generatedAt: time(5) };
 
-test('live panels keep the latest samples per table, but count every returned server request', () => {
+test('live coverage keeps the latest samples per table, but counts every returned server request', () => {
   const bundle = buildBundle({
     ...window, combined: true,
     spans: [1, 2, 3].map((n) => ({
@@ -20,7 +20,7 @@ test('live panels keep the latest samples per table, but count every returned se
     })),
     metrics: [0, 2].map((n) => ({ name: 'latency', unit: 'ms', service: 'api', t: time(n), avgValue: n })),
   });
-  const { mirror, otel } = sourcePanels(bundle);
+  const { mirror, otel } = telemetryOverview(bundle);
   assert.deepEqual(mirror.totals, { requests: 3, errors: 1 });
   assert.deepEqual(mirror.rows.map((row) => [row.source, row.service]), [
     ['AppRequests', 'shop-3'], ['AppRequests', 'shop-2'], ['ContainerLogV2', 'api'], ['AppTraces', 'api'],
@@ -34,22 +34,58 @@ test('live panels keep the latest samples per table, but count every returned se
 
 test('OTel-only, empty combined and snapshot inputs are not interchangeable', () => {
   const input = { ...window, spans: [], logs: [{ ts: time(1), service: 'api', body: 'hello' }] };
-  const { mirror, otel } = sourcePanels(buildBundle(input));
+  const { mirror, otel } = telemetryOverview(buildBundle(input));
   assert.equal(mirror, null);
   assert.equal(otel.rows[0].source, 'OTELLogs');
-  const empty = sourcePanels(buildBundle({ ...input, combined: true, logs: [] }));
+  const empty = telemetryOverview(buildBundle({ ...input, combined: true, logs: [] }));
   assert.deepEqual(empty.mirror.missing, ['AppRequests', 'AppTraces', 'ContainerLogV2']);
   assert.deepEqual(empty.mirror.rows, []);
-  assert.equal(sourcePanels(buildBundle({ ...input, source: 'snapshot' })), null);
+  assert.equal(empty.measured, null);
+  assert.equal(telemetryOverview(buildBundle({ ...input, source: 'snapshot' })), null);
 });
 
-test('mirror panel separates newly observed tables, unregistered inputs, empty reads and errors', () => {
+test('combined totals use full-window measurements, not duplicate observations or the timeline sample count', () => {
+  const bundle = buildBundle({
+    ...window, combined: true, spans: [],
+    requestSummaries: ['OTELTraces', 'AppRequests'].map((source) =>
+      ({ t: time(1), source, service: 'api', requests: 4, errors: 1, p95: 27 })),
+    logs: [{ ts: time(4), source: 'ContainerLogV2', severity: 'WARN', service: 'host', body: 'retry' }],
+    metrics: [{ t: time(2), name: 'duration', unit: 'ms', service: 'api', avgValue: 100 }],
+  });
+  const { measured, timeline } = telemetryOverview({
+    ...bundle,
+    signalCounts: [
+      { source: 'OTELTraces', t: time(1), records: 4, errors: 1, synthetic: 4 },
+      { source: 'AppRequests', t: time(1), records: 2, errors: 0, synthetic: 0 },
+      { source: 'OTELLogs', t: time(2), records: 120000, errors: 12, unclassified: 0 },
+      { source: 'ContainerLogV2', t: time(4), records: 60, errors: 2, unclassified: 3 },
+      { source: 'OTELMetrics', t: time(2), records: 480 },
+    ],
+    mirrorInventory: { state: 'ready', registered: ['AppRequests', 'ContainerLogV2', 'AzureMetrics', 'Heartbeat'],
+      samples: [
+        { source: 'Heartbeat', t: time(0), service: 'host', signal: 'heartbeat' },
+        { source: 'AzureMetrics', t: time(3), service: 'host', signal: 'CPU', metricRecords: 30 },
+      ], failed: [] },
+  });
+  assert.deepEqual(measured.total, {
+    requests: 6, errors: 1, synthetic: 4, logs: 120060, errorLogs: 14, unclassified: 3, metrics: 510, latest: time(4),
+  });
+  assert.equal(measured.otel.metrics, 480);
+  assert.equal(measured.mirror.metrics, 30);
+  assert.deepEqual(timeline.map(({ origin, kind, row }) => [origin, kind, row.source]), [
+    ['Azure Monitor', 'Logs', 'ContainerLogV2'], ['Azure Monitor', 'Metrics', 'AzureMetrics'],
+    ['OpenTelemetry', 'Metrics', 'OTELMetrics'], ['OpenTelemetry', 'Requests', 'OTELTraces'],
+    ['Azure Monitor', 'Requests', 'AppRequests'], ['External Delta', 'Other', 'Heartbeat'],
+  ]);
+});
+
+test('mirror coverage separates newly observed tables, unregistered inputs, empty reads and errors', () => {
   const bundle = buildBundle({
     ...window, combined: true, spans: [],
     logs: [{ ts: time(1), source: 'AppTraces', service: 'api', severity: 'WARN', body: 'retry' }],
   });
   const sample = { source: 'Custom_CL', t: time(2), service: 'jobs', signal: 'completed' };
-  const { mirror, otel } = sourcePanels({
+  const { mirror, otel } = telemetryOverview({
     ...bundle, mirrorInventory: {
       state: 'ready', registered: ['Custom_CL', 'AppTraces', 'Heartbeat', 'Syslog'], samples: [sample], failed: ['Syslog'],
     },
@@ -60,7 +96,7 @@ test('mirror panel separates newly observed tables, unregistered inputs, empty r
   assert.deepEqual(mirror.inventory.failed, ['Syslog']);
   assert.deepEqual(mirror.totals, { requests: 0, errors: 0 });
   assert.deepEqual(otel.rows, []);
-  const failed = sourcePanels({ ...bundle, mirrorInventory: { state: 'error' } }).mirror;
+  const failed = telemetryOverview({ ...bundle, mirrorInventory: { state: 'error' } }).mirror;
   assert.deepEqual(failed.missing, []);
   assert.deepEqual(failed.unregistered, []);
   assert.equal(failed.rows[0].body, 'retry');

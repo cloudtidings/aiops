@@ -29,8 +29,11 @@ test('combined queries return OpenTelemetry evidence before any mirror is regist
   const queries = createTelemetryQueries(async (csl) => {
     if (csl.startsWith('AiopsRequests(7d)')) return [{ t, service: 'api', sources: ['OTELTraces'],
       requests: 1, valid: 1, errors: 0, avgMs: 12, p50: 12, p95: 12, p99: 12 }];
-    if (csl.startsWith('AiopsRequestSources(60m)')) return [{ t, service: 'api', source: 'OTELTraces',
-      requests: 1, valid: 1, errors: 0, p95: 12 }];
+    if (csl.startsWith('AiopsRequestSources(60m)')) return [
+      { t, service: 'api', source: 'OTELTraces', requests: 1, valid: 1, errors: 0, p95: 12 },
+      { t, source: 'OTELTraces', records: 1, errors: 0, invalid: 0, synthetic: 1 },
+      { t, source: 'OTELLogs', records: 1, errors: 0, unclassified: 0 },
+    ];
     if (csl.includes('AiopsRequests(60m)')) return [{ source: 'OTELTraces', service: 'api', traceId: 't', spanId: 's',
       spanKind: 'SPAN_KIND_SERVER', status: 'STATUS_CODE_OK', startTime: t, durationMs: 12 }];
     if (csl.startsWith('AiopsLogs(60m)')) return [{ source: 'OTELLogs', service: 'api', ts: t,
@@ -54,8 +57,10 @@ test('combined evidence and cached history preserve source, correlation and miss
     if (csl.startsWith('.show external tables')) return ['AppRequests', 'AppTraces', 'ContainerLogV2'].map((TableName) => ({ TableName }));
     if (csl.startsWith('AiopsRequests(7d)')) return [{ t, service: 'shop', sources: ['AppRequests'],
       valid: 1, requests: 1, errors: 1, avgMs: 123, p50: 123, p95: 123, p99: 123 }];
-    if (csl.startsWith('AiopsRequestSources(60m)')) return [{ t, source: 'AppRequests', service: 'shop',
-      valid: 1, requests: 1, errors: 1, p95: 123 }];
+    if (csl.startsWith('AiopsRequestSources(60m)')) return [
+      { t, source: 'AppRequests', service: 'shop', valid: 1, requests: 1, errors: 1, p95: 123 },
+      { t, source: 'AppRequests', records: 1, errors: 1, invalid: 0, synthetic: 0 },
+    ];
     if (csl.includes('AiopsRequests(60m)')) return [{
       source: 'AppRequests', service: 'shop', name: 'request', traceId: 't', spanId: 's', parentId: 'outside',
       spanKind: 'SPAN_KIND_SERVER', status: 'STATUS_CODE_ERROR', startTime: t, durationMs: 123,
@@ -130,12 +135,35 @@ test('mirror discovery failure is visible, not an empty registration list; cance
   assert.equal((await queries.fetchBundle({ target: combined, source: 'snapshot' })).mirrorInventory, undefined);
 });
 
+test('mirror metrics contribute one window count per table, independently of incompatible tables', async () => {
+  const t = '2026-11-04T08:00:00Z';
+  const sample = { t, service: 'host', signal: 'cpu' };
+  const queries = createTelemetryQueries(async (csl) => {
+    if (csl.startsWith('.show external tables')) {
+      return ['AzureMetrics', 'InsightsMetrics', 'AppMetrics', 'Custom_CL'].map((TableName) => ({ TableName }));
+    }
+    if (!csl.includes('external_table(')) return [];
+    assert.equal(csl.match(/metricRecords=count\(\)/g).length, 3);
+    return [
+      { ...sample, source: 'AzureMetrics', metricRecords: 610 },
+      { ...sample, source: 'InsightsMetrics', metricRecords: 12 },
+      { ...sample, source: 'InsightsMetrics', metricRecords: 12 },
+      { ...sample, source: 'AppMetrics', metricRecords: null },
+      { ...sample, source: 'Custom_CL', metricRecords: null },
+    ];
+  });
+  const { mirrorInventory } = await queries.fetchBundle({ target: combined });
+  assert.deepEqual(mirrorInventory.failed, ['AppMetrics', 'InsightsMetrics']);
+  assert.deepEqual(mirrorInventory.samples.map(({ source, metricRecords }) => [source, metricRecords]),
+    [['AzureMetrics', 610], ['Custom_CL', null]]);
+});
+
 test('combined empty, incomplete and failed queries have distinct outcomes', async () => {
   const empty = await createTelemetryQueries(async () => []).fetchBundle({ target: combined });
   assert.ok(Object.values(empty.observations).every((state) => state === 'no-data'));
   assert.deepEqual(empty.requestInputs, { OTELTraces: [], AppRequests: [] });
   assert.deepEqual(empty.history.points, []);
-  const invalid = createTelemetryQueries(async (csl) => csl.includes('AiopsRequests') ? [{ requests: 1, valid: 0 }] : []);
+  const invalid = createTelemetryQueries(async (csl) => !csl.startsWith('AiopsRequestSources') && csl.includes('AiopsRequests') ? [{ requests: 1, valid: 0 }] : []);
   await assert.rejects(invalid.fetchHistory({ target: combined }), /Incomplete combined/);
   await assert.rejects(invalid.fetchBundle({ target: combined, history: empty.history }), /Incomplete combined/);
   const failed = createTelemetryQueries(async (csl) => {
@@ -145,7 +173,7 @@ test('combined empty, incomplete and failed queries have distinct outcomes', asy
   await assert.rejects(failed.fetchBundle({ target: combined }), /Mirror unavailable/);
 });
 
-test('both panels retain a shared request while combined service buckets count it once', async () => {
+test('keep both observations but count a shared request once in full-window totals and service buckets', async () => {
   const t = '2026-11-04T08:00:00.000Z';
   const later = '2026-11-04T08:00:05.000Z';
   const span = { source: 'OTELTraces', service: 'shop', startTime: t, traceId: 't', spanId: 'root',
@@ -153,9 +181,12 @@ test('both panels retain a shared request while combined service buckets count i
   const queries = createTelemetryQueries(async (csl) => {
     if (csl.startsWith('AiopsRequestSources(60m)')) {
       assert.match(csl, /by source=Source, service=/);
+      assert.match(csl, /AiopsRequests\(60m\).*where not\(Finite\)/);
       return [
         { t, source: 'OTELTraces', service: 'shop', requests: 1, valid: 1, errors: 0, p95: 50 },
         { t: later, source: 'AppRequests', service: 'shop', requests: 3, valid: 3, errors: 1, p95: 150 },
+        { t, source: 'OTELTraces', records: 1, invalid: 0, errors: 0, synthetic: 1 },
+        { t: later, source: 'AppRequests', records: 2, invalid: 0, errors: 1, synthetic: 0 },
       ];
     }
     if (csl.includes('AiopsRequests(60m)')) return [
@@ -173,9 +204,23 @@ test('both panels retain a shared request while combined service buckets count i
     AppRequests: [{ t: later, service: 'shop', requests: 3, errors: 1, p95: 150 }],
   });
   assert.deepEqual(bundle.servicePoints.map(({ requests, errors }) => [requests, errors]), [[3, 1]]);
+  assert.deepEqual(bundle.signalCounts.map(({ source, records, errors }) => [source, records, errors]),
+    [['OTELTraces', 1, 0], ['AppRequests', 2, 1]]);
 });
 
-test('a full page of client spans cannot hide server requests from the live source panels', async () => {
+test('missing, duplicate or inconsistent signal measurements never produce dashboard totals', async () => {
+  const t = '2026-11-04T08:00:00Z';
+  const otel = { t, service: 'api', source: 'OTELTraces', requests: 3, valid: 3, errors: 1, p95: 50 };
+  const log = { t, source: 'ContainerLogV2', records: 5, errors: 3, unclassified: 1 };
+  for (const rows of [[otel], [log, log], [{ ...log, unclassified: 3 }],
+    [{ t, source: 'OTELMetrics', records: -1 }],
+    [otel, { t, source: 'OTELTraces', records: 3, errors: 1, invalid: 0, synthetic: 4 }]]) {
+    const queries = createTelemetryQueries(async (csl) => csl.startsWith('AiopsRequestSources') ? rows : []);
+    await assert.rejects(queries.fetchBundle({ target: combined }), /Incomplete .*counts/);
+  }
+});
+
+test('a full page of client spans cannot hide server requests from the live dashboard', async () => {
   const t = '2026-11-04T08:00:00.000Z';
   const details = Array(80_000).fill({ source: 'OTELTraces', service: 'api', startTime: t,
     spanKind: 'SPAN_KIND_CLIENT', status: 'STATUS_CODE_OK', durationMs: 1 });
@@ -188,11 +233,16 @@ test('a full page of client spans cannot hide server requests from the live sour
       assert.match(csl, profile === combined ? /AiopsRequestSources\(60m\)[\s\S]*where not\(Finite\)/ : /ago\(60m\).*SPAN_KIND_SERVER/);
       assert.match(csl, /summarize/);
       assert.doesNotMatch(csl, /\b(take|top)\b/);
-      return [{ ...summary, source, valid: summary.requests }];
+      const rows = [{ ...summary, source, valid: summary.requests }];
+      if (profile === combined) rows.push({ t, source, records: summary.requests, errors: summary.errors, invalid: 0, synthetic: 0 });
+      return rows;
     });
     const bundle = await queries.fetchBundle({ target: profile, history: { points: [] } });
     assert.deepEqual(bundle.requestInputs[source], [summary]);
-    if (profile === combined) assert.equal(bundle.observations.requests, 'observed');
+    if (profile === combined) {
+      assert.equal(bundle.observations.requests, 'observed');
+      assert.equal(bundle.signalCounts[0].records, 92_000);
+    }
     else assert.equal(bundle.requestInputs.AppRequests, undefined);
   }
   const invalid = createTelemetryQueries(async (csl) => {

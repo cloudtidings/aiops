@@ -69,11 +69,20 @@ export interface ServicePoint {
 /** One service's server requests for the full window, timestamped at the latest request. */
 export type RequestInput = Pick<ServicePoint, 't' | 'service' | 'requests' | 'errors' | 'p95'>;
 
+/** Full-window measurements before detail limits. Requests are already deduplicated across sources. */
+export type SignalCount = { t: string; records: number } & (
+  | { source: RequestSource; errors: number; synthetic: number }
+  | { source: NonNullable<LogEntry['source']>; errors: number; unclassified: number }
+  | { source: 'OTELMetrics' }
+);
+
 export interface MirrorSample {
   source: string;
   t: string;
   service: string;
   signal: string;
+  /** Only mapped metric tables return a full-window count alongside their latest sample. */
+  metricRecords?: number | null;
 }
 
 /** Overview evidence only. Unmapped tables have no request or severity contract. */
@@ -193,6 +202,7 @@ export interface TelemetryBundle {
   services: ServiceSummary[];
   /** Absent on older bundles. A missing AppRequests key means the mirror was not queried. */
   requestInputs?: { OTELTraces: RequestInput[]; AppRequests?: RequestInput[] };
+  signalCounts?: SignalCount[];
   mirrorInventory?: MirrorInventory;
   servicePoints: ServicePoint[];
   edges: DependencyEdge[];

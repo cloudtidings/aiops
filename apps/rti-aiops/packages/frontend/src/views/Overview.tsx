@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Bell, CalendarClock, CircleAlert, Clock, Plus, RefreshCw, Timer, UserCheck, Users } from 'lucide-react';
 import { clock, computeAnalytics, DAY, duration, shiftAround } from '@oncall';
-import { WorkloadPanels } from '../components/SourcePanel';
+import { SourceCoverage } from '../components/SourcePanel';
 import { NewPageDialog } from '../components/dialogs';
 import { PageTable } from '../components/oncall';
 import { Card, Command, CommandBar, Kpi, Person, ViewHeader } from '../components/ui';
-import { sourcePanels } from '../lib/evidence';
+import { telemetryOverview } from '../lib/evidence';
 import { useData, useOnCall } from '../lib/oncall';
 import { href, paths } from '../lib/router';
 
@@ -59,7 +59,7 @@ function WhoIsOnCall() {
 export function Overview() {
   const { model, now, pagesReady } = useOnCall();
   const { refresh, bundle, error, pageDirectory, teamDirectory, scheduleDirectory } = useData();
-  const panels = useMemo(() => bundle && sourcePanels(bundle), [bundle]);
+  const overview = useMemo(() => bundle && telemetryOverview(bundle), [bundle]);
   const [creating, setCreating] = useState(false);
   const stats = useMemo(() => computeAnalytics(model, now - 7 * DAY, now), [model, now]);
   const open = model.pages.filter((page) => page.status !== 'resolved');
@@ -86,21 +86,14 @@ export function Overview() {
         <Kpi icon={Clock} label="MTTR, 7 days" value={duration(stats.mttrMs)} hint={`${stats.pages} pages, ${stats.high} high urgency`} />
       </div>}
 
-      {bundle && <Card title="Workload inputs" subtitle={`Eventhouse · ${bundle.windowMinutes}-minute detail window · ${bundle.generatedAt}`}>
+      {bundle && <Card title="Workload inputs" subtitle={`Eventhouse · ${bundle.windowMinutes}-minute detail window · ${bundle.generatedAt}`}
+        actions={<a href={href(paths.telemetry())}>View telemetry timeline</a>}>
         {error && <p role="status">Refresh failed. Showing the last available data.</p>}
-        <p>Loaded {bundle.totals.spans.toLocaleString()} spans, {bundle.totals.logs.toLocaleString()} {panels?.mirror ? 'normalized logs' : 'logs'} and {bundle.totals.metricPoints.toLocaleString()} metric points.</p>
-        {panels && <p className="muted small">
-          {panels.mirror ? 'Each panel counts its own requests. Monitor history counts matches once, preferring OpenTelemetry.' : 'OpenTelemetry only. The Azure Monitor mirror was not queried.'}
-          {' '}Request totals cover the full window. Tables show up to two samples per input and group requests by service at the latest request time.
-        </p>}
-        {panels?.mirror && <p className="muted small">
-          Refresh checks all registered mirror tables in Eventhouse. It does not sync the Azure Monitor catalog. Additional table samples do not affect monitor totals.
-        </p>}
-        <p className="muted small">Monitors use request history. Logs and metrics provide supporting evidence. Empty inputs and query failures are not healthy signals.</p>
-        <p className="muted small">The demo workload produces synthetic telemetry. <a href={href(paths.analytics())}>Analytics</a> separates measured server spans from recorded page actions.</p>
+        <p>Loaded {bundle.totals.spans.toLocaleString()} spans, {bundle.totals.logs.toLocaleString()} logs and {bundle.totals.metricPoints.toLocaleString()} one-minute OpenTelemetry metric points for detail.</p>
+        <p className="muted small">Monitors use request history. <a href={href(paths.analytics())}>Analytics</a> separates measured server spans from recorded page actions.</p>
       </Card>}
 
-      {panels && <WorkloadPanels panels={panels} />}
+      {overview && <SourceCoverage overview={overview} />}
 
       <Card title="Open pages" icon={CircleAlert} subtitle="Triggered and acknowledged pages from the last 30 days" actions={<a href={href(paths.pages())}>View all pages</a>} flush>
         <PageTable pages={open} caption="Open pages" empty="No open pages in the last 30 days" />

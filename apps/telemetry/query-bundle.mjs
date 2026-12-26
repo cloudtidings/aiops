@@ -53,26 +53,94 @@ async function fetchHistory({ target, historyDays = HISTORY_DAYS, query }) {
   });
 }
 
-async function fetchRequestSummaries(target, minutes, query) {
+function metricInput(minutes, combined) {
+  return `OTELMetrics
+| where Timestamp between (ago(${minutes}m) .. now()) and isempty(ResourceAttributes['aiops.collector'])${combined ? `
+| where not(tobool(ResourceAttributes['demo.synthetic']) == true and tostring(ResourceAttributes['deployment.environment.name']) == 'demo' and isempty(ResourceAttributes['k8s.cluster.name']))` : ''}`;
+}
+
+// Run in the same query as the per-service observations so both views use exactly the same clock.
+function signalCountsKql(minutes) {
+  return `
+| union
+    (AiopsRequests(${minutes}m) | where not(Finite)
+     | summarize t=max(Timestamp), records=count(), errors=countif(Failed),
+         invalid=countif(isnull(Failed) or isnull(DurationMs) or not(isfinite(DurationMs)) or DurationMs < 0),
+         synthetic=countif(tobool(ResourceAttributes['demo.synthetic']) == true) by source=Source),
+    (AiopsLogs(${minutes}m) | where not(Finite)
+     | summarize t=max(Timestamp), records=count(), errors=countif(SeverityNumber >= 17),
+         unclassified=countif(isnull(SeverityNumber)) by source=Source),
+    (${metricInput(minutes, true)}
+     | summarize t=max(Timestamp), records=count() by source='OTELMetrics')`;
+}
+
+function readSignalCounts(rows) {
+  const seen = new Set();
+  return rows.map(({ source, t, records, errors, invalid, synthetic, unclassified }) => {
+    const count = (n) => Number.isSafeInteger(n) && n >= 0 && n <= records;
+    if (!seen.has(source) && typeof t === 'string' && Number.isFinite(Date.parse(t))
+      && Number.isSafeInteger(records) && records > 0) {
+      seen.add(source);
+      if (source === 'OTELMetrics') return { source, t, records };
+      if (['OTELTraces', 'AppRequests'].includes(source) && invalid === 0 && count(errors) && count(synthetic)) {
+        return { source, t, records, errors, synthetic };
+      }
+      if (['OTELLogs', 'AppTraces', 'ContainerLogV2'].includes(source) && count(errors)
+        && count(unclassified) && errors + unclassified <= records) {
+        return { source, t, records, errors, unclassified };
+      }
+    }
+    throw new Error('Incomplete signal counts. Check Eventhouse columns and values.');
+  });
+}
+
+async function fetchSummaries(target, minutes, query) {
   const combined = target.sources === 'combined';
   const requests = serverRequests(`${minutes}m`, combined ? 'AiopsRequestSources' : null);
   const rows = await query(`${requests}
 | summarize t=max(StartTime), requests=count(), errors=countif(failed), p95=percentile(durationMs, 95),
     valid=countif(isnotnull(failed) and isfinite(durationMs) and durationMs >= 0)
-    by source=Source, service=coalesce(service, 'unknown')
+    by source=Source, service=coalesce(service, 'unknown')${combined ? signalCountsKql(minutes) : ''}
 | order by t desc, service asc`, target);
-  if (rows.some((row) => (row.source !== 'OTELTraces' && !(combined && row.source === 'AppRequests'))
+  const inputs = rows.filter((row) => row.records == null);
+  if (inputs.some((row) => (row.source !== 'OTELTraces' && !(combined && row.source === 'AppRequests'))
     || !row.service || !Number.isFinite(Date.parse(row.t)) || !Number.isSafeInteger(row.requests) || row.requests <= 0
     || row.valid !== row.requests || !Number.isSafeInteger(row.errors) || row.errors < 0 || row.errors > row.requests
     || !Number.isFinite(row.p95) || row.p95 < 0)) {
     throw new Error('Incomplete request summaries. Check Eventhouse columns and values.');
   }
-  return rows;
+  const counts = readSignalCounts(rows.filter((row) => row.records != null));
+  if (combined) {
+    for (const source of ['OTELTraces', 'AppRequests']) {
+      const observed = inputs.filter((row) => row.source === source).reduce((n, row) => n + row.requests, 0);
+      const counted = counts.find((row) => row.source === source)?.records ?? 0;
+      // The preferred copy always survives deduplication; a mirrored copy may not.
+      if (counted > observed || (source === 'OTELTraces' && counted !== observed)) {
+        throw new Error('Incomplete combined request counts. Check the monitoring functions.');
+      }
+    }
+  }
+  return { inputs, counts };
 }
 
+const MIRROR_METRICS = {
+  AzureMetrics: { service: 'Resource', name: 'MetricName', value: 'Total', unit: 'UnitName' },
+  InsightsMetrics: { service: 'Computer', name: 'Name', value: 'Val' },
+  AppMetrics: { service: 'AppRoleName', name: 'Name', value: 'Sum' },
+};
+
 function mirrorSamples(name, minutes) {
-  return `external_table('${name}')
-| where TimeGenerated between (ago(${minutes}m) .. now())
+  const input = `external_table('${name}')
+| where TimeGenerated between (ago(${minutes}m) .. now())`;
+  if (Object.hasOwn(MIRROR_METRICS, name)) {
+    const { service, name: metric, value, unit } = MIRROR_METRICS[name];
+    return `${input}
+| summarize metricRecords=count(), arg_max(TimeGenerated, ${service}, ${metric}, ${value}${unit ? `, ${unit}` : ''})
+| where metricRecords > 0
+| project source='${name}', t=TimeGenerated, metricRecords, service=substring(tostring(${service}), 0, 128),
+    signal=substring(strcat(${metric}, ' - ${value}: ', coalesce(tostring(${value}), 'not reported')${unit ? `, ' ', ${unit}` : ''}), 0, 256)`;
+  }
+  return `${input}
 | top 2 by TimeGenerated desc
 | project source='${name}', t=TimeGenerated,
     service=substring(coalesce(tostring(column_ifexists('AppRoleName','')), tostring(column_ifexists('ContainerName','')),
@@ -124,12 +192,21 @@ async function fetchMirrorInventory(target, bundle, query) {
       }
       return;
     }
-    if (rows.some((row) => !names.includes(row.source) || typeof row.t !== 'string' || !Number.isFinite(Date.parse(row.t))
-      || typeof row.service !== 'string' || typeof row.signal !== 'string')) {
+    if (rows.some((row) => !names.includes(row.source))) {
       failed.push(...names);
       return;
     }
-    samples.push(...rows);
+    for (const name of names) {
+      const result = rows.filter((row) => row.source === name);
+      const metric = Object.hasOwn(MIRROR_METRICS, name);
+      if (result.length > (metric ? 1 : 2) || result.some((row) => typeof row.t !== 'string' || !Number.isFinite(Date.parse(row.t))
+        || typeof row.service !== 'string' || typeof row.signal !== 'string'
+        || (metric ? !Number.isSafeInteger(row.metricRecords) || row.metricRecords <= 0 : row.metricRecords != null))) {
+        failed.push(name);
+      } else {
+        samples.push(...result);
+      }
+    }
   }
   for (let i = 0; i < pending.length; i += MIRROR_BATCH_SIZE) {
     await probe(pending.slice(i, i + MIRROR_BATCH_SIZE));
@@ -172,9 +249,7 @@ async function fetchBundle({ minutes = 60, target, source = 'live', limits, hist
     scenario=tostring(LogsAttributes['demo.scenario']), outcome=tostring(LogsAttributes['outcome']),
     runId=tostring(LogsAttributes['demo.run_id'])
 | ${combined ? 'top 100000 by ts desc' : 'take 100000'}`;
-  const metrics = `OTELMetrics
-| where Timestamp > ago(${window}m) and isempty(ResourceAttributes['aiops.collector'])${combined ? `
-| where not(tobool(ResourceAttributes['demo.synthetic']) == true and tostring(ResourceAttributes['deployment.environment.name']) == 'demo' and isempty(ResourceAttributes['k8s.cluster.name']))` : ''}
+  const metrics = `${metricInput(window, combined)}
 | summarize sumValue=sum(MetricValue), avgValue=avg(MetricValue), description=any(MetricDescription)
     by t=bin(Timestamp, 1m), name=MetricName, unit=MetricUnit, type=MetricType, service=${ATTRS.service},
     scenario=tostring(MetricAttributes['demo.scenario']), outcome=tostring(MetricAttributes['outcome'])
@@ -184,8 +259,7 @@ async function fetchBundle({ minutes = 60, target, source = 'live', limits, hist
     query(logs, target),
     query(metrics, target),
     history ?? fetchHistory({ target, historyDays, query }),
-    // Combined detail prefers OTel for matching requests, but both panels need their own copy.
-    combined ? fetchRequestSummaries(target, window, query) : undefined,
+    combined ? fetchSummaries(target, window, query) : undefined,
   ]);
   if (combined && (spanRows.some((row) => !['OTELTraces', 'AppRequests'].includes(row.source) || !row.service || !row.startTime
     || !Number.isFinite(row.durationMs) || row.durationMs < 0 || (row.spanKind === 'SPAN_KIND_SERVER' && !row.status))
@@ -195,12 +269,12 @@ async function fetchBundle({ minutes = 60, target, source = 'live', limits, hist
     throw new Error('Incomplete combined telemetry evidence. Check Eventhouse columns and values.');
   }
   // OTel-only detail already has every request unless the span query hit its limit.
-  const requestSummaries = !combined && spanRows.length >= SPAN_LIMIT
-    ? await fetchRequestSummaries(target, window, query) : sourceSummaries;
+  const summaries = !combined && spanRows.length >= SPAN_LIMIT
+    ? await fetchSummaries(target, window, query) : sourceSummaries;
   const generatedAt = new Date().toISOString();
   const bundle = buildBundle({
     spans: spanRows,
-    requestSummaries,
+    requestSummaries: summaries?.inputs,
     logs: logRows,
     metrics: metricRows,
     history: historyValue,
@@ -210,7 +284,10 @@ async function fetchBundle({ minutes = 60, target, source = 'live', limits, hist
     combined,
     limits,
   });
-  if (combined && source === 'live') bundle.mirrorInventory = await fetchMirrorInventory(target, bundle, query);
+  if (combined && source === 'live') {
+    bundle.signalCounts = summaries.counts;
+    bundle.mirrorInventory = await fetchMirrorInventory(target, bundle, query);
+  }
   return bundle;
 }
 
