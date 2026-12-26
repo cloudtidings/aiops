@@ -14,7 +14,9 @@ Azure resource.
 Run it with Bash (Git Bash on Windows), not `source`. It uses the existing
 Azure CLI login and individual Python deployment tools. It does not sign you
 in. When deploying both apps and SRE grants, it can fill missing
-[ledger credentials](#sre-ledger-credentials) and [SRE Agent settings](#sre-agent-settings).
+[ledger credentials](#sre-ledger-credentials) and run the
+[guided SRE Agent integration](#sre-agent-settings). A pending SRE integration
+exits with code `3` and prints a command to resume without redeploying.
 
 Bash reads the full setup script before the first prompt or deployment step.
 Edits to `setup.sh` take effect on the next run. Keep the other deployment
@@ -626,7 +628,7 @@ access is verified:
 | `ENABLE_SRE_AGENT` | Provisions and verifies the Azure SRE Agent in the monitoring group. Interactive setup retrieves the plan digest and region for [your approval](#sre-agent-approval-and-identity). The SRE portal gates remain separate. |
 | `ENABLE_DATA_AGENT`, `ENABLE_OPS_AGENT` | Install prerequisite monitoring/SRE KQL and deploy the requested Fabric agents. Require Node.js 24+ and the OpenTelemetry schema, not a populated mirror. Operations Agent defaults to `true` and stays [stopped pending portal review](sre-agent.md#6-operations-agent). |
 | `OPS_AGENT_PROFILE` | Azure CLI directory for the Operations Agent user, not a username. Leave blank to use the current user. Required when the deployment login is a service principal and `ENABLE_OPS_AGENT=true`. |
-| `ENABLE_SRE_GRANTS` | Installs prerequisite KQL and grants ledger writer and agent reader access. Supply the [ledger app's client ID](sre-agent.md#register-the-sre-ledger-writer) in `SRE_LEDGER_CLIENT_ID`. Setup discovers `SRE_AGENT_IDENTITY_CLIENT_ID` when provisioning the agent. With `ENABLE_APPS=true`, it also [sets up the ledger credentials](#sre-ledger-credentials). |
+| `ENABLE_SRE_GRANTS` | Installs prerequisite KQL and verifies ledger writer and agent reader grants, adding missing ones. Supply the [ledger app's client ID](sre-agent.md#register-the-sre-ledger-writer) in `SRE_LEDGER_CLIENT_ID`. Setup discovers `SRE_AGENT_IDENTITY_CLIENT_ID` when provisioning the agent. With `ENABLE_APPS=true`, it also [sets up the ledger credentials](#sre-ledger-credentials) and [checks the integration](#sre-agent-settings). |
 
 All Azure Monitor stages require `AZURE_DEPLOYMENT_APP_ID`,
 `LOG_ANALYTICS_RESOURCE_GROUP` and `LOG_ANALYTICS_WORKSPACE`. The connection
@@ -680,8 +682,8 @@ They check the URL against the agent, enabled state, Review mode and RTI prompt
 without printing the URL or creating, editing or invoking the trigger.
 `RTI prompt differs` means the trigger exists. [Test the Eventhouse connector
 and all six Kusto tools](sre-agent.md#3-azure-sre-agent-portal-configuration-portal-gate)
-before adapting it under **Automation > HTTP triggers**. A person must still
-verify Review mode and configure Rayfin.
+before approving a prompt update in guided setup. A person must still verify
+Review mode. ARM provisioning alone does not verify RTI AIOps integration.
 
 For a **new agent only**, the approved deployment verifies the signed-in
 human creator against Azure and ensures **SRE Agent Administrator** on that
@@ -723,41 +725,55 @@ Entra and Rayfin for partial changes before retrying.
 #### SRE Agent settings
 
 With `ENABLE_APPS=true` and `ENABLE_SRE_GRANTS=true`, `bash setup.sh --interactive`
-offers to fill the remaining settings on the same active RTI AIOps item after
-the ledger step. It lists names, not stored values. Skip an input to leave it
-unset. To repair an existing item without redeploying, use **Settings > Agent
-setup** in RTI AIOps and run its masked command from the repository root.
+runs [guided integration](sre-agent.md#guided-integration) at the end of the
+selected deployment stages. Use an Azure CLI **user** login in the target
+tenant and subscription, the same active Rayfin item and an interactive
+terminal. The installer checks the selected agent, Eventhouse schema, recent
+logs and requests, and actual database grants before offering these steps:
 
-- **Operators:** enter approved Fabric sign-in emails separated by commas at
-  the hidden `SRE_OPERATORS` prompt. A single email is enough. An `@domain`
-  entry admits the entire domain. Neither `*` nor `authenticated` is valid.
-- **HTTP trigger:** [test the connector and all six tools](sre-agent.md#3-azure-sre-agent-portal-configuration-portal-gate)
-  first. With a user Azure CLI login, setup checks the named trigger. It skips
-  this step if the trigger is not unique, enabled, in Review or using the RTI
-  prompt. Copy **Trigger URL** from the portal into the hidden prompt. The
-  exact URL must match the agent and trigger. Only after you verify **Review**
-  there and type `REVIEW` can setup write the host-and-ID attestation, last.
-  It never creates, edits or invokes the trigger.
-- **Caller:** specify the dedicated `SRE_CALLER_CLIENT_ID`, or verify the unique
-  `<agent-name>-trigger-caller` registration suggested by setup. If none is
-  found, `CREATE` immediately registers a single-tenant app and its service
-  principal. `USE` selects the verified app. Setup requires no interactive
-  redirects and an enabled application service principal. Approve
-  [thread read and write access](sre-agent.md#register-the-trigger-caller)
-  separately; setup grants no caller roles.
+1. **Operators and caller.** At the masked `SRE_OPERATORS` prompt, enter
+   approved Fabric sign-in emails separated by commas. An `@domain` entry
+   admits the entire domain. Specify the dedicated `SRE_CALLER_CLIENT_ID` or
+   inspect the unique `<agent-name>-trigger-caller` match. `CREATE` registers
+   a missing single-tenant app and service principal. `USE` selects the
+   verified app. `SAVE` adds only missing settings. If both caller settings
+   are absent, setup appends a 365-day `SRE_CALLER_RAYFIN` credential, uploads
+   it via stdin and attempts to revoke only that new key if upload fails.
+2. **Connector and tools.** [Create or verify the connector in the portal](sre-agent.md#3-azure-sre-agent-portal-configuration-portal-gate).
+   Confirm the exact database, managed identity, hidden visibility and
+   **Connected** test. `INSTALL` fills empty custom instructions and installs
+   missing bounded Kusto tools. Test all six and confirm their attachments.
+3. **Trigger and access.** Approve a first Review trigger or a prompt-only
+   repair of the named trigger. Confirm **On** and **Review** in the portal.
+   `GRANT` separately authorizes [thread read/write](sre-agent.md#register-the-trigger-caller)
+   on this agent only, not the resource group. Setup reads changes back
+   before offering to save the verified `SRE_TRIGGER_URL` and the derived
+   `SRE_TRIGGER_REVIEW_VERIFIED` record, last. It never invokes the trigger.
+4. **Runtime.** When prompted, sign in as an approved operator in the selected
+   RTI AIOps app. Open **Settings > Agent setup > Check again** and enter
+   the new five-minute **Installer check** code in the terminal. Secret
+   names alone cannot verify values, caller credentials or ledger access.
 
-`SAVE` confirms the listed Rayfin writes. If both caller settings are missing,
-setup appends a 365-day `SRE_CALLER_RAYFIN` password, uploads it via stdin and
-attempts to revoke only that new key if upload fails. The same Graph and
-Rayfin permissions as for the ledger are required on the caller app. If just
-one caller setting exists, use **Agent setup** to repair the pair. Existing
-settings are never rotated. Verify the result with **Check again**.
+The Graph and Rayfin permissions described for the ledger also apply to the
+caller. Setup never rotates existing settings. To repair invalid values or
+an incomplete caller pair, use the masked command in **Settings > Agent setup**.
 
 For unattended `--apply`, supplying `SRE_OPERATORS` in the setup environment
 opts in to filling that list. Also supply `SRE_CALLER_CLIENT_ID` to seed the
 caller pair from that exact existing registration. Unattended setup never
 selects an app by name, creates registrations or sets the trigger or Review
 record. Do not supply a caller password, trigger URL or attestation to the installer.
+The final integration check is read-only and remains **pending** without
+operator confirmations. A service-principal deployment also needs a user to
+finish the guided steps.
+
+**Resume:** exit `3` means SRE integration is incomplete, not that the
+deployment rolled back. Run the printed `--stage integrate --apply` command
+from the repository root. Replace `--apply` with `--live --interactive` to
+verify without writes. If only SRE infrastructure stages were selected,
+their successful exit does **not** mean the app is integrated. Setup omits
+the completion message for partial SRE setup, pending SRE or Data Agent
+checks, or a pending catalog sync.
 
 #### AKS provisioning
 
@@ -1269,8 +1285,8 @@ With `ENABLE_AZMON_CATALOG=true`, `setup.sh` scans the **entire source** twice:
    does not mean the final scan ran. A failure in a later stage such as AKS
    prevents that scan. When it runs, setup registers newly available tables
    and reports how many it verified. If the first sync is still pending,
-   discovery is empty or tables are still materializing, **setup exits
-   successfully with a warning** and prints sync instructions. For a partial
+   discovery is empty or tables are still materializing, **the catalog stage
+   warns without failing** and prints sync instructions. For a partial
    sync it also lists the pending table names.
 
 The monitoring preflight checks `AppRequests`, `AppTraces` and `ContainerLogV2`
