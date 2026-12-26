@@ -13,8 +13,8 @@ Azure resource.
 [`setup.sh`](../setup.sh) orchestrates the core deployment and optional integrations.
 Run it with Bash (Git Bash on Windows), not `source`. It uses the existing
 Azure CLI login and individual Python deployment tools. It does not sign you
-in. When deploying both apps and SRE grants, it can create a missing
-[ledger credential](#sre-ledger-credentials).
+in. When deploying both apps and SRE grants, it can fill missing
+[ledger credentials](#sre-ledger-credentials) and [SRE Agent settings](#sre-agent-settings).
 
 Bash reads the full setup script before the first prompt or deployment step.
 Edits to `setup.sh` take effect on the next run. Keep the other deployment
@@ -267,7 +267,7 @@ record and Rayfin sign-in before retrying. Do not edit the registry by hand.
 A new item has its own hosting URL and does not inherit Rayfin secrets.
 Use the [new hosting URL](mock-apps.md#deploy-to-fabric-with-rayfin) and
 configure the required secrets on that item. The [ledger step](#sre-ledger-credentials)
-only fills its three settings when enabled.
+and [agent setup](#sre-agent-settings) keep existing values.
 
 #### Permission checks
 
@@ -718,9 +718,46 @@ writes are not tested by `--check-permissions`.
 Reruns keep existing values. Rayfin exposes names, not values, so setup cannot
 check existing credentials or rotate them at expiry. Rotate before the reported
 date. If upload fails, setup attempts to revoke only the new password. Check
-Entra and Rayfin for partial changes before retrying. The [caller credentials,
-trigger URL, operators and Review-mode verification](sre-agent.md#4-rayfin-app-and-secrets)
-stay manual.
+Entra and Rayfin for partial changes before retrying.
+
+#### SRE Agent settings
+
+With `ENABLE_APPS=true` and `ENABLE_SRE_GRANTS=true`, `bash setup.sh --interactive`
+offers to fill the remaining settings on the same active RTI AIOps item after
+the ledger step. It lists names, not stored values. Skip an input to leave it
+unset. To repair an existing item without redeploying, use **Settings > Agent
+setup** in RTI AIOps and run its masked command from the repository root.
+
+- **Operators:** enter approved Fabric sign-in emails separated by commas at
+  the hidden `SRE_OPERATORS` prompt. A single email is enough. An `@domain`
+  entry admits the entire domain. Neither `*` nor `authenticated` is valid.
+- **HTTP trigger:** [test the connector and all six tools](sre-agent.md#3-azure-sre-agent-portal-configuration-portal-gate)
+  first. With a user Azure CLI login, setup checks the named trigger. It skips
+  this step if the trigger is not unique, enabled, in Review or using the RTI
+  prompt. Copy **Trigger URL** from the portal into the hidden prompt. The
+  exact URL must match the agent and trigger. Only after you verify **Review**
+  there and type `REVIEW` can setup write the host-and-ID attestation, last.
+  It never creates, edits or invokes the trigger.
+- **Caller:** specify the dedicated `SRE_CALLER_CLIENT_ID`, or verify the unique
+  `<agent-name>-trigger-caller` registration suggested by setup. If none is
+  found, `CREATE` immediately registers a single-tenant app and its service
+  principal. `USE` selects the verified app. Setup requires no interactive
+  redirects and an enabled application service principal. Approve
+  [thread read and write access](sre-agent.md#register-the-trigger-caller)
+  separately; setup grants no caller roles.
+
+`SAVE` confirms the listed Rayfin writes. If both caller settings are missing,
+setup appends a 365-day `SRE_CALLER_RAYFIN` password, uploads it via stdin and
+attempts to revoke only that new key if upload fails. The same Graph and
+Rayfin permissions as for the ledger are required on the caller app. If just
+one caller setting exists, use **Agent setup** to repair the pair. Existing
+settings are never rotated. Verify the result with **Check again**.
+
+For unattended `--apply`, supplying `SRE_OPERATORS` in the setup environment
+opts in to filling that list. Also supply `SRE_CALLER_CLIENT_ID` to seed the
+caller pair from that exact existing registration. Unattended setup never
+selects an app by name, creates registrations or sets the trigger or Review
+record. Do not supply a caller password, trigger URL or attestation to the installer.
 
 #### AKS provisioning
 

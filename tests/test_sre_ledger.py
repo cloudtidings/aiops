@@ -95,6 +95,28 @@ class AgentSetupTests(unittest.TestCase):
         self.assertEqual(set(self.saved), {agents.CALLER, agents.PASSWORD, agents.OPERATORS})
         self.assertNotIn(self.operator, self.output.getvalue())
 
+    def test_caller_registration_requires_explicit_approval_and_creates_no_roles(self):
+        self.matches = []
+        self.run_setup(verified=False, hidden=[""], answers=[""])
+        self.assertFalse(self.saved)
+        self.assertFalse(self.graph)
+        reads = self.azure_cli
+        writes = []
+
+        def provision(*args):
+            if args[2] == "create":
+                writes.append(args)
+                return {"displayName": "sre-aiops-trigger-caller", "appId": self.caller}
+            return reads(*args)
+
+        with patch.object(self, "azure_cli", provision):
+            self.run_setup(verified=False, hidden=[""], answers=["CREATE", "USE", "SAVE"])
+        self.assertEqual(writes, [
+            ("ad", "app", "create", "--display-name", "sre-aiops-trigger-caller", "--sign-in-audience", "AzureADMyOrg"),
+            ("ad", "sp", "create", "--id", self.caller),
+        ])
+        self.assertEqual(set(self.saved), {agents.CALLER, agents.PASSWORD})
+
     def test_unverified_trigger_and_partial_credential_remain_untouched(self):
         self.names.add(agents.CALLER)
         self.run_setup(verified=False, hidden=[self.operator], answers=["SAVE"])

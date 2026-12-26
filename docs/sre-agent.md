@@ -324,8 +324,9 @@ Deliberately **not** created by the script, and so manual gates:
 - **The HTTP trigger** and its Review run mode (data plane, not ARM), the Kusto
   tools, and the Application Insights log configuration of the agent (optional).
 - **The trigger caller role, the Entra applications and secrets.** The separate
-  [main installer](deployment.md#sre-ledger-credentials) handles the ledger
-  credential when deploying the apps and SRE grants together.
+  [main installer](deployment.md#sre-agent-settings) can register a missing
+  caller and set caller and ledger credentials when deploying the apps and SRE
+  grants together. It never grants the caller a role.
 
 Then print the remaining reviewed commands:
 
@@ -361,8 +362,9 @@ If a new registration has no service principal, create it once with
 `az ad sp create --id $callerClientId` after approval, then repeat the lookup.
 Use **`objectId`** for the Azure role assignment (`--assignee-object-id` with
 `--assignee-principal-type ServicePrincipal`), not the app registration's
-object ID. Use **`clientId`** for `SRE_CALLER_CLIENT_ID` in Rayfin. Create the
-caller credential separately and enter its value only at the
+object ID. Use **`clientId`** for `SRE_CALLER_CLIENT_ID` in Rayfin.
+[Interactive setup](deployment.md#sre-agent-settings) can generate the missing
+credential and store it directly. For manual setup, enter its value only at the
 [masked Rayfin prompt](#4-rayfin-app-and-secrets).
 
 The [HTTP trigger](https://learn.microsoft.com/azure/sre-agent/http-triggers)
@@ -404,8 +406,8 @@ prompt. `UNVERIFIED` includes missing, ambiguous or unreadable triggers and
 configuration differences. For example, `On; Review; RTI prompt differs`
 means the trigger exists but is not configured for this hand-off. Follow
 [step 3](#3-azure-sre-agent-portal-configuration-portal-gate) rather than creating
-a duplicate. Setup does not print the URL, ID or remote prompt, test the tools,
-compare Rayfin secret values or set `SRE_TRIGGER_REVIEW_VERIFIED`.
+a duplicate. The read-only checks do not print the URL, ID or remote prompt, test
+the tools, compare Rayfin secret values or set `SRE_TRIGGER_REVIEW_VERIFIED`.
 
 `view threads=granted; chat=not granted` means the user has
 `Microsoft.App/agents/threads/read` but not `Microsoft.App/agents/threads/write`.
@@ -552,11 +554,14 @@ and six bounded tools below.
 
 ### 4. Rayfin app and secrets
 
-Build, test and deploy as for the rest of the app
-(see [Fabric apps](mock-apps.md)), then set the remaining secrets with the
-printed commands. If the [installer configured the ledger](deployment.md#sre-ledger-credentials),
-skip the tenant, ledger and Eventhouse settings it filled. The caller ID and
-secret, trigger URL, operators and human Review attestation remain manual.
+Use [interactive setup](deployment.md#sre-agent-settings) for a new deployment,
+or **Settings > Agent setup** in an existing RTI AIOps app for the masked
+repair command. Verify its target and run it from the repository root.
+Both helpers derive the attestation from the URL after you personally verify
+the exact trigger in the portal and type `REVIEW`. Do not enter `true`, the
+trigger display name or just the ID. The repair command can replace values;
+the installer only fills missing settings. Use the manual commands below
+only for settings that still need attention.
 The first manual deployment creates the item **`rti-aiops-app`** with
 `up -n --workspace-id <id> --item-name rti-aiops-app` and then the same without
 `-n`, from `apps/rti-aiops` only; stop if the dry run names `rti-oncall`.
