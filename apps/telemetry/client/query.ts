@@ -1,4 +1,24 @@
-import type { LogEntry, ServicePoint, TelemetryBundle, TraceSummary } from './types';
+import type { LogEntry, MirrorInventory, ServicePoint, TelemetryBundle, TraceSummary } from './types';
+
+export const MIRROR_METRICS = {
+  AzureMetrics: { service: 'Resource', name: 'MetricName', value: 'Total', unit: 'UnitName' },
+  InsightsMetrics: { service: 'Computer', name: 'Name', value: 'Val' },
+  AppMetrics: { service: 'AppRoleName', name: 'Name', value: 'Sum' },
+};
+
+export type MirrorAvailability = 'registered' | 'unregistered' | 'unavailable';
+
+export function mirrorAvailability(inventory?: MirrorInventory) {
+  function status(names: string[]): MirrorAvailability {
+    if (inventory?.state !== 'ready' || names.some((name) => inventory.failed.includes(name))) return 'unavailable';
+    return names.some((name) => inventory.registered.includes(name)) ? 'registered' : 'unregistered';
+  }
+  return {
+    requests: status(['AppRequests']),
+    logs: status(['AppTraces', 'ContainerLogV2']),
+    metrics: status(Object.keys(MIRROR_METRICS)),
+  };
+}
 
 /** Parsed free-text and `key:value` terms; `-key:value` negates, `key:a,b` matches any value. */
 export interface ParsedQuery {

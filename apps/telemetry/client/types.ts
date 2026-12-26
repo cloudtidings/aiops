@@ -193,7 +193,7 @@ export interface TelemetryHistory {
 }
 
 export interface TelemetryBundle {
-  observations?: Record<'requests' | 'logs' | 'metrics' | 'history', Observation>;
+  observations?: Record<'requests' | 'logs' | 'metrics' | 'history', Observation | 'unavailable'>;
   schemaVersion: 1;
   source: 'live' | 'snapshot';
   generatedAt: string;

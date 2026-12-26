@@ -1,5 +1,6 @@
 import { buildBundle, buildHistory } from './bundle.mjs';
 import { ConnectRequiredError, MIRROR_TABLES_KQL } from './client/kusto-browser.ts';
+import { MIRROR_METRICS, mirrorAvailability } from './client/query.ts';
 
 const MAX_MINUTES = 360;
 const SPAN_LIMIT = 80_000;
@@ -112,22 +113,18 @@ async function fetchSummaries(target, minutes, query) {
   const counts = readSignalCounts(rows.filter((row) => row.records != null));
   if (combined) {
     for (const source of ['OTELTraces', 'AppRequests']) {
-      const observed = inputs.filter((row) => row.source === source).reduce((n, row) => n + row.requests, 0);
-      const counted = counts.find((row) => row.source === source)?.records ?? 0;
+      const services = inputs.filter((row) => row.source === source);
+      const counted = counts.find((row) => row.source === source);
+      const excluded = services.reduce((n, row) => n + row.requests, 0) - (counted?.records ?? 0);
+      const excludedErrors = services.reduce((n, row) => n + row.errors, 0) - (counted?.errors ?? 0);
       // The preferred copy always survives deduplication; a mirrored copy may not.
-      if (counted > observed || (source === 'OTELTraces' && counted !== observed)) {
+      if (excluded < 0 || excludedErrors < 0 || excludedErrors > excluded || (source === 'OTELTraces' && excluded !== 0)) {
         throw new Error('Incomplete combined request counts. Check the monitoring functions.');
       }
     }
   }
   return { inputs, counts };
 }
-
-const MIRROR_METRICS = {
-  AzureMetrics: { service: 'Resource', name: 'MetricName', value: 'Total', unit: 'UnitName' },
-  InsightsMetrics: { service: 'Computer', name: 'Name', value: 'Val' },
-  AppMetrics: { service: 'AppRoleName', name: 'Name', value: 'Sum' },
-};
 
 function mirrorSamples(name, minutes) {
   const input = `external_table('${name}')
@@ -286,7 +283,16 @@ async function fetchBundle({ minutes = 60, target, source = 'live', limits, hist
   });
   if (combined && source === 'live') {
     bundle.signalCounts = summaries.counts;
-    bundle.mirrorInventory = await fetchMirrorInventory(target, bundle, query);
+    const inventory = await fetchMirrorInventory(target, bundle, query);
+    bundle.mirrorInventory = inventory;
+    if (summaries.counts.some((row) => 'unclassified' in row)) bundle.observations.logs = 'observed';
+    if (summaries.counts.some((row) => row.source === 'OTELMetrics')
+      || (inventory.state === 'ready' && inventory.samples.some((row) => row.metricRecords != null))) {
+      bundle.observations.metrics = 'observed';
+    }
+    for (const [signal, status] of Object.entries(mirrorAvailability(inventory))) {
+      if (status === 'unavailable' && bundle.observations[signal] === 'no-data') bundle.observations[signal] = 'unavailable';
+    }
   }
   return bundle;
 }

@@ -34,7 +34,7 @@ function countSignals(counts: SignalCount[], samples: MirrorSample[] = []) {
 }
 
 function signalType(row: SourceRow) {
-  if ('requests' in row) return 'Requests';
+  if ('requests' in row || row.source === 'AppRequests') return 'Requests';
   if ('body' in row || row.source === 'AppTraces' || row.source === 'ContainerLogV2') return 'Logs';
   if ('name' in row || row.metricRecords != null) return 'Metrics';
   return 'Other';

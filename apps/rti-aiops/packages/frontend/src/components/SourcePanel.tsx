@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Activity, CircleAlert, Cloud, Database, Gauge, List, Logs } from 'lucide-react';
-import { formatClock, formatPercent } from '@telemetry';
+import { formatClock, formatPercent, mirrorAvailability, type MirrorAvailability } from '@telemetry';
 import type { telemetryOverview, SourceRow } from '../lib/evidence';
 import { href, paths } from '../lib/router';
 import { Card, Kpi } from './ui';
@@ -15,24 +15,22 @@ export function Reading({ row }: { row: SourceRow }) {
   return <>{row.name} <span className="detail">{row.value} {row.unit}</span></>;
 }
 
-function count(value: number, unavailable = false) {
-  return value ? value.toLocaleString() : unavailable ? 'Unavailable' : 'No data';
+function count(value: number, state?: MirrorAvailability) {
+  if (value) return value.toLocaleString();
+  if (state === 'unregistered') return 'Not registered';
+  return state === 'unavailable' ? 'Unavailable' : 'No data';
 }
 
 function SourceRowCounts({ counts, mirror }: { counts: Counts; mirror?: Overview['mirror'] }) {
-  const inventory = mirror?.inventory;
-  const failed = inventory?.state === 'ready' ? inventory.failed : [];
-  const logsUnavailable = failed.includes('AppTraces') || failed.includes('ContainerLogV2');
-  const metricsUnavailable = !!mirror && (inventory?.state !== 'ready' || failed.some((name) => ['AppMetrics', 'AzureMetrics', 'InsightsMetrics'].includes(name)));
+  const availability = mirror ? mirrorAvailability(mirror.inventory) : undefined;
   return (
     <tr>
       <td data-label="Source">{mirror ? <><Cloud size={14} aria-hidden /> Azure Monitor mirror</> : <><Database size={14} aria-hidden /> OpenTelemetry</>}</td>
-      <td data-label="Requests" className="num">{mirror?.unregistered.includes('AppRequests') ? 'Not registered'
-        : mirror?.totals.requests && !counts.requests ? '0 counted' : count(counts.requests, failed.includes('AppRequests'))}</td>
+      <td data-label="Counted requests" className="num">{mirror?.totals.requests && !counts.requests ? '0 counted' : count(counts.requests, availability?.requests)}</td>
       <td data-label="Failed" className="num">{counts.requests ? counts.errors.toLocaleString() : '-'}</td>
-      <td data-label="Log records" className="num">{count(counts.logs, logsUnavailable)}</td>
-      <td data-label="Metric records" className="num">{count(counts.metrics, metricsUnavailable)}</td>
-      <td data-label="Latest (UTC)">{counts.latest ? <time dateTime={counts.latest}>{formatClock(counts.latest, false)}</time> : '-'}</td>
+      <td data-label="Log records" className="num">{count(counts.logs, availability?.logs)}</td>
+      <td data-label="Metric records" className="num">{count(counts.metrics, availability?.metrics)}</td>
+      <td data-label="Latest counted (UTC)">{counts.latest ? <time dateTime={counts.latest}>{formatClock(counts.latest, false)}</time> : '-'}</td>
     </tr>
   );
 }
@@ -42,18 +40,19 @@ export function SourceCoverage({ overview }: { overview: Overview }) {
   const inventory = mirror?.inventory;
   const totals = measured?.total;
   const excluded = measured && mirror ? mirror.totals.requests - measured.mirror.requests : 0;
-  const partial = mirror && (inventory?.state !== 'ready' || inventory.failed.length > 0);
+  const availability = mirrorAvailability(inventory);
+  const partial = (signal: keyof typeof availability) => availability[signal] === 'unavailable' ? 'unavailable' : undefined;
   return (
     <>
       {totals && (
         <div className="kpis">
-          <Kpi icon={Activity} label="Requests" value={count(totals.requests)} hint="Matching trace and span IDs counted once" tone="brand" />
-          <Kpi icon={CircleAlert} label="Failed requests" value={totals.requests ? totals.errors.toLocaleString() : 'No data'}
+          <Kpi icon={Activity} label="Requests" value={count(totals.requests, partial('requests'))} hint="Matching trace and span IDs counted once" tone="brand" />
+          <Kpi icon={CircleAlert} label="Failed requests" value={totals.requests ? totals.errors.toLocaleString() : count(0, partial('requests'))}
             hint={totals.requests ? `${formatPercent(totals.errors / totals.requests)} error rate` : 'No request observations'} />
-          <Kpi icon={Logs} label="Log records" value={count(totals.logs)}
+          <Kpi icon={Logs} label="Log records" value={count(totals.logs, partial('logs'))}
             hint={totals.logs ? `${totals.errorLogs.toLocaleString()} error or fatal, ${totals.unclassified.toLocaleString()} unclassified` : 'No normalized logs'} />
-          <Kpi icon={Gauge} label="Metric records" value={count(totals.metrics, !!partial)}
-            hint={partial ? 'Partial coverage' : 'Records, not a sum of metric values'} />
+          <Kpi icon={Gauge} label="Metric records" value={count(totals.metrics, partial('metrics'))}
+            hint={partial('metrics') ? 'Partial coverage' : 'Records, not a sum of metric values'} />
         </div>
       )}
       <Card title="Source coverage" className="source-panel" icon={Database}
@@ -63,8 +62,8 @@ export function SourceCoverage({ overview }: { overview: Overview }) {
         {measured ? (
           <div className="table-wrap">
             <table className="table table--cards" aria-label="Measurements by telemetry source">
-              <thead><tr><th scope="col">Source</th><th scope="col" className="num">Requests</th><th scope="col" className="num">Failed</th>
-                <th scope="col" className="num">Log records</th><th scope="col" className="num">Metric records</th><th scope="col">Latest (UTC)</th></tr></thead>
+              <thead><tr><th scope="col">Source</th><th scope="col" className="num">Counted requests</th><th scope="col" className="num">Failed</th>
+                <th scope="col" className="num">Log records</th><th scope="col" className="num">Metric records</th><th scope="col">Latest counted (UTC)</th></tr></thead>
               <tbody>
                 <SourceRowCounts counts={measured.otel} />
                 <SourceRowCounts counts={measured.mirror} mirror={mirror} />
