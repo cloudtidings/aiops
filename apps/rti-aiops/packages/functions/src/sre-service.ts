@@ -20,6 +20,7 @@ export interface SreEnv {
   userId: string;
   email: string | undefined;
   workspaceId: string;
+  appId?: string;
   fabricToken: () => string;
   fetcher?: Fetcher;
   now?: () => number;
@@ -141,12 +142,21 @@ export class SreAgentService {
       reach(config.caller.triggerScope), reach(DATA_PLANE_SCOPE),
       this.agentLink(config.dataAgentName, 'DataAgent'), this.agentLink(config.operationsAgentName, 'OperationsAgent'),
     ]);
+    // Match the installer's selected targets without returning identifiers, URLs or credentials.
+    const { workspaceId, appId } = this.env;
+    let setupCheck: string | undefined;
+    if (state === 'ready' && callerCredential && canRefresh && appId && GUID.test(appId) && GUID.test(workspaceId)) {
+      const at = Math.floor(this.now() / 1000);
+      const target = ['sre-setup-v1', at, config.tenantId, workspaceId.toLowerCase(), appId.toLowerCase(),
+        config.caller.clientId, config.ledger.clientId, config.trigger.url, config.kusto.uri, config.kusto.database];
+      setupCheck = `${at}-${sha(JSON.stringify(target)).slice(0, 16)}`;
+    }
     return {
       ok: true, operation: 'status',
       status: {
         contract: SRE_CONTRACT_VERSION, configured: true, missing: [], operatorAllowed: true, agentHost: config.trigger.host,
         database: config.kusto.database, ledger: state, callerCredential, canRefresh, threadLinkTemplate: config.threadLinkTemplate,
-        maxPerHour: config.maxPerHour, dataAgent, operationsAgent,
+        maxPerHour: config.maxPerHour, dataAgent, operationsAgent, setupCheck,
       },
     };
   }

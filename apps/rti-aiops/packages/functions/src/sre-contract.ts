@@ -121,6 +121,8 @@ export interface SreStatus {
   canRefresh: boolean;
   /** The caller credential can obtain the trigger token. */
   callerCredential: boolean;
+  /** Short-lived installer comparison code, only after all runtime checks pass. Not a credential. */
+  setupCheck?: string;
   /** Portal thread link with one {threadId} placeholder, already validated by the function. */
   threadLinkTemplate: string | null;
   maxPerHour: number;

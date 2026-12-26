@@ -30,8 +30,9 @@ export function envFromInvocation(ctx: SreInvocation, overrides: Partial<SreEnv>
     email = undefined;
   }
   let workspaceId = '';
+  let appId = '';
   try {
-    workspaceId = appCoordinates(ctx.baseUrl).workspaceId;
+    ({ workspaceId, appId } = appCoordinates(ctx.baseUrl));
   } catch {
     workspaceId = '';
   }
@@ -40,6 +41,7 @@ export function envFromInvocation(ctx: SreInvocation, overrides: Partial<SreEnv>
     userId: String(ctx.user.id),
     email,
     workspaceId,
+    appId,
     fabricToken: () => ctx.Tokens.Fabric,
     ...overrides,
   };

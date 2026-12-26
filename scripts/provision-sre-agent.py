@@ -6,8 +6,8 @@ identity, Reader / Monitoring Reader / Log Analytics Reader on that resource gro
 Microsoft.App/agents@2026-07-01 resource with actionConfiguration.mode Review and accessLevel Low.
 After creation only, grant SRE Agent Administrator on the agent to its verified human creator.
 Nothing here can select Autonomous mode or High access. It never creates the resource group, a
-connector, an HTTP trigger, a credential or a role for the trigger caller; those stay manual gates
-in docs/sre-agent.md. Writes need --apply, the digest of the reviewed template and a typed
+connector, an HTTP trigger, a credential or a role for the trigger caller; see the separate
+integration stage in docs/sre-agent.md. Writes need --apply, the digest of the reviewed template and a typed
 region approval. An ambiguous deployment outcome is never retried.
 """
 import argparse
@@ -294,8 +294,8 @@ def trigger_name():
 GATES = (
     'SRE Agent Administrator allows management and action approval. No user role is granted on updates, adoption '
     'or service principal deployments.',
-    'Manual after provisioning (docs/sre-agent.md): test the Azure Data Explorer connector for the selected database '
-    '(mandatory, hidden from the meta agent) and Kusto tools before configuring the trigger, caller role and secrets.',
+    'After provisioning (docs/sre-agent.md): test the Azure Data Explorer connector for the selected database '
+    '(mandatory, hidden from the meta agent) and Kusto tools before approving the trigger, caller role and secrets.',
     'No connector is created here because its tool-access and meta-agent visibility settings have no documented ARM property, so '
     'a connector made without them could expose raw tables to the agent.',
 )
@@ -310,7 +310,7 @@ def stage_plan(settings, args):
           + (f', model {settings.model[0]}/{settings.model[1]}' if settings.model else ', service default model'))
     print(f'  4. New agent only: grant SRE Agent Administrator to the verified signed-in human creator on {settings.agent_id} only.')
     print(f'  Verify (user login): check existing HTTP trigger {trigger_name()} under Automation > HTTP triggers. '
-          'Setup never creates, edits or invokes it. A person must confirm Review mode.')
+          'This ARM stage never creates, edits or invokes it. A person must confirm Review mode.')
     if args.setup_values:
         print(f'SRE_REVIEWED_SHA256={digest(settings)}')
         print(f'SRE_APPROVED_REGION={settings.location}')
@@ -385,20 +385,17 @@ def identity_state(runner, settings):
     return az_json(runner, ['identity', 'show', '--resource-group', settings.group, '--name', settings.identity, '--subscription', settings.subscription])
 
 
-def report_http_trigger(arm, agent_id, agent, unverified):
-    try:
-        name = trigger_name()
-    except Error as exc:
-        unverified(f'SRE HTTP trigger: {exc}')
-        return
-    label = f'SRE HTTP trigger {name}'
+def agent_origin(agent_id, agent):
     properties = agent.get('properties')
     endpoint = properties.get('agentEndpoint') if isinstance(properties, dict) else None
     if (str(agent.get('id')).lower() != agent_id.lower()
             or not isinstance(endpoint, str) or not AGENT_ENDPOINT.fullmatch(endpoint)):
-        unverified(f'{label}: cannot verify the agent endpoint. Check Automation > HTTP triggers in the portal.')
-        return
-    origin = endpoint.removesuffix('/')
+        raise Error('cannot verify the agent endpoint. Check Automation > HTTP triggers in the portal.')
+    return endpoint.removesuffix('/').lower()
+
+
+def trigger_inventory(arm, agent_id, agent):
+    origin = agent_origin(agent_id, agent)
     try:
         token = azure.bootstrap.azure_cli_token('https://azuresre.dev', subscription=arm.subscription, profile=arm.profile)
         request = urllib.request.Request(origin + '/api/v1/httptriggers', headers={'Authorization': 'Bearer ' + token})
@@ -406,33 +403,49 @@ def report_http_trigger(arm, agent_id, agent, unverified):
             items = json.load(response)
     except urllib.error.HTTPError as exc:
         exc.close()
-        unverified(f'{label}: listing triggers failed (HTTP {exc.code}). Check the signed-in user and portal access.')
-        return
-    except (Error, OSError, http.client.HTTPException):
-        unverified(f'{label}: cannot read the trigger list. Check Azure CLI sign-in and the SRE Agent data endpoint.')
-        return
-    except ValueError:
-        unverified(f'{label}: invalid response from the trigger list. Expected JSON.')
-        return
+        raise Error(f'listing triggers failed (HTTP {exc.code}). Check the signed-in user and portal access.') from exc
+    except (Error, OSError, http.client.HTTPException) as exc:
+        raise Error('cannot read the trigger list. Check Azure CLI sign-in and the SRE Agent data endpoint.') from exc
+    except ValueError as exc:
+        raise Error('invalid response from the trigger list. Expected JSON.') from exc
     if not isinstance(items, list) or not all(isinstance(t, dict) and isinstance(t.get('name'), str) for t in items):
-        unverified(f'{label}: invalid response from the trigger list. Check Automation > HTTP triggers.')
+        raise Error('invalid response from the trigger list. Check Automation > HTTP triggers.')
+    return items
+
+
+def checked_trigger_url(origin, trigger):
+    trigger_id = trigger.get('id')
+    if (not isinstance(trigger_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', trigger_id)
+            or trigger.get('triggerUrl') != f'{origin}/api/v1/httptriggers/trigger/{trigger_id}'):
+        raise Error('cannot confirm the trigger URL belongs to this agent and trigger ID.')
+    return trigger['triggerUrl']
+
+
+def report_http_trigger(arm, agent_id, agent, unverified):
+    label = 'SRE HTTP trigger'
+    try:
+        name = trigger_name()
+        label += ' ' + name
+        items = trigger_inventory(arm, agent_id, agent)
+    except Error as exc:
+        unverified(f'{label}: {exc}')
         return
     if not items:
         unverified(f'{label}: no HTTP triggers visible. Confirm the tenant, agent and access in Automation > HTTP triggers. '
                    'If none exists, test the Eventhouse connector and all six Kusto tools, then obtain approval '
-                   'for a first Review-mode trigger. Setup does not create it.')
+                   'for a first Review-mode trigger in the integration stage.')
         return
-    matches = [t for t in items if t['name'] == name]
-    if len(matches) != 1:
+    matches = [t for t in items if t['name'].casefold() == name.casefold()]
+    if len(matches) != 1 or matches[0]['name'] != name:
         reason = 'not found' if not matches else 'multiple matches'
         unverified(f'{label}: {reason}. Clear search and status filters in Automation > HTTP triggers and '
                    'check SRE_TRIGGER_NAME. Do not create a duplicate.')
         return
     trigger = matches[0]
-    trigger_id = trigger.get('id')
-    if (not isinstance(trigger_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', trigger_id)
-            or trigger.get('triggerUrl') != f'{origin}/api/v1/httptriggers/trigger/{trigger_id}'):
-        unverified(f'{label}: cannot confirm the trigger URL belongs to this agent and trigger ID.')
+    try:
+        url = checked_trigger_url(agent_origin(agent_id, agent), trigger)
+    except Error as exc:
+        unverified(f'{label}: {exc}')
         return
     enabled, mode, prompt = (trigger.get(key) for key in ('triggerEnabled', 'agentMode', 'agentPrompt'))
     if not isinstance(enabled, bool) or not isinstance(mode, str) or not isinstance(prompt, str):
@@ -449,7 +462,7 @@ def report_http_trigger(arm, agent_id, agent, unverified):
                f'RTI prompt {"matches" if same_prompt else "differs"}.')
     if enabled and review and same_prompt:
         print('PASS: ' + summary + ' Metadata only; a person must still confirm Review in the portal.')
-        return trigger['triggerUrl']
+        return url
     else:
         unverified(summary + ' After testing the Eventhouse connector and all six Kusto tools, review the existing trigger in Automation > HTTP triggers. '
                    'Print the expected prompt with python scripts/setup-sre-agent.py --stage trigger-prompt.')
@@ -478,43 +491,66 @@ def report_portal_access(arm, agent_id, unverified, *, agent=None):
                    'permissions. This check does not assign user roles.')
 
 
-def stage_verify(runner, settings, args):
-    require_live(settings, args)
-    _, user_login = preflight(runner, settings, args, adoption=False)
-    agent = read_agent(runner, settings)
+def verify_agent(agent, agent_id, identity, identity_id, cli):
+    scope = agent_id.rsplit(AGENT_PATH, 1)[0]
     properties = agent.get('properties') or {}
     action = properties.get('actionConfiguration') or {}
+    graph = properties.get('knowledgeGraphConfiguration') or {}
     problems = []
-    if properties.get('provisioningState') not in (None, 'Succeeded'):
-        problems.append(f'provisioningState is {properties.get("provisioningState")}')
+    if str(agent.get('id')).lower() != agent_id.lower():
+        raise Error('verify failed: the agent ID does not match the selected resource.')
+    for key, expected in (('provisioningState', 'Succeeded'), ('runningState', 'Running'), ('powerState', 'Running')):
+        if properties.get(key) != expected:
+            problems.append(f'{key} is not {expected}')
     if action.get('mode') != MODE:
         problems.append(f'run mode is {action.get("mode")}, not {MODE}')
     if action.get('accessLevel') != ACCESS_LEVEL:
         problems.append(f'access level is {action.get("accessLevel")}, not {ACCESS_LEVEL}')
-    identity = identity_state(runner, settings)
     client_id = identity.get('clientId') if isinstance(identity, dict) else None
     if not isinstance(client_id, str) or not GUID.fullmatch(client_id):
-        raise Error(f'verify failed: missing or invalid client ID for {settings.identity}.')
-    expected = f'{settings.scope}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/{settings.identity}'
+        raise Error('verify failed: missing or invalid client ID for the managed identity.')
+    principal = identity.get('principalId')
+    if (not isinstance(principal, str) or not GUID.fullmatch(principal)
+            or str(identity.get('id')).lower() != identity_id.lower()):
+        raise Error('verify failed: missing or mismatched identity or principal ID.')
     assigned = (agent.get('identity') or {}).get('userAssignedIdentities')
-    if not isinstance(assigned, dict) or not any(key.lower() == expected.lower() for key in assigned):
+    if (not isinstance(assigned, dict) or {key.lower() for key in assigned} != {identity_id.lower()}
+            or any(str(config.get('identity')).lower() != identity_id.lower() for config in (action, graph))):
         problems.append('the agent does not use the expected user-assigned identity')
-    granted = az_json(runner, ['role', 'assignment', 'list', '--assignee', identity.get('principalId', ''), '--scope', settings.scope,
-                               '--query', '[].roleDefinitionName'])
-    wanted = {role for role, _ in ROLES}
-    if wanted - set(granted or []):
-        problems.append('missing roles: ' + ', '.join(sorted(wanted - set(granted or []))))
-    if set(granted or []) - wanted:
-        problems.append('unexpected roles: ' + ', '.join(sorted(set(granted) - wanted)))
+    if [str(r).lower() for r in graph.get('managedResources') or []] != [scope.lower()]:
+        problems.append('the managed resources do not match the selected resource group')
+    roles = {role_id: name for name, role_id in ROLES}
+    granted = set()
+    for assignment in azure.bootstrap.role_assignments(cli, principal, scope):
+        role_id = assignment['roleDefinitionId'].rsplit('/', 1)[-1].lower()
+        if assignment['scope'].lower() != scope.lower() or assignment.get('condition'):
+            problems.append('unexpected scope or conditional role on the managed identity')
+        elif role_id not in roles:
+            problems.append('unexpected roles: ' + str(assignment.get('roleDefinitionName') or role_id))
+        else:
+            granted.add(roles[role_id])
+    missing = set(roles.values()) - granted
+    if missing:
+        problems.append('missing roles: ' + ', '.join(sorted(missing)))
     if problems:
         raise Error('verify failed: ' + '; '.join(problems) + '.')
-    print(f'verify: {settings.agent} is {MODE} mode, access {ACCESS_LEVEL}, using {settings.identity}. '
-          f'Direct role assignments on {settings.group}: {", ".join(sorted(wanted))}. Inherited access is not checked.')
+    return client_id.lower()
+
+
+def stage_verify(runner, settings, args):
+    require_live(settings, args)
+    _, user_login = preflight(runner, settings, args, adoption=False)
+    agent = read_agent(runner, settings)
+    expected = f'{settings.scope}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/{settings.identity}'
+    client_id = verify_agent(agent, settings.agent_id, identity_state(runner, settings), expected,
+                             lambda *cmd: az_json(runner, [*cmd, '--subscription', settings.subscription]))
+    print(f'verify: {settings.agent} is Running in {MODE} mode, access {ACCESS_LEVEL}, using {settings.identity}. '
+          f'Direct role assignments on {settings.group}: {", ".join(name for name, _ in ROLES)}. Inherited access is not checked.')
     print(f'SRE_AGENT_IDENTITY_CLIENT_ID={client_id}' if args.setup_values else f'Agent identity client id: {client_id}')
     if user_login:
         report_portal_access(azure.ArmReader(subscription=settings.subscription), settings.agent_id,
                              lambda message: print('UNVERIFIED: ' + message), agent=agent)
-    print('Portal gates still apply: connector, Kusto tools, human confirmation of trigger Review mode, caller role and secrets.')
+    print('Infrastructure only, not RTI AIOps readiness. Run the integration checks for the connector, tools, trigger, caller and app.')
     return 0
 
 

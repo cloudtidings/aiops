@@ -65,6 +65,7 @@ function AgentSetup() {
       )}
       {status && <ul className="sre-checks">{readinessChecks(status).filter((check) => check.ok !== null).map((check) =>
         <li key={check.label}><strong>{check.label}</strong> {check.detail}</li>)}</ul>}
+      {!loading && !error && status?.setupCheck && <p>Installer check: <code>{status.setupCheck}</code>. Select <strong>Check again</strong> when prompted by setup. The code lasts five minutes.</p>}
       <p className="small"><a href={href(paths.sreAgent())}>SRE Agent investigations</a> require a recorded alert page. These checks do not confirm trigger permissions or execution.</p>
     </Card>
   );

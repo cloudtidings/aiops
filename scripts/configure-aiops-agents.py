@@ -90,33 +90,21 @@ def reviewed_trigger(agent_name):
     return {TRIGGER: trigger, REVIEW: confirm_review(trigger)}
 
 
-def select_caller(agent_name, interactive):
-    reserved = {required_env(key).lower() for key in
-                ("SRE_LEDGER_CLIENT_ID", "SRE_AGENT_IDENTITY_CLIENT_ID", "AZURE_DEPLOYMENT_APP_ID")}
+def find_caller(agent_name):
     client_id = os.environ.get(CALLER, "").lower()
-    if not client_id and interactive:
-        name = agent_name + "-trigger-caller"
-        matches = bootstrap.azure_json("ad", "app", "list", "--display-name", name, "--all",
-                                       "--query", "[].{name:displayName,appId:appId}")
-        if not isinstance(matches, list) or not all(isinstance(app, dict) and app.get("name") == name for app in matches):
-            raise Error("Cannot verify caller registration search. Specify SRE_CALLER_CLIENT_ID.")
-        if len(matches) > 1:
-            raise Error("Several caller registrations match. Specify SRE_CALLER_CLIENT_ID to select one.")
-        if not matches:
-            if input(f"Type CREATE to register {name} and its service principal, or Enter to skip: ") != "CREATE":
-                return None
-            app = bootstrap.azure_json("ad", "app", "create", "--display-name", name,
-                                       "--sign-in-audience", "AzureADMyOrg")
-            if (not isinstance(app, dict) or app.get("displayName") != name
-                    or not provision.GUID.fullmatch(str(app.get("appId")))):
-                raise Error("Cannot confirm the new caller. Inspect Entra before retrying.")
-            client_id = app["appId"].lower()
-            print(f"Created caller {client_id}. Verify its agent-scoped thread permissions before use.")
-            bootstrap.azure_json("ad", "sp", "create", "--id", client_id)
-        else:
-            client_id = str(matches[0].get("appId")).lower()
-    if not client_id:
-        return None
+    if client_id:
+        return client_id
+    name = agent_name + "-trigger-caller"
+    matches = bootstrap.azure_json("ad", "app", "list", "--display-name", name, "--all",
+                                   "--query", "[].{name:displayName,appId:appId}")
+    if not isinstance(matches, list) or not all(isinstance(app, dict) and app.get("name") == name for app in matches):
+        raise Error("Cannot verify caller registration search. Specify SRE_CALLER_CLIENT_ID.")
+    if len(matches) > 1:
+        raise Error("Several caller registrations match. Specify SRE_CALLER_CLIENT_ID to select one.")
+    return str(matches[0].get("appId")).lower() if matches else None
+
+
+def verified_caller(client_id, reserved):
     if not provision.GUID.fullmatch(client_id) or client_id in reserved:
         raise Error("SRE_CALLER_CLIENT_ID must be a dedicated application client ID, not the deployment, ledger or agent identity.")
     app = bootstrap.azure_json("ad", "app", "show", "--id", client_id, "--query",
@@ -127,17 +115,37 @@ def select_caller(agent_name, interactive):
             or app.get("public") or app.get("redirects") != [[], [], []]):
         raise Error("Expected a single-tenant caller registration without interactive redirects.")
     sp = bootstrap.azure_json("ad", "sp", "show", "--id", client_id,
-                              "--query", "{appId:appId,enabled:accountEnabled,type:servicePrincipalType}")
+                              "--query", "{id:id,appId:appId,enabled:accountEnabled,type:servicePrincipalType}")
     if (not isinstance(sp, dict) or str(sp.get("appId")).lower() != client_id
-            or sp.get("enabled") is not True or sp.get("type") != "Application"):
+            or not provision.GUID.fullmatch(str(sp.get("id"))) or sp.get("enabled") is not True or sp.get("type") != "Application"):
         raise Error("Confirm an enabled application service principal for SRE_CALLER_CLIENT_ID in this tenant.")
+    return app["id"], sp["id"]
+
+
+def select_caller(agent_name, interactive):
+    reserved = {required_env(key).lower() for key in
+                ("SRE_LEDGER_CLIENT_ID", "SRE_AGENT_IDENTITY_CLIENT_ID", "AZURE_DEPLOYMENT_APP_ID")}
+    client_id = find_caller(agent_name) if interactive else os.environ.get(CALLER, "").lower()
+    if not client_id:
+        name = agent_name + "-trigger-caller"
+        if not interactive or input(f"Type CREATE to register {name} and its service principal, or Enter to skip: ") != "CREATE":
+            return None
+        app = bootstrap.azure_json("ad", "app", "create", "--display-name", name,
+                                   "--sign-in-audience", "AzureADMyOrg")
+        if (not isinstance(app, dict) or app.get("displayName") != name
+                or not provision.GUID.fullmatch(str(app.get("appId")))):
+            raise Error("Cannot confirm the new caller. Inspect Entra before retrying.")
+        client_id = app["appId"].lower()
+        print(f"Created caller {client_id}. Verify its agent-scoped thread permissions before use.")
+        bootstrap.azure_json("ad", "sp", "create", "--id", client_id)
+    object_id, _ = verified_caller(client_id, reserved)
     if interactive and input(f"Verify dedicated caller {client_id} in Entra. Type USE to add a 365-day credential, "
                              "or Enter to skip: ") != "USE":
         return None
-    return client_id, app["id"]
+    return client_id, object_id
 
 
-def seed_missing(tenant_id, check_target, interactive):
+def seed_missing(tenant_id, check_target, interactive, *, defer_trigger=False):
     operators = os.environ.pop(OPERATORS, "")
     for key in (PASSWORD, TRIGGER, REVIEW):
         os.environ.pop(key, None)
@@ -161,7 +169,7 @@ def seed_missing(tenant_id, check_target, interactive):
                 raise Error("SRE_OPERATORS must be a single line.")
             values[OPERATORS] = operators
             validate(values)
-    if interactive and REVIEW not in existing and user.get("type") == "user":
+    if not defer_trigger and interactive and REVIEW not in existing and user.get("type") == "user":
         values.update(reviewed_trigger(agent))
         if TRIGGER in existing:
             values.pop(TRIGGER, None)
@@ -175,40 +183,45 @@ def seed_missing(tenant_id, check_target, interactive):
             values[CALLER] = caller[0]
     elif len(existing.intersection({CALLER, PASSWORD})) == 1:
         print("Incomplete caller pair: use Settings > Agent setup to repair it. No credential issued.")
-    requested = set(values) | ({PASSWORD} if caller else set())
-    if requested:
-        print("Add missing settings:", ", ".join(sorted(requested)))
-        if interactive and input("Type SAVE to add these settings to the active item: ") != "SAVE":
-            raise Error("No Rayfin settings saved. Check any newly registered Entra app before retrying.")
-
-        def store(key, value):
-            check_target()
-            if key in rayfin.secret_names():
-                raise Error(f"{key} appeared during setup. Refusing to overwrite it.")
-            check_target()
-            rayfin.set_secret(key, value)
-            check_target()
-
-        check_target()
-        if existing.intersection(AGENT_SETTINGS) != rayfin.secret_names().intersection(AGENT_SETTINGS):
-            raise Error("Agent settings changed during setup. Check again before retrying.")
-        for key, value in values.items():
-            if key != REVIEW:
-                store(key, value)
-        confirmed = rayfin.upload_credential(caller[1], PASSWORD, store) if caller else rayfin.secret_names()
-        if not (requested - {REVIEW}) <= confirmed or (REVIEW in values and TRIGGER not in confirmed):
-            raise Error("Rayfin did not confirm the requested settings. Review the item before retrying.")
-        if REVIEW in values:
-            store(REVIEW, values[REVIEW])
-            confirmed = rayfin.secret_names()
-            if REVIEW not in confirmed:
-                raise Error("Rayfin did not confirm the Review setting. Check the item before retrying.")
-        existing = confirmed
+    if values or caller:
+        existing = save_missing(check_target, existing, values, interactive, caller)
     print("Remaining SRE Agent settings:", ", ".join(sorted(AGENT_SETTINGS - existing)) or "none missing by name")
-    print("Check caller thread read/write on the agent and use Settings > Agent setup > Check again. No roles granted.")
+    print("No roles granted by this step. The integration check verifies the caller separately.")
 
 
-def configure(tenant_id, workspace_id, item_id, settings, *, setup_mode=None):
+def save_missing(check_target, existing, values, interactive, caller=None):
+    requested = set(values) | ({PASSWORD} if caller else set())
+    print("Add missing settings:", ", ".join(sorted(requested)))
+    if interactive and input("Type SAVE to add these settings to the active item: ") != "SAVE":
+        raise Error("No Rayfin settings saved. Check any newly registered Entra app before retrying.")
+
+    def store(key, value):
+        check_target()
+        if key in rayfin.secret_names():
+            raise Error(f"{key} appeared during setup. Refusing to overwrite it.")
+        check_target()
+        rayfin.set_secret(key, value)
+        check_target()
+
+    check_target()
+    if existing.intersection(AGENT_SETTINGS) != rayfin.secret_names().intersection(AGENT_SETTINGS):
+        raise Error("Agent settings changed during setup. Check again before retrying.")
+    for key, value in values.items():
+        if key != REVIEW:
+            store(key, value)
+    confirmed = rayfin.upload_credential(caller[1], PASSWORD, store) if caller else rayfin.secret_names()
+    if not (requested - {REVIEW}) <= confirmed or (REVIEW in values and TRIGGER not in confirmed):
+        raise Error("Rayfin did not confirm the requested settings. Review the item before retrying.")
+    if REVIEW in values:
+        store(REVIEW, values[REVIEW])
+        confirmed = rayfin.secret_names()
+        if REVIEW not in confirmed:
+            raise Error("Rayfin did not confirm the Review setting. Check the item before retrying.")
+    check_target()
+    return confirmed
+
+
+def configure(tenant_id, workspace_id, item_id, settings, *, setup_mode=None, defer_trigger=False):
     def check_target():
         name, active_id = rayfin.active_deployment(workspace_id, tenant_id)
         if active_id != item_id:
@@ -220,7 +233,7 @@ def configure(tenant_id, workspace_id, item_id, settings, *, setup_mode=None):
     name = check_target()
     print(f"Target: {name} ({item_id}) in workspace {workspace_id}, tenant {tenant_id}.")
     if setup_mode:
-        return seed_missing(tenant_id, check_target, setup_mode == "interactive")
+        return seed_missing(tenant_id, check_target, setup_mode == "interactive", defer_trigger=defer_trigger)
     existing = rayfin.secret_names()
     print("Add:", ", ".join(key for key in settings if key not in existing) or "none")
     print("Replace:", ", ".join(key for key in settings if key in existing) or "none")
@@ -259,8 +272,11 @@ def main(argv=None):
     selection.add_argument("--settings", nargs="+", choices=SETTINGS, metavar="NAME", default=[])
     selection.add_argument("--setup-missing", choices=("interactive", "unattended"),
                            help="Installer only: add missing caller and operator settings; Review requires an interactive portal check.")
+    parser.add_argument("--defer-trigger", action="store_true", help="Leave the URL and Review record for the integration stage.")
     parser.add_argument("--apply", action="store_true", help="Prompt for masked values and confirm before writing.")
     args = parser.parse_args(argv)
+    if args.defer_trigger and not args.setup_missing:
+        parser.error("--defer-trigger requires --setup-missing.")
     if len(set(args.settings)) != len(args.settings):
         parser.error("Select each setting only once.")
     if TRIGGER in args.settings and REVIEW not in args.settings:
@@ -269,7 +285,8 @@ def main(argv=None):
         print("Offline preview only. Candidate settings:", ", ".join(args.settings or sorted(AGENT_SETTINGS)))
         return
     try:
-        configure(args.tenant_id, args.workspace_id, args.item_id, args.settings, setup_mode=args.setup_missing)
+        configure(args.tenant_id, args.workspace_id, args.item_id, args.settings, setup_mode=args.setup_missing,
+                  defer_trigger=args.defer_trigger)
     except (EOFError, KeyboardInterrupt):
         parser.exit(1, "\nSetup interrupted. Check the active item before retrying.\n")
     except Error as exc:
