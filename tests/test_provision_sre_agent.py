@@ -21,7 +21,9 @@ PRINCIPAL = '33333333-3333-3333-3333-333333333333'
 CLIENT = '44444444-4444-4444-4444-444444444444'
 USER = '55555555-5555-5555-5555-555555555555'
 ADMIN_ROLE = 'e79298df-d852-4c6d-84f9-5d13249d1e55'
-AGENT = f'/subscriptions/{SUB}/resourceGroups/rg-aiops/providers/Microsoft.App/agents/sre-aiops'
+GROUP = f'/subscriptions/{SUB}/resourceGroups/rg-aiops'
+AGENT = GROUP + '/providers/Microsoft.App/agents/sre-aiops'
+IDENTITY = GROUP + '/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sre-aiops-reader'
 ADMIN_GRANT = {'scope': AGENT, 'principalId': USER, 'roleDefinitionId': f'/subscriptions/{SUB}/providers/Microsoft.Authorization/roleDefinitions/{ADMIN_ROLE}'}
 BASE = ['--subscription-id', SUB]
 # Property names of Microsoft.App/agents@2026-07-01 AgentProperties, from the Learn template reference.
@@ -51,8 +53,11 @@ class FakeAz:
             'group_state': 'Succeeded', 'provider': 'Registered', 'agents': [], 'create_code': 0,
             'user': {'id': USER, 'userPrincipalName': 'creator@example.test'}, 'admin_grants': [],
             'agent': {'id': AGENT, 'systemData': {'createdByType': 'User', 'createdBy': 'Creator@example.test'},
-                      'tags': dict(p.MANAGED_TAG), 'properties': {'provisioningState': 'Succeeded', 'actionConfiguration': {'mode': 'Review', 'accessLevel': 'Low'}},
-                      'identity': {'userAssignedIdentities': {f'/subscriptions/{SUB}/resourceGroups/rg-aiops/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sre-aiops-reader': {}}}},
+                      'tags': dict(p.MANAGED_TAG),
+                      'properties': {'provisioningState': 'Succeeded', 'runningState': 'Running', 'powerState': 'Running',
+                                     'actionConfiguration': {'mode': 'Review', 'accessLevel': 'Low', 'identity': IDENTITY},
+                                     'knowledgeGraphConfiguration': {'identity': IDENTITY, 'managedResources': [GROUP]}},
+                      'identity': {'userAssignedIdentities': {IDENTITY: {}}}},
             'roles': [role for role, _ in p.ROLES], 'identity_tags': dict(p.MANAGED_TAG),
         }
         self.state.update(overrides)
@@ -77,7 +82,7 @@ class FakeAz:
         if head == ['resource', 'show']:
             return 0, json.dumps(s['agent']), ''
         if head == ['identity', 'show']:
-            return 0, json.dumps({'principalId': PRINCIPAL, 'clientId': s.get('identity_client_id', CLIENT),
+            return 0, json.dumps({'id': IDENTITY, 'principalId': PRINCIPAL, 'clientId': s.get('identity_client_id', CLIENT),
                                   'tags': s['identity_tags']}), ''
         if argv[:3] == ['ad', 'signed-in-user', 'show']:
             return 0, json.dumps(s['user']), ''
@@ -87,6 +92,11 @@ class FakeAz:
             return 0, json.dumps(ADMIN_GRANT), ''
         if head == ['role', 'assignment'] and argv[2] == 'list':
             if '--assignee-object-id' in argv:
+                if argv[argv.index('--assignee-object-id') + 1] == PRINCIPAL:
+                    return 0, json.dumps([
+                        {'scope': GROUP, 'principalId': PRINCIPAL, 'roleDefinitionName': name,
+                         'roleDefinitionId': '/roles/' + dict(p.ROLES).get(name, 'unexpected')}
+                        for name in s['roles']]), ''
                 return 0, json.dumps(s['admin_grants']), ''
             return 0, json.dumps(s['roles'] if '[].roleDefinitionName' in argv else [f'/ra/{i}' for i, _ in enumerate(s['roles'])]), ''
         if argv[:3] == ['deployment', 'group', 'what-if']:
@@ -453,11 +463,23 @@ class VerifyTests(unittest.TestCase):
                 self.assertNotIn('SRE_AGENT_IDENTITY_CLIENT_ID=', out)
 
     def test_drift_is_reported(self):
-        agent = {'tags': dict(p.MANAGED_TAG), 'properties': {'provisioningState': 'Succeeded', 'actionConfiguration': {'mode': 'Autonomous', 'accessLevel': 'High'}},
+        agent = {'id': AGENT, 'tags': dict(p.MANAGED_TAG), 'properties': {'provisioningState': 'Succeeded', 'actionConfiguration': {'mode': 'Autonomous', 'accessLevel': 'High'}},
                  'identity': {'userAssignedIdentities': {}}}
         (code, _, _), _ = self.verify(agent=agent, roles=['Reader', 'Contributor'])
         for expected in ('run mode is Autonomous', 'access level is High', 'expected user-assigned identity', 'missing roles', 'unexpected roles: Contributor'):
             self.assertIn(expected, str(code))
+
+    def test_nonrunning_or_misbound_agents_do_not_release_a_grant_identity(self):
+        for key, value in (('powerState', 'Stopped'), ('runningState', 'Starting'),
+                           ('knowledgeGraphConfiguration', {'identity': IDENTITY, 'managedResources': [GROUP + '-other']}),
+                           ('actionConfiguration', {'identity': IDENTITY + '-other', 'mode': 'Review', 'accessLevel': 'Low'})):
+            fake = FakeAz()
+            fake.state['agent']['properties'][key] = value
+            with self.subTest(key=key):
+                code, output, _ = run(*BASE, '--stage', 'verify', '--live', '--setup-values', runner=fake)
+                self.assertIn('verify failed', str(code))
+                self.assertNotIn('SRE_AGENT_IDENTITY_CLIENT_ID=', output)
+                self.assertEqual(fake.writes(), [])
 
 
 class RollbackTests(unittest.TestCase):

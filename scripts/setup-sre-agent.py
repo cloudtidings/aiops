@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Stage the Azure SRE Agent, Fabric Data Agent and Fabric Operations Agent setup for RTI AIOps.
 
-Every stage is a dry run unless --apply is given, and a dry run is offline: it reads only
-repository files and calls nothing. Stages are idempotent, review only, and never create
-credentials, send notifications, deploy Azure resources or accept secret values. Stages that
-need a portal or Azure role administrator (azure, secrets, tools, trigger-prompt) only print instructions.
+Dry runs are offline. --live is read-only. The integrate stage with --apply needs
+an interactive terminal and separate approvals for caller credentials, tools, trigger,
+thread permissions and Rayfin settings. No stage invokes a trigger or sends a notification.
+The azure, secrets, tools and trigger-prompt stages only print instructions.
 See docs/sre-agent.md for the order, permission boundaries and rollback.
 """
 
@@ -33,7 +33,7 @@ PROMPT_VERSION = 'v1'
 OWNER = 'Managed by RTI AIOps SRE Agent setup: '
 LEDGER = 'SreAgentInvestigations'
 OPS_PART = 'Configurations.json'
-STAGES = ('plan', 'kql', 'grants', 'azure', 'tools', 'trigger-prompt', 'secrets', 'data-agent', 'ops-agent', 'smoke', 'rollback')
+STAGES = ('plan', 'kql', 'grants', 'azure', 'tools', 'trigger-prompt', 'secrets', 'data-agent', 'ops-agent', 'integrate', 'smoke', 'rollback')
 PRINT_ONLY = ('plan', 'azure', 'tools', 'trigger-prompt', 'secrets')
 REQUEST_COLUMNS = {'Timestamp': 'datetime', 'Source': 'string', 'Service': 'string', 'DurationMs': 'real', 'Failed': 'bool',
                    'TraceID': 'string', 'SpanID': 'string', 'Finite': 'bool'}
@@ -384,7 +384,10 @@ def resolve(client, args):
     base = '/workspaces/' + workspace
     eventhouse = lookup(base + '/eventhouses', args.eventhouse)
     database = lookup(base + '/kqlDatabases', args.database)
-    _, _, item = client.request('GET', base + '/kqlDatabases/' + database)
+    status, _, item = client.request('GET', base + '/kqlDatabases/' + database)
+    if (status != 200 or not isinstance(item, dict) or item.get('id') != database
+            or item.get('displayName') != args.database):
+        raise Error('Cannot confirm the selected database ID and name.')
     properties = item['properties']
     if properties.get('parentEventhouseItemId') != eventhouse:
         raise Error('The KQL database is not a child of the selected Eventhouse.')
@@ -423,20 +426,25 @@ def verify_kql(client, uri, database, commands):
     missing = sorted(set(function_names(commands)) - installed)
     if missing:
         raise Error('Functions were not installed: ' + ', '.join(missing))
-    retention = kusto(client, uri, database, f'.show table {LEDGER} policy retention\n'
-                      '| project Expected = totimespan(tostring(parse_json(Policy).SoftDeletePeriod)) == 90d', mgmt=True)
-    if len(retention) != 1 or retention[0].get('Expected') is not True:
+    retention = kusto(client, uri, database, f'.show table {LEDGER} policy retention', mgmt=True)
+    policy = retention[0].get('Policy') if len(retention) == 1 else None
+    if isinstance(policy, str):
+        try:
+            policy = json.loads(policy)
+        except ValueError as exc:
+            raise Error(f'Invalid retention policy for {LEDGER}.') from exc
+    if not isinstance(policy, dict) or not re.fullmatch(r'90\.00:00:00(?:\.0{1,7})?', str(policy.get('SoftDeletePeriod'))):
         raise Error(f'Cannot verify 90-day retention for {LEDGER}.')
-    kusto(client, uri, database, 'SreAgentFreshness(15m)')
+    return kusto(client, uri, database, 'SreAgentFreshness(15m)')
 
 
 def grant_plan(args, drop=False):
     tenant = guid(args.tenant_id or '', 'tenant id') if (args.tenant_id or args.apply) else '<TENANT_ID>'
     writer = guid(args.ledger_client_id or '', 'ledger client id') if (args.ledger_client_id or args.apply) else '<LEDGER_CLIENT_ID>'
     reader = guid(args.agent_identity_client_id or '', 'agent identity client id') if (args.agent_identity_client_id or args.apply) else '<AGENT_IDENTITY_CLIENT_ID>'
-    if not drop and writer in (reader, os.environ.get('AZURE_DEPLOYMENT_APP_ID', '').lower(),
-                               os.environ.get('SRE_CALLER_CLIENT_ID', '').lower()):
-        raise Error('The ledger writer must be separate from the read-only SRE Agent identity, deployment app and trigger caller.')
+    reserved = {os.environ.get('AZURE_DEPLOYMENT_APP_ID', '').lower(), os.environ.get('SRE_CALLER_CLIENT_ID', '').lower()}
+    if not drop and (writer == reader or reserved.intersection((writer, reader))):
+        raise Error('The ledger writer and read-only SRE Agent identity must be separate from one another, the deployment app and trigger caller.')
     database = 'database ' + kql_name(args.database)
     plan = [('table ' + LEDGER, 'Ingestor', f'aadapp={writer};{tenant}', 'RTI AIOps ledger writer'),
             (database, 'Viewer', f'aadapp={writer};{tenant}', 'RTI AIOps ledger reader')]
@@ -483,14 +491,19 @@ def ensure_grants(client, uri, args):
         return absent
 
     pending = missing()
-    if pending and args.apply:
+    if pending and args.stage == 'grants' and args.apply:
         for index, command in enumerate(grant_commands(args)):
             if index in pending:
                 client.execute_schema_commands(uri, args.database, [command])
         pending = missing()
     if pending:
-        raise Error('Unconfirmed Eventhouse grants: ' + ', '.join(plan[i][3] for i in sorted(pending)) + '.')
+        detail = 'Unconfirmed Eventhouse grants: ' + ', '.join(plan[i][3] for i in sorted(pending)) + '.'
+        if args.stage != 'grants':
+            print(f'PENDING  {detail} Run --stage grants --apply with the verified identities first.')
+            return False
+        raise Error(detail)
     print('Verified database Viewer for the agent and ledger writer, and ledger Table Ingestor for the writer.')
+    return True
 
 
 # ---------------------------------------------------------------- items
@@ -694,16 +707,17 @@ def print_plan(args):
     print('  6. secrets      print the Rayfin secret names and commands (no values)')
     print('  7. data-agent   create or update the Data Agent definition (draft; --publish is explicit)')
     print('  8. ops-agent    create or update the Operations Agent definition, stopped, no actions')
-    print('  9. smoke        offline consistency checks; add --live for read-only live checks')
+    print('  9. integrate    guided SRE Agent and RTI AIOps setup (--apply) or read-only verification (--live)')
+    print(' 10. smoke        offline consistency checks; --live also checks integration and both Fabric agents')
     print('  rollback        drop grants; --drop-functions; --delete-agents (managed items only)')
-    print('Mode is review only: no stage sends a notification, creates a credential or enables an action.')
+    print('Review only: no stage invokes an investigation. Only guided integration offers a dedicated caller credential.')
     return print_results(offline_checks())
 
 
 def print_trigger_guidance():
     print('# Test the Eventhouse connector and Kusto tools before configuring Automation > HTTP triggers.')
     print('# Reuse the approved SRE_TRIGGER_NAME (default aiops-http-trigger). If none exists, obtain approval')
-    print('# for a first Review-mode trigger. Setup does not create it.')
+    print('# for a first Review-mode trigger. Guided integration checks the connector and tools before offering this.')
 
 
 def print_azure(args):
@@ -722,7 +736,8 @@ def print_azure(args):
     print('# 2. Register separate single-tenant caller and ledger apps. Store their secrets only in Rayfin.')
     print('#    Use the caller client ID in Rayfin. For Azure RBAC, use the service principal object ID returned here:')
     print('az ad sp show --id <SRE_CALLER_CLIENT_ID> --query id --output tsv')
-    print('# 3. Choose one caller access option on the agent only. Never grant the caller SRE Agent Administrator.')
+    print('# 3. Guided integration offers a thread-only role on this agent. For manual setup instead, choose one option below.')
+    print('#    Never grant the caller SRE Agent Administrator.')
     print('#    If approved, SRE Agent Standard User covers both thread operations but also allows knowledge and scheduled task changes.')
     print('#    Skip the remaining commands if using Standard User. For narrower access, use the custom role plus SRE Agent Reader.')
     print('az provider operation show --namespace Microsoft.App --output json   # find Microsoft.App/agents/threads/write and its isDataAction')
@@ -783,25 +798,50 @@ def stage_kql(client, target, uri, args):
 
 def stage_smoke(client, target, uri, args):
     ok = print_results(offline_checks())
-    steps = [('monitoring contract', lambda: require_contract(client, uri, args.database)),
-             ('ledger and functions', lambda: verify_kql(client, uri, args.database, kql_commands()))]
-    for name, step in steps:
-        try:
-            step()
-            print(f'OK    live {name}')
-        except Error as exc:
-            ok = False
-            print(f'FAIL  live {name}: {exc}')
-    rows = kusto(client, uri, args.database, 'SreAgentFreshness(15m)')
+    require_contract(client, uri, args.database)
+    print('OK    live monitoring contract')
+    rows = verify_kql(client, uri, args.database, kql_commands())
+    print('OK    live ledger schema, retention and functions')
+    signals = set()
     for row in rows:
-        if row['State'] == 'no-data':
-            print(f'WARN  live no rows from {row["Source"]} ({row["Signal"]}) in 15 minutes; check the collectors before trusting agent answers')
-    for label, item_type, name in (('Data Agent', 'DataAgent', args.data_agent), ('Operations Agent', 'OperationsAgent', args.ops_agent)):
-        item = find_item(client, target['workspaceId'], item_type, name)
-        print(('OK    live ' + label + ' exists') if item else ('FAIL  live ' + label + ' is missing'))
-        ok = ok and bool(item)
-    print('NOT VERIFIED HERE: HTTP trigger, SRE Agent connector, Rayfin secrets, caller grants. Follow the smoke section of docs/sre-agent.md.')
-    return ok
+        if row['State'] in ('seen', 'partial') and type(row.get('Rows')) is int and row['Rows'] > 0:
+            signals.add(row['Signal'])
+        if row['State'] != 'seen':
+            reason = 'no rows' if row['State'] == 'no-data' else row['State']
+            print(f'WARN  live {reason} from {row["Source"]} ({row["Signal"]}) in 15 minutes; check the collectors before trusting agent answers')
+    if args.stage == 'smoke':
+        for label, item_type, name in (('Data Agent', 'DataAgent', args.data_agent), ('Operations Agent', 'OperationsAgent', args.ops_agent)):
+            item = find_item(client, target['workspaceId'], item_type, name)
+            print(('OK    live ' + label + ' exists') if item else ('FAIL  live ' + label + ' is missing'))
+            ok = ok and bool(item)
+    if not ok:
+        print('FAIL  Resolve the failed checks before verification. SRE integration not verified.')
+        return 1
+    if not all((args.subscription_id, args.tenant_id, args.ledger_client_id, args.agent_identity_client_id)):
+        print('PENDING  Supply --subscription-id, --tenant-id, --ledger-client-id and --agent-identity-client-id '
+              'to verify the SRE integration. No agent changes made.')
+        return 3
+    try:
+        grants_confirmed = ensure_grants(client, uri, args)
+    except bootstrap.FabricError as exc:
+        print(f'PENDING  Cannot read Eventhouse grants: {exc}')
+        return 3
+    if not grants_confirmed:
+        return 3
+    if not {'logs', 'requests'} <= signals:
+        print('PENDING  No usable logs or requests in the last 15 minutes. Check ingestion before testing the tools.')
+        return 3
+    import sre_integration
+    try:
+        return 0 if sre_integration.verify(args, target, uri) else 3
+    except sre_integration.Pending as exc:
+        print(f'PENDING  SRE integration: {exc}')
+        return 3
+    except (sre_integration.azure.Error, sre_integration.setup.Error) as exc:
+        if args.live:
+            print(f'PENDING  SRE integration not verified: {exc}')
+            return 3
+        raise Error(f'SRE integration not verified: {exc}') from exc
 
 
 def stage_rollback(client, target, uri, args):
@@ -832,6 +872,11 @@ def print_offline(args):
         print('DRY RUN (offline): commands that would run as a database admin:')
         for command in grant_commands(args):
             print('  ' + command)
+    elif args.stage == 'integrate':
+        print(f'DRY RUN (offline): verify {args.sre_agent}, {args.connector_name}, {args.database} and app {args.app}.')
+        print('Use --live for checks only. With --apply, confirm the portal connector and six tool tests, '
+              'approve missing caller/credential, instructions, tools, Review trigger, agent-only thread role '
+              'and missing Rayfin settings separately. No investigation is run.')
     elif args.stage == 'data-agent':
         parts = data_agent_parts({'workspaceId': NIL_GUID, 'databaseItemId': NIL_GUID}, args.database, style=args.schema_style,
                                  publish=args.publish)
@@ -856,15 +901,19 @@ def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stage', choices=STAGES, default='plan')
     parser.add_argument('--apply', action='store_true', help='perform the stage; without it every stage is an offline dry run')
-    parser.add_argument('--live', action='store_true', help='smoke only: run read-only live checks')
+    parser.add_argument('--live', action='store_true', help='smoke or integrate: run read-only live checks')
+    parser.add_argument('--interactive', action='store_true', help='include operator confirmations in a read-only live check')
+    parser.add_argument('--subscription-id', default=os.environ.get('AZURE_SUBSCRIPTION_ID') or os.environ.get('SRE_SUBSCRIPTION_ID'))
     parser.add_argument('--workspace', default='AIops Workspace')
     parser.add_argument('--workspace-id', type=bootstrap.uuid_argument, help='Require this ID for the named workspace.')
     parser.add_argument('--eventhouse', default='AIops')
     parser.add_argument('--database', default='AIops')
     parser.add_argument('--app', default='rti-aiops-app')
+    parser.add_argument('--item-id', type=bootstrap.uuid_argument, help='Require this active RTI AIOps Rayfin item ID.')
     parser.add_argument('--resource-group', default='rg-aiops')
     parser.add_argument('--sre-agent', default='sre-aiops')
-    parser.add_argument('--connector-name', default='aiops-eventhouse', help='name of the Azure Data Explorer connector in the SRE Agent portal')
+    parser.add_argument('--connector-name', default=os.environ.get('SRE_CONNECTOR_NAME', 'aiops-eventhouse'),
+                        help='name of the Azure Data Explorer connector in the SRE Agent portal')
     parser.add_argument('--data-agent', default='aiops-dataagent')
     parser.add_argument('--ops-agent', default='aiops-opsagent')
     parser.add_argument('--tenant-id', default=os.environ.get('SRE_TENANT_ID'))
@@ -885,8 +934,16 @@ def main(argv=None, client=None):
     args = parser.parse_args(argv)
     if args.apply and args.stage in PRINT_ONLY + ('smoke',):
         parser.error(f'--stage {args.stage} never writes; omit --apply')
-    if args.live and args.stage != 'smoke':
-        parser.error('--live applies only to --stage smoke')
+    if args.live and (args.stage not in ('smoke', 'integrate') or args.apply):
+        parser.error('--live applies only to read-only smoke or integrate checks')
+    if args.interactive and not args.live:
+        parser.error('--interactive applies only to --live; integrate --apply always prompts for approvals')
+    if args.stage == 'integrate' and args.apply:
+        if not (args.workspace_id and args.item_id):
+            parser.error('integrate --apply requires --workspace-id and --item-id')
+        args.interactive = True
+    if args.interactive and not sys.stdin.isatty():
+        parser.error('Use an interactive terminal for integration confirmations, not piped input.')
     if args.stage == 'plan':
         return 0 if print_plan(args) else 1
     if args.stage == 'trigger-prompt':
@@ -897,10 +954,15 @@ def main(argv=None, client=None):
         return 0
     if args.stage == 'smoke' and not args.live:
         return 0 if print_results(offline_checks()) else 1
-    if not args.apply and args.stage != 'smoke':
+    if not args.apply and not args.live:
         print_offline(args)
         return 0
-    client = client or bootstrap.FabricClient(request_headers={'x-ms-fabric-skill': 'rti-aiops-sre-agent-setup'})
+    if args.stage in ('integrate', 'smoke'):
+        args.tenant_id = args.tenant_id or os.environ.get('AZURE_TENANT_ID')
+        args.operators = os.environ.pop('SRE_OPERATORS', '')
+        for key in ('SRE_CALLER_CLIENT_SECRET', 'SRE_TRIGGER_URL', 'SRE_TRIGGER_REVIEW_VERIFIED'):
+            os.environ.pop(key, None)
+    client = client or bootstrap.FabricClient(request_headers={'x-ms-fabric-skill': 'eventhouse-cli'})
     target, uri = resolve(client, args)
     if args.stage == 'kql':
         stage_kql(client, target, uri, args)
@@ -910,8 +972,8 @@ def main(argv=None, client=None):
         return 0 if stage_data_agent(client, target, args) else 3
     elif args.stage == 'ops-agent':
         stage_ops_agent(client, target, args)
-    elif args.stage == 'smoke':
-        return 0 if stage_smoke(client, target, uri, args) else 1
+    elif args.stage in ('smoke', 'integrate'):
+        return stage_smoke(client, target, uri, args)
     elif args.stage == 'rollback':
         stage_rollback(client, target, uri, args)
     return 0
@@ -922,5 +984,7 @@ if __name__ == '__main__':
         sys.exit(main())
     except (Error, bootstrap.FabricError) as exc:
         sys.exit(str(exc))
+    except (EOFError, KeyboardInterrupt):
+        sys.exit('SRE setup interrupted. Check persisted settings before retrying.')
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
         sys.exit(f'SRE Agent setup failed ({type(exc).__name__}). Check configuration and persisted state.')

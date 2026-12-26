@@ -51,7 +51,8 @@ class FakeFabric:
 
     def request(self, method, path, body=None):
         if method == 'GET':
-            return 200, {}, {'properties': {'parentEventhouseItemId': EH, 'queryServiceUri': URI}}
+            return 200, {}, {'id': DB, 'displayName': 'AIops',
+                             'properties': {'parentEventhouseItemId': EH, 'queryServiceUri': URI}}
         self.deleted.append(path)
         return 200, {}, {}
 
@@ -520,7 +521,7 @@ class ToolAndExposureTests(unittest.TestCase):
 
 
 class KqlAndGrantTests(unittest.TestCase):
-    def kusto(self, *, missing=(), schema=None, installed=None):
+    def kusto(self, *, missing=(), schema=None, installed=None, policy='{"SoftDeletePeriod":"90.00:00:00"}'):
         schema = schema if schema is not None else s.ledger_columns()
         installed = installed if installed is not None else s.function_names()
 
@@ -529,6 +530,8 @@ class KqlAndGrantTests(unittest.TestCase):
                 return [{'Name': n} for n in s.CONTRACT_FUNCTIONS if n not in missing]
             if text.startswith('.show functions'):
                 return [{'Name': n} for n in installed]
+            if mgmt and text == '.show table SreAgentInvestigations policy retention':
+                return [{'Policy': policy}] if policy is not None else []
             if text.startswith(s.LEDGER):
                 return [{'ColumnName': n, 'ColumnType': t} for n, t in schema]
             for name, columns in s.CONTRACT_FUNCTIONS.items():
@@ -554,6 +557,22 @@ class KqlAndGrantTests(unittest.TestCase):
                 s.verify_kql(client, URI, 'AIops', s.kql_commands())
         with patch.object(s, 'kusto', self.kusto(installed=['SreAgentFreshness'])), self.assertRaisesRegex(s.Error, 'not installed'):
             s.verify_kql(client, URI, 'AIops', s.kql_commands())
+
+    def test_retention_must_read_back_as_exactly_ninety_days(self):
+        for policy in (None, 'null', 'not JSON', '{}', '{"SoftDeletePeriod":"9.00:00:00"}', {'SoftDeletePeriod': '90.00:00:01'}):
+            with self.subTest(policy=policy), patch.object(s, 'kusto', self.kusto(policy=policy)), \
+                    self.assertRaisesRegex(s.Error, 'retention'):
+                s.verify_kql(FakeFabric(), URI, 'AIops', s.kql_commands())
+
+    def test_wrong_database_readback_stops_before_changes(self):
+        for field, value in [('displayName', 'different'), ('id', str(uuid.uuid4()))]:
+            client = FakeFabric()
+            status, headers, item = client.request('GET', '')
+            item[field] = value
+            with self.subTest(field=field), patch.object(client, 'request', return_value=(status, headers, item)), \
+                    self.assertRaisesRegex(s.Error, 'database ID and name'):
+                run_main('--stage', 'kql', '--apply', client=client)
+            self.assertEqual(client.schema_runs, [])
 
     def test_contract_columns_and_types_are_checked_but_order_is_not(self):
         fake = self.kusto()
@@ -593,10 +612,30 @@ class KqlAndGrantTests(unittest.TestCase):
         self.assertIn("database ['O\\'Brien'] viewers", commands[2])
         self.assertTrue(all('admins' not in c and 'unrestricted' not in c for c in commands))
         self.assertTrue(all(c.startswith('.drop') and "'RTI" not in c for c in s.grant_commands(args, drop=True)))
+
+    def test_only_grants_can_repair_missing_roles_and_must_confirm_every_write(self):
+        tenant, writer, reader = (str(uuid.uuid4()) for _ in range(3))
+        options = ['--tenant-id', tenant, '--ledger-client-id', writer, '--agent-identity-client-id', reader]
+        table = [{'Role': 'Table SreAgentInvestigations Ingestor', 'PrincipalFQN': f'aadapp={writer};{tenant}'}]
+        viewers = [{'Role': 'Database Viewer', 'PrincipalFQN': f'aadapp={app};{tenant}'} for app in (writer, reader)]
         client = FakeFabric()
-        with patch.dict(os.environ, CLEAN_ENV), contextlib.redirect_stdout(io.StringIO()):
-            code = s.main(['--stage', 'grants', '--apply', '--tenant-id', ids[0], '--ledger-client-id', ids[1], '--agent-identity-client-id', ids[2]], client=client)
-        self.assertEqual((code, len(client.schema_runs)), (0, 3))
+        with patch.object(s, 'kusto', side_effect=[table, viewers[:1], table, viewers, table, viewers]):
+            for _ in range(2):
+                self.assertEqual(run_main('--stage', 'grants', '--apply', *options, client=client)[0], 0)
+        self.assertEqual(client.schema_runs, [[s.grant_commands(args_for('--stage', 'grants', *options))[2]]])
+        with patch.object(s, 'kusto', side_effect=[[], viewers, [], viewers]), self.assertRaisesRegex(s.Error, 'ledger writer'):
+            run_main('--stage', 'grants', '--apply', *options, client=client)
+        for stage, mode in [('smoke', '--live'), ('integrate', '--live'), ('integrate', '--apply')]:
+            client = FakeFabric()
+            args = args_for('--stage', stage, mode, *options)
+            with self.subTest(stage=stage, mode=mode), patch.object(s, 'kusto', side_effect=[[], viewers]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(s.ensure_grants(client, URI, args))
+            self.assertEqual(client.schema_runs, [])
+        with patch.object(s, 'kusto', side_effect=[table, viewers + [dict(viewers[1], Role='Database Admin')]]), \
+                self.assertRaisesRegex(s.Error, 'Unexpected SRE identity privileges'):
+            run_main('--stage', 'grants', '--apply', *options, client=client)
+        self.assertEqual(client.schema_runs, [])
 
     def test_grants_never_make_the_read_only_agent_the_ledger_writer(self):
         writer = 'abcdef01-2222-4333-8444-555555555555'
@@ -636,6 +675,28 @@ class KqlAndGrantTests(unittest.TestCase):
 
 
 class SmokeTests(unittest.TestCase):
+    def test_integration_requires_explicit_targets_and_a_terminal_before_applying(self):
+        with patch.object(s.sys.stdin, 'isatty', return_value=False), contextlib.redirect_stderr(io.StringIO()), \
+                patch.object(s.bootstrap, 'FabricClient', side_effect=AssertionError('network client created')):
+            for options in (['--apply'], ['--apply', '--workspace-id', WS, '--item-id', DB],
+                            ['--live', '--interactive'], ['--live', '--apply']):
+                with self.subTest(options=options), self.assertRaises(SystemExit):
+                    s.main(['--stage', 'integrate', *options])
+
+    def test_integration_needs_recent_usable_requests_and_logs_before_any_setup_writes(self):
+        client = FakeFabric()
+        args = args_for('--stage', 'integrate', '--apply', '--tenant-id', WS, '--subscription-id', EH,
+                        '--ledger-client-id', DB, '--agent-identity-client-id', str(uuid.uuid4()))
+        logs = {'Signal': 'logs', 'Source': 'OTELLogs', 'State': 'seen', 'Rows': 1}
+        requests = {'Signal': 'requests', 'Source': 'OTELTraces', 'State': 'seen', 'Rows': 1}
+        for rows in ([], [requests], [logs, dict(requests, Rows=0)], [requests, dict(logs, State='invalid-data')]):
+            with self.subTest(rows=rows), patch.object(s, 'kusto', KqlAndGrantTests().kusto()), \
+                    patch.object(s, 'verify_kql', return_value=rows), patch.object(s, 'ensure_grants', return_value=True), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(s.stage_smoke(client, TARGET, URI, args), 3)
+                self.assertIn('PENDING  No usable', output.getvalue())
+        self.assertEqual(client.schema_runs, [])
+
     def test_live_smoke_fails_for_missing_agents_and_warns_for_silent_sources(self):
         client = FakeFabric()
         base = KqlAndGrantTests().kusto()
@@ -651,7 +712,8 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('FAIL  live Data Agent is missing', text)
         self.assertIn('WARN  live no rows from OTELLogs', text)
-        self.assertIn('NOT VERIFIED HERE', text)
+        self.assertIn('SRE integration not verified', text)
+        self.assertEqual(client.schema_runs, [])
 
     def test_committed_agent_files_hold_no_tenant_ids_or_real_addresses(self):
         import re

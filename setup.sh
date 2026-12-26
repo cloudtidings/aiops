@@ -367,8 +367,9 @@ show_plan() {
     if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
       printf 'SRE ledger: fill missing SRE_TENANT_ID, SRE_LEDGER_CLIENT_ID, AIOPS_KQL_QUERY_URI and AIOPS_KQL_DATABASE in the deployed RTI AIOps app. If SRE_LEDGER_CLIENT_SECRET is missing, add a 365-day credential to Entra app %s and store it in Rayfin. Keep existing values.\n' \
         "${SRE_LEDGER_CLIENT_ID:-<SRE_LEDGER_CLIENT_ID>}"
-      printf 'SRE Agent: interactive setup offers a dedicated caller, a missing 365-day credential and SRE_OPERATORS. No caller roles granted. Unattended setup requires SRE_OPERATORS to opt in and SRE_CALLER_CLIENT_ID to seed the caller.\n'
-      printf 'Test the connector and tools first. Only interactive setup can add SRE_TRIGGER_URL and SRE_TRIGGER_REVIEW_VERIFIED, after matching the portal URL and a person confirming Review mode.\n'
+      printf 'SRE Agent: interactive setup offers a dedicated caller, a missing 365-day credential and SRE_OPERATORS. Unattended setup requires SRE_OPERATORS to opt in and SRE_CALLER_CLIENT_ID to seed the caller.\n'
+      printf 'Guided integration: test the hidden Eventhouse connector in the portal, approve missing instructions and six Kusto tools, test and attach them, then approve a first Review trigger or prompt repair.\n'
+      printf 'Separate approvals: agent-scoped thread read/write for the dedicated caller, SRE_TRIGGER_URL and SRE_TRIGGER_REVIEW_VERIFIED. No trigger execution. Verify the signed-in app in Settings > Agent setup. Unverified integration exits 3.\n'
     fi
   fi
   if [[ "$azmon_enabled" == true || -n "${LOG_ANALYTICS_WORKSPACE:-}" ]]; then
@@ -784,8 +785,9 @@ KUSTO_DATABASE="$(value "$OUTPUT_DIR/fabric.local.json" databaseName)"
 export KUSTO_CLUSTER_URI KUSTO_DATABASE FABRIC_WORKSPACE_ID
 "$PYTHON" scripts/grant-collector-ingestion.py --target "$OUTPUT_DIR/fabric.local.json" \
   --client-id "$COLLECTOR_CLIENT_ID" --tenant-id "$COLLECTOR_TENANT_ID" --apply
-monitoring_args=(--workspace "$WORKSPACE_NAME" --workspace-id "$FABRIC_WORKSPACE_ID" --eventhouse "$EVENTHOUSE_NAME" \
-  --database "$KUSTO_DATABASE" --app "$MONITORING_APP_NAME")
+kql_target=(--workspace "$WORKSPACE_NAME" --workspace-id "$FABRIC_WORKSPACE_ID" --eventhouse "$EVENTHOUSE_NAME" \
+  --database "$KUSTO_DATABASE")
+monitoring_args=("${kql_target[@]}" --app "$MONITORING_APP_NAME")
 if [[ "$ENABLE_APPS" == true ]]; then
   printf 'Preparing on-call tables and verifying roster access...\n'
   "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}" --setup-oncall "$ONCALL_PRINCIPAL_ID" \
@@ -1136,17 +1138,19 @@ if [[ "$ENABLE_SRE_AGENT" == true ]]; then
   SRE_AGENT_IDENTITY_CLIENT_ID="$verified_client_id"
   printf '%s\n' "$sre_verified"
 fi
-sre_setup_args=("${monitoring_args[@]}" --resource-group "$RESOURCE_GROUP" \
+sre_setup_args=("${kql_target[@]}" --resource-group "$RESOURCE_GROUP" \
   --sre-agent "$SRE_AGENT_NAME" --tenant-id "$AZURE_TENANT_ID")
+sre_status=disabled
+if [[ "$ENABLE_SRE_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then sre_status=partial; fi
 if [[ "$ENABLE_DATA_AGENT" == true || "$ENABLE_OPS_AGENT" == true || "$ENABLE_SRE_GRANTS" == true ]]; then
   "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage kql --apply
 fi
 if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
   "$PYTHON" scripts/setup-sre-agent.py "${sre_setup_args[@]}" --stage grants --apply \
     --ledger-client-id "$SRE_LEDGER_CLIENT_ID" --agent-identity-client-id "$SRE_AGENT_IDENTITY_CLIENT_ID"
-  printf 'Test the Eventhouse connector and each Kusto tool first. Print the tool definitions with:\n  %q scripts/setup-sre-agent.py --stage tools --sre-agent %q --database %q\n' \
-    "$PYTHON" "$SRE_AGENT_NAME" "$KUSTO_DATABASE"
-  printf 'In %s > Automation > HTTP triggers, reuse the approved trigger (SRE_TRIGGER_NAME, default aiops-http-trigger). If none exists, obtain approval for a first Review-mode trigger. Compare Trigger details with:\n  %q scripts/setup-sre-agent.py --stage trigger-prompt\n' \
+  printf 'Review the six bounded Kusto tools before testing and attaching them:\n  %q scripts/setup-sre-agent.py --stage tools --sre-agent %q --database %q --connector-name %q\n' \
+    "$PYTHON" "$SRE_AGENT_NAME" "$KUSTO_DATABASE" "${SRE_CONNECTOR_NAME:-aiops-eventhouse}"
+  printf 'In %s > Automation > HTTP triggers, verify the approved trigger (SRE_TRIGGER_NAME, default aiops-http-trigger). Compare Trigger details with:\n  %q scripts/setup-sre-agent.py --stage trigger-prompt\n' \
     "$SRE_AGENT_NAME" "$PYTHON"
 fi
 if [[ "$ENABLE_APPS" == true && ( "$ENABLE_SRE_GRANTS" == true || "$seed_mirror_operators" == true ) ]]; then
@@ -1160,18 +1164,23 @@ if [[ "$ENABLE_APPS" == true && ( "$ENABLE_SRE_GRANTS" == true || "$seed_mirror_
     printf 'Check mirror access on %s in Settings > Troubleshooting. Existing lists were not changed. See docs/mock-apps.md for required permissions.\n' "${rayfin_items[rti-aiops]}"
   fi
   if [[ "$ENABLE_SRE_GRANTS" == true ]]; then
-    if [[ "$mode" == --interactive || -n "${SRE_OPERATORS:-}" ]]; then
-      aiops_id="$(rayfin_registry rti-aiops item-id "${rayfin_items[rti-aiops]}")" \
-        || fail "Cannot verify the active RTI AIOps item for SRE Agent setup."
+    aiops_id="$(rayfin_registry rti-aiops item-id "${rayfin_items[rti-aiops]}")" \
+      || fail "Cannot verify the active RTI AIOps item for SRE Agent setup."
+    aiops_id="${aiops_id%$'\r'}"
+    [[ "$aiops_id" =~ $uuid_pattern ]] || fail "Missing RTI AIOps item ID for integration verification."
+    sre_integration=("$PYTHON" scripts/setup-sre-agent.py --stage integrate "${sre_setup_args[@]}" \
+      --subscription-id "$AZURE_SUBSCRIPTION_ID" --ledger-client-id "$SRE_LEDGER_CLIENT_ID" \
+      --agent-identity-client-id "$SRE_AGENT_IDENTITY_CLIENT_ID" --connector-name "${SRE_CONNECTOR_NAME:-aiops-eventhouse}" \
+      --app "${rayfin_items[rti-aiops]}" --item-id "$aiops_id")
+    sre_status=pending
+    if [[ "$mode" == --apply && -n "${SRE_OPERATORS:-}" ]]; then
       (
         export SRE_LEDGER_CLIENT_ID SRE_AGENT_IDENTITY_CLIENT_ID SRE_OPERATORS
-        agent_mode=interactive
-        if [[ "$mode" == --apply ]]; then agent_mode=unattended; exec </dev/null; fi
         "$PYTHON" scripts/configure-aiops-agents.py --tenant-id "$AZURE_TENANT_ID" \
-          --workspace-id "$FABRIC_WORKSPACE_ID" --item-id "${aiops_id%$'\r'}" --setup-missing "$agent_mode" --apply
+          --workspace-id "$FABRIC_WORKSPACE_ID" --item-id "$aiops_id" --setup-missing unattended --apply </dev/null
       )
     fi
-    printf 'In Settings > Agent setup, check the caller, URL and operators. Set SRE_TRIGGER_REVIEW_VERIFIED only after verifying the exact trigger in Review mode in the portal.\n'
+    printf 'Guided integration records SRE_TRIGGER_REVIEW_VERIFIED only after a person confirms Review on the verified trigger. No investigation will run.\n'
     printf 'For missing or invalid settings, print the manual Rayfin instructions (no writes):\n  %q scripts/setup-sre-agent.py --stage secrets --app %q\n' \
       "$PYTHON" "${rayfin_items[rti-aiops]}"
   fi
@@ -1210,7 +1219,7 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
   sync_monitoring_sources final
   if [[ -n "$catalog_pending" ]]; then
     {
-      printf 'Warning: Setup finished with Azure Monitor sync pending. '
+      printf 'Warning: Azure Monitor sync pending. '
       if [[ "$catalog_pending" == empty ]]; then
         printf 'No Log Analytics tables were discovered.\n'
         printf 'Verify recent streaming data in %s / %s and Reader access for the %s connection identity. Allow time for Azure role changes to propagate.\n' \
@@ -1232,18 +1241,46 @@ if [[ "$ENABLE_AZMON_CATALOG" == true ]]; then
         printf '%q ' "$PYTHON" scripts/deploy-aiops-monitoring.py "${monitoring_args[@]}"
         printf '%s\n' '--preflight monitoring'
       fi
-      printf 'See docs/deployment.md#use-the-existing-eventhouse. Fabric configuration: %s/fabric.local.json\n' "$OUTPUT_DIR"
+      printf 'See docs/deployment.md#use-the-existing-eventhouse.\n'
     } >&2
-    exit 0
+  else
+    printf 'For tables that start streaming later, see docs/deployment.md#use-the-existing-eventhouse to sync without redeploying.\n'
   fi
-  printf 'For tables that start streaming later, see docs/deployment.md#use-the-existing-eventhouse to sync without redeploying.\n'
 fi
-if (( data_agent_status == 0 )); then
+if [[ "$sre_status" == pending ]]; then
+  integration_exit=0
+  if [[ "$mode" == --interactive ]]; then
+    (export SRE_OPERATORS; "${sre_integration[@]}" --apply) || integration_exit=$?
+  else
+    "${sre_integration[@]}" --live </dev/null || integration_exit=$?
+  fi
+  case "$integration_exit" in
+    0)
+      [[ "$mode" == --interactive ]] || fail "No operator confirmations in unattended mode. SRE Agent integration not verified."
+      sre_status=verified
+      ;;
+    3)
+      {
+        printf 'SRE Agent pending. Complete the remaining checks without redeploying. Sign in as an Azure CLI user in the selected tenant and subscription. Keep the same active Rayfin item, export AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, AZURE_DEPLOYMENT_APP_ID and any SRE_CALLER_CLIENT_ID or SRE_TRIGGER_NAME overrides, then run from this repository:\n  '
+        printf '%q ' "${sre_integration[@]}"
+        printf '%s\n' '--apply'
+        printf 'For a read-only recheck with portal confirmations, replace --apply with --live --interactive.\n'
+      } >&2
+      ;;
+    *) fail "SRE Agent integration verification failed (exit $integration_exit). Inspect the selected resources before retrying." ;;
+  esac
+fi
+if [[ "$sre_status" == partial ]]; then
+  printf 'Only selected SRE infrastructure stages ran. RTI AIOps integration NOT VERIFIED (requires ENABLE_SRE_GRANTS and ENABLE_APPS).\n'
+elif [[ "$sre_status" == verified ]]; then
+  printf 'SRE Agent configuration checks passed, including operator confirmations. Trigger execution was not tested.\n'
+fi
+if (( data_agent_status != 0 )); then printf 'Setup finished with Data Agent pending.\n'; fi
+if (( data_agent_status == 0 )) && [[ -z "${catalog_pending:-}" && ( "$sre_status" == verified || "$sre_status" == disabled ) ]]; then
   printf 'Deployment stages completed. '
-else
-  printf 'Setup finished with Data Agent pending. '
 fi
 printf 'Fabric configuration: %s/fabric.local.json\n' "$OUTPUT_DIR"
 printf 'Azure provisioning is not telemetry acceptance: verify fabric/queries.kql and any enabled integration portal gates.\n'
+if [[ "$sre_status" == pending ]]; then exit 3; fi
 exit 0
 }

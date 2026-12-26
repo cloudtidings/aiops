@@ -56,17 +56,22 @@ def validate(values):
         raise Error(f"Invalid settings: {', '.join(invalid)}. Check the formats in Agent setup. No changes made.")
 
 
-def confirm_review(trigger):
+def review_value(trigger):
     validate({TRIGGER: trigger})
     try:
         url = urlsplit(trigger)
     except ValueError as exc:
         raise Error("Invalid SRE_TRIGGER_URL. No changes made.") from exc
+    return f"review-verified:{url.hostname}:{url.path.rsplit('/', 1)[-1]}"
+
+
+def confirm_review(trigger):
+    value = review_value(trigger)
     print("In the SRE Agent portal, check Automation > HTTP triggers. Confirm that the exact agent host "
           "and trigger you entered are enabled and in Review mode.")
     if input("Type REVIEW only after verifying this in the portal: ") != "REVIEW":
         raise Error("Review not confirmed. No changes made.")
-    return f"review-verified:{url.hostname}:{url.path.rsplit('/', 1)[-1]}"
+    return value
 
 
 def reviewed_trigger(agent_name):
@@ -122,9 +127,7 @@ def verified_caller(client_id, reserved):
     return app["id"], sp["id"]
 
 
-def select_caller(agent_name, interactive):
-    reserved = {required_env(key).lower() for key in
-                ("SRE_LEDGER_CLIENT_ID", "SRE_AGENT_IDENTITY_CLIENT_ID", "AZURE_DEPLOYMENT_APP_ID")}
+def select_caller(agent_name, interactive, reserved):
     client_id = find_caller(agent_name) if interactive else os.environ.get(CALLER, "").lower()
     if not client_id:
         name = agent_name + "-trigger-caller"
@@ -145,8 +148,8 @@ def select_caller(agent_name, interactive):
     return client_id, object_id
 
 
-def seed_missing(tenant_id, check_target, interactive, *, defer_trigger=False):
-    operators = os.environ.pop(OPERATORS, "")
+def seed_missing(tenant_id, check_target, interactive, *, integration=None):
+    operators = integration.operators if integration else os.environ.pop(OPERATORS, "")
     for key in (PASSWORD, TRIGGER, REVIEW):
         os.environ.pop(key, None)
     existing = rayfin.secret_names()
@@ -156,7 +159,7 @@ def seed_missing(tenant_id, check_target, interactive, *, defer_trigger=False):
     if required_env("AZURE_TENANT_ID").lower() != tenant_id:
         raise Error("The selected Azure tenant does not match the RTI AIOps item.")
     user = account()
-    agent = required_env("SRE_AGENT_NAME")
+    agent = integration.sre_agent if integration else required_env("SRE_AGENT_NAME")
     if not provision.AGENT_NAME.fullmatch(agent):
         raise Error("Invalid SRE_AGENT_NAME.")
     values = {}
@@ -169,7 +172,7 @@ def seed_missing(tenant_id, check_target, interactive, *, defer_trigger=False):
                 raise Error("SRE_OPERATORS must be a single line.")
             values[OPERATORS] = operators
             validate(values)
-    if not defer_trigger and interactive and REVIEW not in existing and user.get("type") == "user":
+    if not integration and interactive and REVIEW not in existing and user.get("type") == "user":
         values.update(reviewed_trigger(agent))
         if TRIGGER in existing:
             values.pop(TRIGGER, None)
@@ -178,7 +181,9 @@ def seed_missing(tenant_id, check_target, interactive, *, defer_trigger=False):
     caller = None
     if not existing.intersection({CALLER, PASSWORD}) and (interactive or os.environ.get(CALLER)):
         check_target()
-        caller = select_caller(agent, interactive)
+        ledger = integration.ledger_client_id if integration else required_env("SRE_LEDGER_CLIENT_ID")
+        reader = integration.agent_identity_client_id if integration else required_env("SRE_AGENT_IDENTITY_CLIENT_ID")
+        caller = select_caller(agent, interactive, {ledger.lower(), reader.lower(), required_env("AZURE_DEPLOYMENT_APP_ID").lower()})
         if caller:
             values[CALLER] = caller[0]
     elif len(existing.intersection({CALLER, PASSWORD})) == 1:
@@ -187,6 +192,7 @@ def seed_missing(tenant_id, check_target, interactive, *, defer_trigger=False):
         existing = save_missing(check_target, existing, values, interactive, caller)
     print("Remaining SRE Agent settings:", ", ".join(sorted(AGENT_SETTINGS - existing)) or "none missing by name")
     print("No roles granted by this step. The integration check verifies the caller separately.")
+    return caller[0] if caller else None
 
 
 def save_missing(check_target, existing, values, interactive, caller=None):
@@ -221,7 +227,7 @@ def save_missing(check_target, existing, values, interactive, caller=None):
     return confirmed
 
 
-def configure(tenant_id, workspace_id, item_id, settings, *, setup_mode=None, defer_trigger=False):
+def configure(tenant_id, workspace_id, item_id, settings, *, setup_mode=None):
     def check_target():
         name, active_id = rayfin.active_deployment(workspace_id, tenant_id)
         if active_id != item_id:
@@ -233,7 +239,7 @@ def configure(tenant_id, workspace_id, item_id, settings, *, setup_mode=None, de
     name = check_target()
     print(f"Target: {name} ({item_id}) in workspace {workspace_id}, tenant {tenant_id}.")
     if setup_mode:
-        return seed_missing(tenant_id, check_target, setup_mode == "interactive", defer_trigger=defer_trigger)
+        return seed_missing(tenant_id, check_target, setup_mode == "interactive")
     existing = rayfin.secret_names()
     print("Add:", ", ".join(key for key in settings if key not in existing) or "none")
     print("Replace:", ", ".join(key for key in settings if key in existing) or "none")
@@ -272,11 +278,8 @@ def main(argv=None):
     selection.add_argument("--settings", nargs="+", choices=SETTINGS, metavar="NAME", default=[])
     selection.add_argument("--setup-missing", choices=("interactive", "unattended"),
                            help="Installer only: add missing caller and operator settings; Review requires an interactive portal check.")
-    parser.add_argument("--defer-trigger", action="store_true", help="Leave the URL and Review record for the integration stage.")
     parser.add_argument("--apply", action="store_true", help="Prompt for masked values and confirm before writing.")
     args = parser.parse_args(argv)
-    if args.defer_trigger and not args.setup_missing:
-        parser.error("--defer-trigger requires --setup-missing.")
     if len(set(args.settings)) != len(args.settings):
         parser.error("Select each setting only once.")
     if TRIGGER in args.settings and REVIEW not in args.settings:
@@ -285,8 +288,7 @@ def main(argv=None):
         print("Offline preview only. Candidate settings:", ", ".join(args.settings or sorted(AGENT_SETTINGS)))
         return
     try:
-        configure(args.tenant_id, args.workspace_id, args.item_id, args.settings, setup_mode=args.setup_missing,
-                  defer_trigger=args.defer_trigger)
+        configure(args.tenant_id, args.workspace_id, args.item_id, args.settings, setup_mode=args.setup_missing)
     except (EOFError, KeyboardInterrupt):
         parser.exit(1, "\nSetup interrupted. Check the active item before retrying.\n")
     except Error as exc:

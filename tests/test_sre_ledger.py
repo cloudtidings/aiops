@@ -35,7 +35,7 @@ class AgentSetupTests(unittest.TestCase):
         self.graph = []
         self.output = io.StringIO()
         self.app = {"appId": self.caller, "audience": "AzureADMyOrg", "id": OBJECT, "redirects": [[], [], []]}
-        self.sp = {"appId": self.caller, "enabled": True, "type": "Application"}
+        self.sp = {"id": "00000000-0000-0000-0000-000000000010", "appId": self.caller, "enabled": True, "type": "Application"}
         self.matches = [{"name": "sre-aiops-trigger-caller", "appId": self.caller}]
 
     def azure_cli(self, *args):

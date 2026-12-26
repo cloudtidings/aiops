@@ -434,6 +434,26 @@ test('status reports readiness, native agent links and every failure mode distin
   assert.equal((await duplicate.call(status)).status.dataAgent.state, 'unavailable', 'an ambiguous name never produces a link');
 });
 
+test('the installer check binds the active item and requires both caller tokens and a ready ledger without invoking the trigger', async () => {
+  const appId = '77777777-7777-4777-8777-777777777777';
+  const run = setup();
+  const check = async (service, item = appId) => (await service.call(status, { appId: item })).status.setupCheck;
+  // This fixture is also checked by the Python installer tests.
+  assert.equal(await check(run), '1779278400-ec275dc259655897');
+  assert.notEqual(await check(run, GUIDS.opsAgent), await check(run));
+  assert.equal(await check(run, ''), undefined);
+  assert.equal(await check(setup({ email: 'other@fixture.test' })), undefined);
+  for (const missingScope of ['https://management.azure.com/.default', 'https://azuresre.dev/.default']) {
+    const denied = setup({ handlers: { token: ({ scope }) => scope === missingScope
+      ? json({}, 401) : json({ access_token: 'token-for-fixture-only', expires_in: 3600 }) } });
+    assert.equal(await check(denied), undefined);
+  }
+  run.ledger.readyError = new LedgerError('missing');
+  assert.equal(await check(run), undefined);
+  assert.equal(triggerCalls(run.net).length, 0);
+  assert.equal(run.ledger.appends.length, 0);
+});
+
 test('agent links require a complete listing, including continuation URI pages and the original type filter', async () => {
   const agent = { id: GUIDS.dataAgent, displayName: 'aiops-dataagent', type: 'DataAgent' };
   const run = setup({ handlers: { fabric: ({ url }) => {

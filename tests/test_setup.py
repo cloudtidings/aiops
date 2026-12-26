@@ -113,7 +113,7 @@ from pathlib import Path
 kind, *args = sys.argv[1:]
 if "--mirror-operators" not in args:
     assert not any(name.startswith("AIOPS_MIRROR_") for name in os.environ)
-if "--setup-missing" not in args:
+if "--setup-missing" not in args and not ("integrate" in args and "--apply" in args):
     assert "SRE_OPERATORS" not in os.environ
 assert not {"SRE_CALLER_CLIENT_SECRET", "SRE_TRIGGER_URL", "SRE_TRIGGER_REVIEW_VERIFIED"}.intersection(os.environ)
 with open(os.environ["COMMAND_LOG"], "a") as stream:
@@ -366,8 +366,17 @@ elif kind in ("python", "python3.15", "python3"):
     elif args and args[0].endswith("create-azmon-mirrored-catalog.py"):
         attempt = args[args.index("--setup-attempt") + 1] if "--setup-attempt" in args else "initial"
         sys.exit(int(os.environ.get("FAKE_CATALOG_" + attempt.upper(), "0")))
-    elif args and args[0].endswith("setup-sre-agent.py") and args[args.index("--stage") + 1] == "data-agent":
-        sys.exit(int(os.environ.get("FAKE_DATA_AGENT_STATUS", "0")))
+    elif args and args[0].endswith("setup-sre-agent.py"):
+        stage = args[args.index("--stage") + 1]
+        if stage == "data-agent":
+            sys.exit(int(os.environ.get("FAKE_DATA_AGENT_STATUS", "0")))
+        if stage == "integrate":
+            assert args.count("--app") == 1 and args[args.index("--app") + 1].startswith("rti-aiops-app")
+            assert args[args.index("--item-id") + 1] == "00000000-0000-0000-0000-00000000000d"
+            assert ("--apply" in args) != ("--live" in args)
+            if "--live" in args:
+                assert not sys.stdin.read()
+            sys.exit(int(os.environ.get("FAKE_SRE_STATUS", "3" if "--live" in args else "0")))
     elif args and args[0].endswith("deploy-aiops-monitoring.py") and "--preflight" in args:
         if os.environ.get("FAIL_PREFLIGHT"):
             sys.exit("Cannot read AppRequests")
@@ -589,6 +598,8 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(grants[grants.index("--agent-identity-client-id") + 1], SRE_IDENTITY)
         self.assertEqual(grants[grants.index("--ledger-client-id") + 1], CLIENT)
         self.assertFalse(any("scripts/setup-sre-ledger.py" in cmd for cmd in commands))
+        self.assertIn("integration NOT VERIFIED", result.stdout)
+        self.assertNotIn("Deployment stages completed", result.stdout)
 
     def test_ledger_seeding_is_offline_until_confirmed_and_follows_app_deployment_and_grants(self):
         options = dict(ENABLE_APPS="true", ENABLE_SRE_GRANTS="true", ONCALL_PRINCIPAL_ID=CLIENT,
@@ -609,10 +620,15 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(commands[publish][commands[publish].index("--tenant") + 1], TENANT)
         seed, = [cmd for cmd in commands if "scripts/setup-sre-ledger.py" in cmd]
         self.assertLess(max(publish, grants), commands.index(seed))
-        setup, = [cmd for cmd in commands if "scripts/configure-aiops-agents.py" in cmd]
+        setup, = [cmd for cmd in commands if "integrate" in cmd]
         self.assertLess(commands.index(seed), commands.index(setup))
-        self.assertIn("interactive", setup)
+        self.assertNotIn("--live", setup)
         self.assertIn("--apply", setup)
+        self.assertEqual(setup[setup.index("--ledger-client-id") + 1], LEDGER_APP)
+        self.assertEqual(setup[setup.index("--agent-identity-client-id") + 1], SRE_IDENTITY)
+        self.assertFalse(any("--setup-missing" in cmd for cmd in commands))
+        self.assertIn("SRE Agent configuration checks passed", result.stdout)
+        self.assertIn("Trigger execution was not tested", result.stdout)
         self.assertIn("--apply", seed)
         self.assertIn("--with-eventhouse", seed)
         self.assertNotIn("--mirror-operators", seed)
@@ -635,11 +651,32 @@ class SetupTests(unittest.TestCase):
         self.assertIn("SRE_OPERATORS", plan.stdout)
         self.assertEqual(commands, [])
         result, commands = self.run_setup(**options)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 3, result.stderr)
         setup, = [cmd for cmd in commands if "--setup-missing" in cmd]
         self.assertIn("unattended", setup)
         self.assertLess(next(i for i, cmd in enumerate(commands) if "grants" in cmd), commands.index(setup))
+        check, = [cmd for cmd in commands if "integrate" in cmd]
+        self.assertLess(commands.index(setup), commands.index(check))
+        self.assertEqual(check[-1], "--live")
+        self.assertIn("SRE Agent pending", result.stderr)
+        self.assertNotIn("Deployment stages completed", result.stdout)
+        retry, = [shlex.split(line) for line in result.stderr.splitlines() if "--stage integrate" in line]
+        self.assertEqual(retry, ["fake-python", *check[1:-1], "--apply"])
         self.assertNotIn(options["SRE_OPERATORS"], plan.stdout + result.stdout + result.stderr + repr(commands))
+
+    def test_integration_failure_or_unconfirmed_operator_never_reports_completion(self):
+        for status in ("1", "3"):
+            result, commands = self.run_setup(
+                "--interactive", ENABLE_APPS="true", ENABLE_SRE_GRANTS="true", ONCALL_PRINCIPAL_ID=CLIENT,
+                SRE_AGENT_IDENTITY_CLIENT_ID=SRE_IDENTITY, FAKE_SRE_STATUS=status,
+                answers=DEFAULT_CHOICES + ("", "", "", "", LEDGER_APP, "yes"),
+            )
+            with self.subTest(status=status):
+                self.assertEqual(result.returncode, int(status), result.stderr)
+                self.assertIn("integrate", commands[-1])
+                self.assertNotIn("Deployment stages completed", result.stdout)
+                self.assertNotIn("configuration checks passed", result.stdout)
+                self.assertIn("SRE Agent pending" if status == "3" else "verification failed", result.stderr)
 
     def test_mirror_operators_are_masked_and_seeded_only_after_app_publication_without_sre(self):
         settings = dict(ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT)
@@ -1129,7 +1166,7 @@ class SetupTests(unittest.TestCase):
             rayfin_registries={"rti-oncall": {"active": "demo", "deployments": {"demo": stale}}},
             FAKE_RAYFIN_ERRORS=json.dumps(errors),
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 3, result.stderr)
         self.assertEqual(result.stderr.count("Retrying once"), 2)
         publish = [cmd for cmd in commands if cmd[0] == "npx" and "up" in cmd]
         oncall, aiops = "rti-oncall-abcdef01", "rti-aiops-app-abcdef01"
@@ -1141,6 +1178,8 @@ class SetupTests(unittest.TestCase):
             self.assertNotIn("--yes", cmd)
         seed, = [cmd for cmd in commands if "scripts/setup-sre-ledger.py" in cmd]
         self.assertEqual(seed[seed.index("--item-name") + 1], aiops)
+        check, = [cmd for cmd in commands if "integrate" in cmd]
+        self.assertEqual(check[check.index("--app") + 1], aiops)
 
     def test_rayfin_rerun_reuses_only_the_selected_workspaces_alternate(self):
         workspace = "00000000-0000-0000-0000-000000000005"
@@ -1709,12 +1748,17 @@ class SetupTests(unittest.TestCase):
             AZMON_CONNECTION_ID=CLIENT, LOG_ANALYTICS_WORKSPACE_ID=CLIENT, AZMON_CATALOG_NAME="mirror $logs",
             WORKSPACE_NAME="My Workspace", RUN_DEMO="true", ENABLE_APPS="true", ONCALL_PRINCIPAL_ID=CLIENT,
             ENABLE_MONITORING="true", AIOPS_EMAIL="hidden@example.org", AIOPS_TEAMS="hidden@example.org",
-            ENABLE_DATA_AGENT="true", ENABLE_OPS_AGENT="true", ENABLE_SRE_GRANTS="true", SRE_LEDGER_CLIENT_ID=LEDGER_APP,
+            ENABLE_DATA_AGENT="true", FAKE_DATA_AGENT_STATUS="3", ENABLE_OPS_AGENT="true",
+            ENABLE_SRE_GRANTS="true", SRE_LEDGER_CLIENT_ID=LEDGER_APP,
             SRE_AGENT_IDENTITY_CLIENT_ID=SRE_IDENTITY,
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 3, result.stderr)
         self.assertEqual(sum("--eventhouse-target" in cmd for cmd in commands), 2)
-        self.assertIn("--eventhouse-target", commands[-1])
+        self.assertIn("--eventhouse-target", commands[-2])
+        self.assertIn("integrate", commands[-1])
+        self.assertIn("Data Agent pending", result.stderr)
+        self.assertIn("SRE Agent pending", result.stderr)
+        self.assertNotIn("Deployment stages completed", result.stdout)
         check, = [i for i, cmd in enumerate(commands) if "--preflight" in cmd]
         install, = [i for i, cmd in enumerate(commands) if "--install-kql" in cmd]
         publish = [i for i, cmd in enumerate(commands) if cmd[0] == "npx" and "up" in cmd]
@@ -1727,7 +1771,7 @@ class SetupTests(unittest.TestCase):
         self.assertLess(commands.index(configure), publish[2])
         self.assertEqual(configure[configure.index("--aiops-sources") + 1], "combined")
         self.assertEqual([cmd[cmd.index("--stage") + 1] for cmd in commands if "scripts/setup-sre-agent.py" in cmd],
-                         ["kql", "grants", "data-agent", "ops-agent"])
+                         ["kql", "grants", "data-agent", "ops-agent", "integrate"])
         self.assertEqual(sum("scripts/setup-sre-ledger.py" in cmd for cmd in commands), 1)
         self.assertIn("Monitoring rules deployed STOPPED", result.stdout)
         self.assertNotIn("Setup failed", result.stderr)
@@ -1742,7 +1786,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(retry[0], "fake-python")
         self.assertNotIn("--setup-attempt", retry)
         self.assertIn("--apply", retry)
-        self.assertEqual([bash_path(arg) for arg in retry[1:]], [bash_path(arg) for arg in commands[-1][1:-2]])
+        self.assertEqual([bash_path(arg) for arg in retry[1:]], [bash_path(arg) for arg in commands[-2][1:-2]])
 
     def test_nonempty_catalog_errors_are_fatal_even_on_final_attempt(self):
         for initial, final, attempts in (("1", "0", 1), ("3", "1", 2)):
