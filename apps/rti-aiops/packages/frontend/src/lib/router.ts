@@ -23,6 +23,7 @@ export type Route =
   | { name: 'analytics' }
   | { name: 'sreAgent'; id: string | null }
   | { name: 'settings' }
+  | { name: 'onCallRecommendations' }
   | { name: 'notFound'; path: string };
 
 export type Section = 'overview' | 'telemetry' | 'dataAgent' | 'pages' | 'teams' | 'schedules' | 'escalations' | 'rules' | 'analytics' | 'sreAgent' | 'settings';
@@ -77,6 +78,7 @@ export function parseHash(hash: string): ParsedRoute {
         if (id === undefined) return { name: 'sreAgent', id: null };
         return /^[0-9a-f]{32}$/.test(id) && sub === undefined ? { name: 'sreAgent', id } : { name: 'notFound', path };
       case 'settings':
+        if (id === 'recommend' && sub === undefined) return { name: 'onCallRecommendations' };
         return { name: 'settings' };
       default:
         return { name: 'notFound', path };
@@ -117,6 +119,7 @@ export function sectionOf(route: Route): Section | null {
     case 'sreAgent':
       return 'sreAgent';
     case 'settings':
+    case 'onCallRecommendations':
       return 'settings';
     case 'notFound':
       return null;
@@ -159,6 +162,7 @@ export const paths = {
   analytics: () => '/analytics',
   sreAgent: (investigationId?: string) => (investigationId ? `/sre-agent/${investigationId}` : '/sre-agent'),
   settings: () => '/settings',
+  onCallRecommendations: () => '/settings/recommend',
 };
 
 export const href = (path: string) => `#${path}`;

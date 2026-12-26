@@ -81,13 +81,18 @@ export function Settings() {
 
   return (
     <>
-      <ViewHeader eyebrow="Alerts · Azure Monitor mirror · your profile" title="Settings" actions={(
-        <LinkButton variant="primary" icon={<Sparkles size={16} aria-hidden />} href={href(paths.ruleRecommendations())}>
-          Create Activator alert with AI
-        </LinkButton>
+      <ViewHeader eyebrow="Alerts · On-call · Azure Monitor mirror · your profile" title="Settings" actions={(
+        <>
+          <LinkButton variant="primary" icon={<Sparkles size={16} aria-hidden />} href={href(paths.ruleRecommendations())}>
+            Create Activator alert with AI
+          </LinkButton>
+          <LinkButton className="wrap" icon={<Sparkles size={16} aria-hidden />} href={href(paths.onCallRecommendations())}>
+            Recommend pages and escalations with AI
+          </LinkButton>
+        </>
       )}>
-        Find unusual errors, latency and traffic in OTELTraces. Review the suggested rule and native Teams and email actions before saving.
-        {' '}<a href={href(paths.ruleNew())}>Create manually</a>
+        Find unusual errors, latency and traffic in OTELTraces. Review suggested alerts, pages and escalation policies before saving.
+        {' '}<a href={href(paths.ruleNew())}>Create an alert manually</a>
       </ViewHeader>
 
       <MirrorTroubleshooting key={liveAlerts.connected ? liveAlerts.email : 'signed-out'} session={liveAlerts} inventory={bundle?.mirrorInventory} />

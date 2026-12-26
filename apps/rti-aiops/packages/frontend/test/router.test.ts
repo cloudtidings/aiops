@@ -20,6 +20,13 @@ test('on-call pages and rule editing remain available', () => {
   assert.deepEqual(parseHash(`#${paths.ruleNew(123)}`).route, { name: 'ruleNew', from: 123 });
 });
 
+test('page and escalation recommendations have a separate view under Settings', () => {
+  const { route } = parseHash(`#${paths.onCallRecommendations()}`);
+  assert.deepEqual(route, { name: 'onCallRecommendations' });
+  assert.equal(sectionOf(route), 'settings');
+  assert.deepEqual(parseHash(`#${paths.settings()}`).route, { name: 'settings' });
+});
+
 test('live telemetry and log search have distinct tabs without changing the on-call landing page', () => {
   assert.deepEqual(parseHash('').route, { name: 'overview' });
   for (const [name, path] of [['telemetry', paths.telemetry()], ['dataAgent', paths.dataAgent()]]) {

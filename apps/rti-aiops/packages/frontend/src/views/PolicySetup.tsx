@@ -20,10 +20,13 @@ export function PolicySetup({ id }: { id: string | null }) {
   return <PolicyEditor initial={policy} />;
 }
 
-function PolicyEditor({ initial }: { initial?: EscalationPolicy }) {
+export function PolicyEditor({ initial, recommendation }: {
+  initial?: EscalationPolicy;
+  recommendation?: { draft: EscalationPolicy; onClose: () => void };
+}) {
   const { model } = useOnCall();
   const { policyDirectory, teamDirectory } = useData();
-  const [form, setForm] = useState<EscalationPolicy>(() => initial ?? blank());
+  const [form, setForm] = useState<EscalationPolicy>(() => initial ?? recommendation?.draft ?? blank());
   const [editing, setEditing] = useState(Boolean(initial));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,19 +58,25 @@ function PolicyEditor({ initial }: { initial?: EscalationPolicy }) {
     event.preventDefault();
     void run(async () => {
       if (teamDirectory.error) throw new Error('Resolve the team directory error before saving a policy.');
+      if (recommendation && (model.teams.find((team) => team.id === form.teamId)?.escalationPolicyId
+        || model.policies.some((policy) => policy.teamId === form.teamId))) {
+        throw new Error('This team already has a policy. Return to recommendations and review it before creating another.');
+      }
       const saved = await savePolicy(getLiveClient(), form, model, !editing);
       setForm(saved);
       setEditing(true);
       notify('Policy saved in Eventhouse', 'The policy and ordered steps were read back from OnCallEscalationPolicies. No external flow was deployed.');
+      recommendation?.onClose();
     });
   };
   return <>
     <Crumbs items={[{ label: 'Escalations', to: paths.escalations() }, { label: 'Policy setup' }]} />
-    <ViewHeader eyebrow="Eventhouse configuration" title="Set up escalation policies">
+    <ViewHeader eyebrow="Eventhouse configuration" title={recommendation ? 'Review recommended escalation policy' : 'Set up escalation policies'}
+      actions={recommendation && <Button disabled={busy} onClick={recommendation.onClose}>Back to recommendations</Button>}>
       Persisted configuration only. Saving policies does not deploy Power Automate flows, assign shifts, send notifications or change enabled Activator alerts.
     </ViewHeader>
     {(error || policyDirectory.error) && <p className="field__error" role="alert">{error ?? policyDirectory.error}</p>}
-    <Card title="Policy table" icon={Database}>
+    {!recommendation && <Card title="Policy table" icon={Database}>
       <p>{policyDirectory.loading ? 'Checking Eventhouse...' : policyDirectory.initialized ? 'OnCallEscalationPolicies is available.' : 'Initialize OnCallEscalationPolicies before saving policies.'}</p>
       <p className="muted small">Initialization requires Database User/Admin. Saving requires database read access and Table Ingestor on OnCallEscalationPolicies. No roles are granted here.</p>
       <Button disabled={busy || policyDirectory.loading} onClick={() => void run(async () => {
@@ -76,16 +85,16 @@ function PolicyEditor({ initial }: { initial?: EscalationPolicy }) {
         notify('Policy schema applied', 'No sample policies were inserted.');
       })}>Initialize / upgrade policy table</Button>
       <Disclosure summary="Policy table schema"><CodeBlock code={POLICIES_SCHEMA_KQL} title="Eventhouse management command" /></Disclosure>
-    </Card>
-    <div className="grid grid--split">
-      <Card title="Saved policies" icon={Workflow}>
+    </Card>}
+    <div className={recommendation ? 'stack' : 'grid grid--split'}>
+      {!recommendation && <Card title="Saved policies" icon={Workflow}>
         <Button disabled={busy} onClick={() => { setForm(blank()); setEditing(false); setError(null); navigate(paths.policySetup()); }}>New policy</Button>
         <ul className="stack">
           {policyDirectory.records.map((policy) => <li key={policy.id}><LinkButton href={href(paths.policySetup(policy.id))}>{policy.name} ({policy.id})</LinkButton></li>)}
         </ul>
         {!policyDirectory.loading && !policyDirectory.records.length && <p className="muted">No saved policies. Fictional templates are not loaded in this app.</p>}
         <p className="muted small">Append-only revisions; the latest UpdatedAt wins. Coordinate concurrent edits. Policy deletion is not supported.</p>
-      </Card>
+      </Card>}
       <Card title={editing ? `Edit ${form.id}` : 'Create policy'}>
         {!model.teams.length && <p role="alert">Create a real team first in <a href={href(paths.teamSetup())}>team setup</a>, then return here.</p>}
         <form className="stack" onSubmit={submit}>
@@ -132,7 +141,7 @@ function PolicyEditor({ initial }: { initial?: EscalationPolicy }) {
             </fieldset>
           </fieldset>)}
           <Button icon={<Plus size={14} />} disabled={busy} onClick={() => update({ steps: [...form.steps, newStep()] })}>Add escalation step</Button>
-          <Button type="submit" variant="primary" icon={<Save size={14} />} disabled={busy || !policyDirectory.initialized || !model.teams.length || Boolean(teamDirectory.error)}>{busy ? 'Saving...' : 'Save policy to Eventhouse'}</Button>
+          <Button type="submit" variant="primary" icon={<Save size={14} />} disabled={busy || !policyDirectory.initialized || !model.teams.length || Boolean(teamDirectory.error || policyDirectory.error)}>{busy ? 'Saving...' : 'Save policy to Eventhouse'}</Button>
         </form>
       </Card>
     </div>

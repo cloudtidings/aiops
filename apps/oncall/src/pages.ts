@@ -22,7 +22,7 @@ type Action =
   | { kind: 'reassigned'; text: string; target: 'team' | 'user'; id: string };
 
 export type PageWrite =
-  | { kind: 'triggered'; title: string; text: string; teamId: string; urgency: Urgency }
+  | { kind: 'triggered'; title: string; text: string; teamId: string; urgency: Urgency; service?: string }
   | ({ page: Page } & Action);
 
 function checkId(id: number) {
@@ -199,6 +199,7 @@ function appendCommand(change: PageWrite, actor: string, id: number, revision: n
   if ((create || change.kind === 'reassigned') && !(team ? TEAM.test(team) : USER_ID.test(user))) throw new Error('Choose a saved team or roster member.');
   if (change.kind === 'reassigned' && (team === change.page.teamId || change.page.responderIds.includes(user))) throw new Error('Choose a different team or person.');
   if (create && (!text(change.title, 200, true) || !['high', 'low'].includes(change.urgency))) throw new Error('Enter a title of up to 200 characters and select urgency.');
+  if (create && change.service !== undefined && !text(change.service, 128, true)) throw new Error('Choose a valid service of up to 128 characters.');
   if (!text(detail, 4000, change.kind === 'commented')) throw new Error('Enter valid text of up to 4,000 characters.');
   if (change.kind === 'incident_declared' && !INCIDENT.test(incident)) throw new Error('Enter an existing incident ID (up to 100 letters, digits, dots, hyphens or underscores).');
   if (change.kind === 'snoozed' && !SNOOZE_MINUTES.includes(change.minutes)) throw new Error('Select a valid snooze duration.');
@@ -209,7 +210,7 @@ function appendCommand(change: PageWrite, actor: string, id: number, revision: n
   const guard = `toscalar(OnCallPages | where PageId == ${id} | count) == ${create ? 0 : 1}
     and toscalar(OnCallPageEvents | where PageId == ${id} | count) == ${Math.max(0, revision - 1)}`;
   const columns = create
-    ? `Title=${literal(change.title)}, TeamId=${literal(team)}, Service="", Urgency=${literal(change.urgency)},
+    ? `Title=${literal(change.title)}, TeamId=${literal(team)}, Service=${literal(change.service ?? '')}, Urgency=${literal(change.urgency)},
     MonitorId=long(null), TriggeredAt=now(), Description=${literal(detail)}, CreatedBy=UserId, AlertStatus="", PolicyId=""`
     : `Timestamp=now(), Kind=${literal(change.kind)}, Actor=UserId, Users=dynamic(${literal(user ? [user] : [])}),
     Step=int(null), Detail=${literal(detail)}, TeamId=${literal(team)}, Until=${change.kind === 'snoozed' ? `now() + ${change.minutes}m` : 'datetime(null)'},
@@ -226,7 +227,8 @@ function confirmed(page: StoredPage | undefined, revision: number, requestId: st
   const event = page.events[revision];
   if (page.requests[revision] !== requestId || event.kind !== change.kind || event.actorId !== actor
     || event.text !== ('text' in change ? change.text : '')
-    || (change.kind === 'triggered' && (page.source !== 'manual' || page.title !== change.title || page.urgency !== change.urgency || event.teamId !== change.teamId))
+    || (change.kind === 'triggered' && (page.source !== 'manual' || page.title !== change.title || page.urgency !== change.urgency
+      || event.teamId !== change.teamId || page.service !== (change.service ?? null)))
     || (change.kind === 'reassigned' && (change.target === 'team' ? event.teamId : event.userIds?.[0]) !== change.id)
     || (change.kind === 'incident_declared' && page.incidentId !== change.incidentId)
     || (change.kind === 'snoozed' && event.until !== event.at + change.minutes * 60_000)) {

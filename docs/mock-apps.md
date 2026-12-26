@@ -326,6 +326,24 @@ to the signed-in roster user's email, even before the separate alert backend
 sign-in completes. Editing an existing alert preserves its saved recipients;
 the builder still allows an explicit recipient change before publishing.
 
+**Settings > Recommend pages and escalations with AI** (`#/settings/recommend`)
+uses the same live `OTELTraces` analysis as the Activator suggestions. Eventhouse
+anomaly detection and a nearest-neighbor model in the browser must agree on
+unusual error rates, p95 latency or traffic in the last hour compared with the
+previous 23 hours. No external AI service or Fabric Data Agent is required.
+
+- **Pages** groups the evidence by service. Review the readings and UTC times,
+  team, urgency and description before selecting **Create page**. An open page
+  for that service or one resolved since the finding is linked instead. The
+  saved page retains the service but is manual, not an Activator run.
+- **Escalations** checks each affected service's saved team and links existing
+  policies. A suggested policy uses currently staffed team schedules and
+  registered team members, with editable waits and no automatic resolution.
+  Review and save it, then link it separately in team setup.
+
+Running the analysis does not write records, send notifications or start
+escalations. Insufficient samples or no detected anomalies do not prove health.
+
 Verify persistence in a Fabric KQL queryset:
 
 ```kusto

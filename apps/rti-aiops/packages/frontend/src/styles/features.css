@@ -715,6 +715,23 @@
   color: var(--text-2);
 }
 
+.oncall-recommendation {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.oncall-recommendation + .oncall-recommendation {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 12px;
+}
+
+.oncall-recommendation p {
+  white-space: pre-line;
+}
+
 .mini-steps {
   display: flex;
   flex-direction: column;

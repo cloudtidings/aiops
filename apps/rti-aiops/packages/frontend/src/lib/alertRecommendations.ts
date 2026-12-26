@@ -3,6 +3,7 @@ import { MINUTE, SERVICES, type Monitor, type RuleDraft } from '@rti-mock/oncall
 const BUCKET = 5 * MINUTE;
 const TEST_BUCKETS = 12;
 export const MIN_TRAINING_BUCKETS = 24;
+export const MAX_ANALYSIS_AGE = 15 * MINUTE;
 
 // Match the Activator source's completed five-minute windows and precision. Allow one extra bin for ingestion.
 export const RECOMMENDATIONS_KQL = `let cutoff = bin(now(), 5m) - 5m;
@@ -64,7 +65,7 @@ function fitNeighbours(training: number[]) {
 export function analyzeTraceSeries(rows: Record<string, unknown>[], now: number) {
   const series = new Map<string, { service: string; signal: Signal; samples: Map<number, Sample> }>();
   const asOf = Date.parse(String(rows[0]?.AsOf));
-  if (rows.length && (!Number.isFinite(asOf) || asOf % BUCKET !== 0 || asOf > now || now - asOf > 15 * MINUTE)) {
+  if (rows.length && (!Number.isFinite(asOf) || asOf % BUCKET !== 0 || asOf > now || now - asOf > MAX_ANALYSIS_AGE)) {
     throw new Error('The OTELTraces analysis is not current. Check the clock and retry.');
   }
   const testStart = asOf - TEST_BUCKETS * BUCKET;

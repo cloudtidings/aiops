@@ -8,6 +8,7 @@ import { ToastProvider } from './lib/toast';
 import { Analytics } from './views/Analytics';
 import { EscalationDetail, EscalationsList } from './views/Escalations';
 import { NotFound } from './views/NotFound';
+import { OnCallRecommendations } from './views/OnCallRecommendations';
 import { Overview } from './views/Overview';
 import { PageDetail } from './views/PageDetail';
 import { PagesList } from './views/Pages';
@@ -75,6 +76,8 @@ function useRouteTitle(route: Route): string {
       return 'Analytics';
     case 'settings':
       return 'Settings';
+    case 'onCallRecommendations':
+      return 'AI-recommended pages and escalations';
     case 'notFound':
       return 'Not found';
   }
@@ -132,6 +135,8 @@ function View({ route }: { route: Route }) {
       return <SreAgent id={route.id} />;
     case 'settings':
       return <Settings />;
+    case 'onCallRecommendations':
+      return <OnCallRecommendations key={me.id} />;
     case 'notFound':
       return <NotFound path={route.path} />;
   }
